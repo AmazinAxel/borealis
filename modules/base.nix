@@ -114,14 +114,14 @@ in {
   };
   # nixpkgs builds it against pkgs.systemd, but the system runs a patched systemd.package: a second 68M systemd.
   # Copy the cached build and repoint it (same-length store paths, binary safe). No recompile.
-  services.zram-generator.package = let zg = pkgs.zram-generator; in pkgs.runCommand zg.name {
+  services.zram-generator.package = lib.mkIf (config.systemd.package != pkgs.systemd) (let zg = pkgs.zram-generator; in pkgs.runCommand zg.name {
     inherit (zg) passthru meta;
     disallowedReferences = [ pkgs.systemd ];
   } ''
     cp -r --no-preserve=ownership ${zg} $out
     chmod -R u+w $out
     find $out -type f -exec sed -i 's|${zg}|'$out'|g; s|${pkgs.systemd}|${config.systemd.package}|g' {} +
-  '';
+  '');
 
   nixpkgs.config.allowUnfree = true;
   nix = {
