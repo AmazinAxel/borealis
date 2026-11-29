@@ -3,6 +3,7 @@
     users.${config.borealis.user} = {
       imports = [ ../home-manager/fish.nix ];
       home.stateVersion = lib.mkDefault "26.05";
+      home.enableNixpkgsReleaseCheck = false;
       programs.man.enable = false; # HM default-on, pulls man-db + groff; system docs are off anyway
       manual.manpages.enable = false;
       # follow the system trims (slim.nix)
