@@ -27,10 +27,20 @@
       if [[ "$s $w $sr $wr" != "$ls $lw $lsr $lwr" ]]; then
         if (( sr != lsr && ls >= 0 )); then (( u += s )); elif (( ls >= 0 && s > ls )); then (( u += s - ls )); fi
         echo "$s $w $sr $wr $u" >"$p"
-        (( s >= 0 || w >= 0 )) && echo "$s $w $sr $wr" >"$f"
       fi
-      read -r s w sr wr 2>/dev/null <"$f" || true
+      # merge per window, so an idle session's stale numbers never beat fresher ones:
+      # a later reset (>10m apart, resets_at jitters) is a new window, else usage only grows
+      fs=-1 fw=-1 fsr=0 fwr=0
+      read -r fs fw fsr fwr 2>/dev/null <"$f" || true
+      o="$fs $fw $fsr $fwr"
+      if (( sr > fsr + 600 )); then fs=$s fsr=$sr; elif (( sr + 600 >= fsr && s > fs )); then fs=$s; fi
+      if (( wr > fwr + 600 )); then fw=$w fwr=$wr; elif (( wr + 600 >= fwr && w > fw )); then fw=$w; fi
+      [[ "$fs $fw $fsr $fwr" != "$o" ]] && echo "$fs $fw $fsr $fwr" >"$f"
+      s=$fs w=$fw sr=$fsr wr=$fwr
       printf -v now '%(%s)T' -1
+      # a window that already reset is 0% until the next reply says otherwise
+      (( sr && sr <= now )) && s=0
+      (( wr && wr <= now )) && w=0
 
       r=$'\e[0m'
       dim=$'\e[90m' fg=$'\e[39m' frost=$'\e[36m'
@@ -172,6 +182,7 @@ in {
           type = "command";
           command = lib.getExe statusline;
           padding = 0;
+          refreshInterval = 60; # events miss time passing (countdown, resets) and other sessions' replies; matches the 1m display resolution
           hideVimModeIndicator = true; # shown in the line
         };
         preferredNotifChannel = "ghostty"; # notifications
