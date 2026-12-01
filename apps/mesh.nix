@@ -51,8 +51,11 @@ in {
     ];
 
     systemd.services.wireguard-key = {
-      wantedBy = [ "multi-user.target" "systemd-networkd.service" ];
-      before = [ "systemd-networkd.service" ];
+      wantedBy = [ "multi-user.target" ];
+      # never blocks boot: networkd starts without the key (skips the wg netdevs), this reloads it once the key exists.
+      # ordering it before networkd deadlocked: the reload waited on networkd, networkd waited on this (45s varlink timeout)
+      after = [ "systemd-networkd.service" ];
+      unitConfig.RequiresMountsFor = [ "/var/lib/wireguard" ];
       unitConfig.ConditionPathExists = "!${key}";
       path = [ wgBin ];
       serviceConfig = {

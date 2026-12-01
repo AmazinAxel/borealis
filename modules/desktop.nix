@@ -33,7 +33,7 @@ in {
       # Desktop services
       pass # password management
       xdg-terminal-exec # open in terminals
-      wl-clipboard # wl paste for some apps
+      wl-clipboard-rs # wl-copy/wl-paste: helix, claude image paste, yazi
 
       # Desktop applications
       # gtk4paintablesink embeds video, else autovideosink opens a separate window
@@ -71,6 +71,7 @@ in {
           ".local/share/mpd"
           ".local/share/flurry-sideview"
           ".local/state/flurry" # last sync time, bluetooth order
+          ".local/state/wireplumber" # per-route volumes (speaker zeroed each start below)
         ] ++ lib.optionals (!lib.elem "nvidia" config.services.xserver.videoDrivers) [ # GPU cache
           ".cache/mesa_shader_cache"
           ".cache/mesa_shader_cache_db"
@@ -101,7 +102,10 @@ in {
       "gvfs-goa-volume-monitor"
       "gvfs-gphoto2-volume-monitor"
       "gvfs-mtp-volume-monitor"
-    ] (_: { enable = false; });
+    ] (_: { enable = false; }) // {
+      # Speakers start at volume 0; headphone/bluetooth route volumes persist
+      wireplumber.serviceConfig.ExecStartPre = "-${pkgs.gnused}/bin/sed -Ei '/:output:.*[Ss]peaker=/s/[0-9]+[.][0-9]+([],])/0.0\\\\1/g' %S/wireplumber/default-routes"; # \\\\ = systemd unescapes once
+    };
   };
 
   fonts = {

@@ -25,6 +25,7 @@ in {
           "zen.view.compact.hide-toolbar" = true;
           "zen.view.compact.toolbar-hide-after-hover.duration" = 500;
           "zen.watermark.enabled" = false;
+          "zen.little-window.intro-dismissed" = true; # no ctrl+w hint in little windows
           "zen.urlbar.wait-to-clear" = 5000;
           "zen.urlbar.replace-newtab" = true; # open new tab page
           "zen.workspaces.show-workspace-indicator" = false;
@@ -77,6 +78,11 @@ in {
           "uc.hidecontext.screenshot" = true;
           "uc.hidecontext.navigation" = true;
         };
+
+        # little window: hide "open in space" + container picker
+        userChrome = ''
+          #zen-little-window-open-in-space, #zen-little-window-container { display: none !important; }
+        '';
 
         search = {
           default = "bing";
