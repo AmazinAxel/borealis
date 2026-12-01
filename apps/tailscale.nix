@@ -18,6 +18,7 @@ in {
     settings.AllowUsers = map (from: "${config.borealis.user}@${from}")
       ([ "100.64.0.0/10" "fd7a:115c:a1e0::/48" ] ++ lib.optionals userspace [ "127.0.0.1" "::1" ]);
   };
+  borealis.tailnet = [ cfg.interfaceName ];
   networking.firewall.interfaces.${cfg.interfaceName}.allowedTCPPorts =
     lib.mkIf config.services.openssh.enable config.services.openssh.ports;
 
