@@ -5,6 +5,10 @@
       type = lib.types.str;
       default = "/home/${config.borealis.user}/Projects/flake";
     };
+    tailnet = lib.mkOption { # private overlay interfaces (tailscale, wireguard mesh): ssh and tailnet-only services open here
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+    };
     buildHost = lib.mkOption { # ns, nde, nsp build here over ssh instead of locally
       type = lib.types.nullOr lib.types.str;
       default = null;
@@ -15,7 +19,7 @@
     # build host serves its store over http (zstd, parallel) for ns/nsp; paths carry the daemon's signatures
     (lib.mkIf (config.borealis.buildHost == config.networking.hostName) {
       services.harmonia.cache.enable = true; # [::]:5000
-      networking.firewall.interfaces.${config.services.tailscale.interfaceName}.allowedTCPPorts = [ 5000 ];
+      networking.firewall.interfaces = lib.genAttrs config.borealis.tailnet (_: { allowedTCPPorts = [ 5000 ]; });
     })
     (lib.mkIf (config.borealis.buildHost != config.networking.hostName) {
       nix.settings = {
