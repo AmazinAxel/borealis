@@ -162,6 +162,9 @@ in {
   };
   environment = {
     defaultPackages = lib.mkForce [];
+    # Rust coreutils/find/diff shadow the GNU core packages (lower priority) on PATH; GNU-only tools
+    # (diff3, sdiff, locate) fall through. Store paths still use GNU (stdenv, systemd), no closure win.
+    systemPackages = with pkgs; [ uutils-coreutils-noprefix uutils-findutils uutils-diffutils ];
     persistence."/persist".enable = lib.mkDefault false; # apps add paths, tmpfs-root hosts enable it
   };
 
