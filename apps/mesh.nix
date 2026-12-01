@@ -4,8 +4,8 @@
   #              (the hub sees everyone's public address, so NATed peers punch through) and finds LAN peers.
   #   wg1 hub:   every host and phone to the hub, which forwards between them. Always up: `<host>-relay`
   #              reaches a host whose direct path failed, phones (no wgautomesh) live here only.
-  #   wgx exit:  `networkctl up wgx` sends all traffic out through the hub, `networkctl down wgx` stops.
-  # Bootstrap: deploy, read `wg show wg0 public-key` into peers.<host>.pubkey, deploy again. Every host
+  #   wgx exit:  wg-exit.service (flurry's VPN button) sends all traffic out through the hub.
+  # Bootstrap: deploy, put `sudo cat /var/lib/wireguard/key.pub` into peers.<host>.pubkey, deploy again. Every host
   # needs the same gossip secret in /var/lib/wireguard/gossip (root 0600, e.g. `head -c32 /dev/urandom | base64`).
   cfg = config.borealis.mesh;
   name = config.networking.hostName;
@@ -20,10 +20,13 @@
   key = "/var/lib/wireguard/key";
   mark = 51820; # wireguard's own udp: skips the exit route
   port = { mesh = 51820; hub = 51821; exit = 51822; };
-  wg = n: extra: { netdevConfig = { Name = n; Kind = "wireguard"; }; wireguardConfig = { PrivateKeyFile = key; FirewallMark = mark; } // extra; };
-  toHub = p: { PublicKey = hub.pubkey; Endpoint = "${hub.endpoint}:${toString p}"; AllowedIPs = [ "0.0.0.0/0" "::/0" ]; PersistentKeepalive = 25; };
+  netdev = n: extra: { netdevConfig = { Name = n; Kind = "wireguard"; }; wireguardConfig = { PrivateKeyFile = key; FirewallMark = mark; } // extra; };
+  # keepalive holds the NAT open so the hub reaches back in (relay, phones); the exit only carries replies
+  toHub = p: keepalive: { PublicKey = hub.pubkey; Endpoint = "${hub.endpoint}:${toString p}"; AllowedIPs = [ "0.0.0.0/0" "::/0" ]; } // lib.optionalAttrs keepalive { PersistentKeepalive = 25; };
   fromHub = net: peers: lib.mapAttrsToList (_: p: { PublicKey = p.pubkey; AllowedIPs = [ "${ip4 net p}/32" "${ip6 net p}/128" ]; }) peers;
   link = extra: { linkConfig.RequiredForOnline = "no"; } // extra;
+  # the bare wg binary: wireguard-tools wraps both tools in a PATH of iptables, iproute2, openresolv and procps (110 MiB)
+  wgBin = pkgs.runCommand "wg-${pkgs.wireguard-tools.version}" { disallowedReferences = [ pkgs.wireguard-tools ]; } "install -Dm555 ${pkgs.wireguard-tools}/bin/.wg-wrapped $out/bin/wg";
 in {
   options.borealis.mesh = with lib; {
     hub = mkOption { type = types.str; }; # peer with a public address: relay, exit node, endpoint bootstrap
@@ -47,12 +50,11 @@ in {
       { assertion = isHub -> cfg.externalInterface != null; message = "borealis.mesh.externalInterface unset on the hub"; }
     ];
 
-    environment.systemPackages = [ pkgs.wireguard-tools ];
     systemd.services.wireguard-key = {
       wantedBy = [ "multi-user.target" "systemd-networkd.service" ];
       before = [ "systemd-networkd.service" ];
       unitConfig.ConditionPathExists = "!${key}";
-      path = [ pkgs.wireguard-tools ];
+      path = [ wgBin ];
       serviceConfig = {
         Type = "oneshot";
         ExecStartPost = "-${config.systemd.package}/bin/networkctl reload"; # first switch: networkd already skipped the keyless netdevs
@@ -62,6 +64,7 @@ in {
         mkdir -p /var/lib/wireguard
         chgrp systemd-network /var/lib/wireguard # networkd reads the key as systemd-network
         wg genkey > ${key}.new
+        wg pubkey < ${key}.new > ${key}.pub
         chgrp systemd-network ${key}.new
         mv ${key}.new ${key}
       '';
@@ -70,12 +73,12 @@ in {
 
     systemd.network = {
       netdevs = {
-        "50-wg0" = wg "wg0" { ListenPort = port.mesh; }; # peers come from wgautomesh
-        "50-wg1" = wg "wg1" ({ RouteTable = "off"; } // lib.optionalAttrs isHub { ListenPort = port.hub; }) // {
-          wireguardPeers = if isHub then fromHub 1 others else lib.optional (hub.pubkey != null) (toHub port.hub);
+        "50-wg0" = netdev "wg0" { ListenPort = port.mesh; }; # peers come from wgautomesh
+        "50-wg1" = netdev "wg1" ({ RouteTable = "off"; } // lib.optionalAttrs isHub { ListenPort = port.hub; }) // {
+          wireguardPeers = if isHub then fromHub 1 others else lib.optional (hub.pubkey != null) (toHub port.hub true);
         };
-        "50-wgx" = wg "wgx" (if isHub then { ListenPort = port.exit; } else { RouteTable = mark; }) // {
-          wireguardPeers = if isHub then fromHub 2 (lib.filterAttrs (_: p: !p.mobile) others) else lib.optional (hub.pubkey != null) (toHub port.exit);
+        "50-wgx" = netdev "wgx" (if isHub then { ListenPort = port.exit; } else { RouteTable = mark; }) // {
+          wireguardPeers = if isHub then fromHub 2 (lib.filterAttrs (_: p: !p.mobile) others) else lib.optional (hub.pubkey != null) (toHub port.exit false);
         };
       };
       networks = {
@@ -94,21 +97,39 @@ in {
       };
     };
 
-    # exit on: replies to wireguard's udp carry no mark, so reverse path checks would look them up via wgx and drop them
-    boot.kernel.sysctl."net.ipv4.conf.all.src_valid_mark" = lib.mkIf (!isHub) 1;
-    networking.nftables.tables.wg-mark = lib.mkIf (!isHub) {
-      family = "inet";
-      content = ''
-        chain pre { type filter hook prerouting priority mangle; meta l4proto udp meta mark set ct mark; }
-        chain post { type filter hook postrouting priority mangle; meta l4proto udp meta mark ${toString mark} ct mark set meta mark; }
-      '';
+    # exit node toggle for the user (flurry's VPN button): the unit holds wgx up while it runs
+    systemd.services.wg-exit = lib.mkIf (!isHub) {
+      description = "All traffic through the mesh hub";
+      after = [ "systemd-networkd.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${config.systemd.package}/bin/networkctl up wgx";
+        ExecStop = "${config.systemd.package}/bin/networkctl down wgx";
+      };
     };
+    security.polkit.extraConfig = lib.mkIf (!isHub && config.security.polkit.enable) ''
+      polkit.addRule(function(action, subject) {
+        if (action.id == "org.freedesktop.systemd1.manage-units" && action.lookup("unit") == "wg-exit.service" && subject.user == "${config.borealis.user}") {
+          return polkit.Result.YES;
+        }
+      });
+    '';
+
+    # exit on: wireguard's own udp replies arrive unmarked, so a strict reverse path check looks their source up
+    # via wgx and drops them; loose only asks for any route back (no per-packet mark bookkeeping)
+    networking.firewall.checkReversePath = lib.mkIf (!isHub) "loose";
 
     services.wgautomesh = {
       enable = true;
-      gossipSecretFile = "/var/lib/wireguard/gossip";
+      logLevel = "warn"; # info logs every endpoint attempt
+      # the secret goes in as a credential at its fixed path: no envsubst pass over the config each start
+      enableGossipEncryption = false;
+      openFirewall = !isHub; # LAN discovery broadcasts; the hub gossips over wg0 only
       settings = {
         interface = "wg0";
+        gossip_secret_file = "/run/credentials/wgautomesh.service/gossip_secret";
+        lan_discovery = !isHub; # no LAN peers in a datacenter
         peers = lib.mapAttrsToList (n: p: {
           inherit (p) pubkey;
           address = ip4 0 p;
@@ -120,6 +141,8 @@ in {
       wantedBy = [ "sys-subsystem-net-devices-wg0.device" ];
       bindsTo = wantedBy;
       after = wantedBy;
+      path = lib.mkForce [ wgBin ];
+      serviceConfig.LoadCredential = [ "gossip_secret:/var/lib/wireguard/gossip" ];
     };
 
     networking.nat = lib.mkIf isHub {
@@ -140,8 +163,9 @@ in {
       openFirewall = false;
       settings.AllowUsers = map (from: "${config.borealis.user}@${from}") [ "10.77.0.0/23" "fd77:1::/64" ];
     };
-    networking.firewall.interfaces = lib.genAttrs [ "wg0" "wg1" ] (_: {
+    networking.firewall.interfaces = lib.genAttrs [ "wg0" "wg1" ] (i: {
       allowedTCPPorts = lib.mkIf config.services.openssh.enable config.services.openssh.ports;
+      allowedUDPPorts = lib.optional (i == "wg0") config.services.wgautomesh.settings.gossip_port; # gossip runs over the mesh
     });
   };
 }

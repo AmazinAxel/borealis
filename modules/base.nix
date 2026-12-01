@@ -149,6 +149,7 @@ in {
         FallbackDNS = ""; # no plaintext fallback servers
         DNSOverTLS = "opportunistic"; # strict breaks captive portal wifi logins
         Domains = "~."; # override DHCP-provided DNS (ISP)
+        StaleRetentionSec = "1d"; # serve expired cache instantly, refresh in background
       };
     };
   };
