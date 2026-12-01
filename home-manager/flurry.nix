@@ -1,4 +1,4 @@
-{ borealis, pkgs, config, ... }: {
+{ borealis, pkgs, lib, config, osConfig, ... }: {
   imports = [ borealis.flurry.homeManagerModules.default ];
 
   programs.flurry = {
@@ -6,6 +6,7 @@
     settings = {
       fileManager = [ "nemo" ];
       imageViewer = [ "gthumb" ];
+      vpn = lib.mkIf (osConfig.systemd.services ? wg-exit) { unit = "wg-exit.service"; interface = "wgx"; }; # apps/mesh.nix exit node
       # Mod+Enter: float over workspaces with apps other than foot/nemo
       # Mod+B: foot's server switches palettes on SIGUSR1/SIGUSR2
       theme = {
