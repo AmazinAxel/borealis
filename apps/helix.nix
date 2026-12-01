@@ -4,7 +4,7 @@
   # aarch64: helix.cachix has no build, so use the nixpkgs one from cache.nixos.org (no emulated rust compile)
   helixPkg = if pkgs.stdenv.hostPlatform.isAarch64 then pkgs.helix
     else borealis.helix.packages.${pkgs.stdenv.hostPlatform.system}.default.override {
-      includeGrammarIf = g: g.name != "perl";
+      includeGrammarIf = g: !(builtins.elem g.name [ "perl" "metamath" ]); # metamath: git.sr.ht flaky (504)
     };
 in {
   programs.git.config.core.editor = "hx";
