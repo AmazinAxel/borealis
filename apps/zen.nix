@@ -79,9 +79,9 @@ in {
           "uc.hidecontext.navigation" = true;
         };
 
-        # little window: hide "open in space", container picker, close; copy-url button everywhere
+        # little window: hide "open in space", container picker, close, back; copy-url button everywhere
         userChrome = ''
-          #zen-little-window-open-in-space, #zen-little-window-container, #zen-little-window-urlbar-close, #zen-copy-url-button { display: none !important; }
+          #zen-little-window-open-in-space, #zen-little-window-container, #zen-little-window-urlbar-close, #zen-copy-url-button, :root[zen-little-window] #back-button { display: none !important; }
         '';
 
         search = {
