@@ -125,7 +125,7 @@ in {
       noto-fonts-color-emoji
     ];
   };
-  # ngc trims and dedupes on demand: nothing on a timer
+  # ns/nde trim after their gc (/etc/deploy-gc): nothing on a timer
   services.fstrim.enable = false;
 
   programs = {
