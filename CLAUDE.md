@@ -8,7 +8,7 @@ Opinionated NixOS + home-manager base others import. Public repo: no private inf
 - `modules/base.nix`: every host (sysctl, networkd/iwd, nix settings); imports `hardening.nix` (zero-cost hardening, sudo-rs, ssh key-only).
 - `modules/desktop.nix`: cachyos kernel, lanzaboote, sway, `screenshot`; imports `tmpfs-root.nix` (HM via flake profile), HM `home-manager/home.nix`.
 - `modules/laptop.nix`: desktop + bluetooth + tlp, HM `home-manager/laptop.nix`.
-- `modules/tmpfs-root.nix`: tmpfs `/`, impermanence `/persist`; used by desktop + `arm.nix` (generic aarch64 extlinux SD device: Pi, handheld). `pi.nix` = arm + headless + Pi wifi/LED/no-bt. `headless.nix` (`nixosModules.headless`, servers): closure trims, perl forbidden, python-free fish copy, server-only hardening. `slim.nix`: remote-deploy trims shared by arm + headless (no installer tools, mime, fish completions, nixpkgs source); HM mirrors them in `home-manager.nix`.
+- `modules/tmpfs-root.nix`: tmpfs `/`, impermanence `/persist`; used by desktop + `arm.nix` (generic aarch64 extlinux SD device: Pi, handheld). `pi.nix` = arm + headless + Pi wifi/LED/no-bt. `headless.nix` (`nixosModules.headless`, servers): closure trims, perl forbidden, python-free fish copy, server-only hardening. `fish.nix` (every host): nord fish colors + prompt system-wide, so HM-less servers get them too; HM `fish.nix` keeps functions. `slim.nix`: remote-deploy trims shared by arm + headless (no installer tools, mime, fish completions, nixpkgs source); HM mirrors them in `home-manager.nix`.
 - `apps/<name>.nix`: opt-in NixOS modules, auto-exported as `nixosModules.<name>`. Each bundles package, HM config (`home-manager.users.${user}`) and persistence for one app.
 - `modules/home-manager.nix`: HM settings, `useGlobalPkgs`, passes `borealis` to HM, imports `fish.nix` for every HM host.
 
@@ -16,5 +16,5 @@ Opinionated NixOS + home-manager base others import. Public repo: no private inf
 One file per program, all imported in `home.nix`. `sway/{sway,keybinds}.nix`, `flurry.nix` (enables flurry). Paths via `config.home.homeDirectory` / `config.xdg.userDirs`.
 
 ## Other
-- `nord.nix`: palette. `scripts/`: fish utils (fetch, persist-prune); `ngc` lives in fish.nix.
+- `nord.nix`: palette. `scripts/`: fish utils (fetch, persist-prune); gc + trim after every ns/nde: `/etc/deploy-gc` in base.nix (passwordless sudo rule for nde).
 - Verify from snowflake: `nix eval --no-write-lock-file --override-input borealis git+file:///home/alec/Projects/borealis .#nixosConfigurations.<host>.config.<changed option>`.

@@ -44,11 +44,4 @@
       depends = [ "/persist" ];
     };
   };
-
-  nix.gc = {
-    automatic = true;
-    dates = "weekly";
-    options = "--delete-older-than 14d";
-    randomizedDelaySec = "30m";
-  };
 }
