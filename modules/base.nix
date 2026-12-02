@@ -1,7 +1,7 @@
 { pkgs, lib, config, ... }: let
   inherit (config.borealis) user;
 in {
-  imports = [ ./options.nix ./hardening.nix ];
+  imports = [ ./options.nix ./hardening.nix ./fish.nix ];
 
   # Perlless (from nixpkgs profiles/perlless.nix): users and /etc without the perl activation scripts
   system = {
@@ -124,6 +124,17 @@ in {
   '');
 
   nixpkgs.config.allowUnfree = true;
+  # gc after every deploy (ns runs it in its root shell, nde over ssh): keep 14 days of generations to roll back to
+  # (boot deploys need the running one in the menu), then trim what it freed. No timers.
+  environment.etc.deploy-gc = {
+    mode = "0755"; # a real file, not a store symlink: the sudo rule matches this exact path
+    text = ''
+      #!${pkgs.runtimeShell}
+      ${config.nix.package}/bin/nix-collect-garbage --delete-older-than 14d
+      ${pkgs.util-linux}/bin/fstrim -a || : # SD cards without discard
+    '';
+  };
+  security.sudo-rs.extraRules = [{ groups = [ "wheel" ]; commands = [{ command = "/etc/deploy-gc"; options = [ "NOPASSWD" ]; }]; }]; # nde: no second password prompt
   nix = {
     channel.enable = false; # we only use flakes
 

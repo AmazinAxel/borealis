@@ -15,7 +15,6 @@
     };
   };
   config = lib.mkIf (config.borealis.buildHost != null) (lib.mkMerge [
-    { nix.gc.options = lib.mkDefault "--delete-older-than 14d"; } # ns starts nix-gc after switching
     # build host serves its store over http (zstd, parallel) for ns/nsp; paths carry the daemon's signatures
     (lib.mkIf (config.borealis.buildHost == config.networking.hostName) {
       services.harmonia.cache.enable = true; # [::]:5000

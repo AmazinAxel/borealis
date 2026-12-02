@@ -146,6 +146,7 @@ in {
       after = wantedBy;
       path = lib.mkForce [ wgBin ];
       serviceConfig.LoadCredential = [ "gossip_secret:/var/lib/wireguard/gossip" ];
+      unitConfig.ConditionPathExists = "/var/lib/wireguard/gossip"; # no secret yet (bootstrap): skip instead of a restart loop every 30s; restart wgautomesh once it exists
     };
 
     networking.nat = lib.mkIf isHub {
@@ -154,6 +155,10 @@ in {
       externalInterface = cfg.externalInterface;
       internalInterfaces = [ "wg1" "wgx" ];
     };
+    # forwarding is on for the NAT: without a forward filter anything that reaches ens18 routes into the mesh.
+    # only hub peers (relay between them, exit to the internet) may be forwarded; replies ride conntrack
+    networking.firewall.filterForward = isHub;
+    networking.firewall.extraForwardRules = lib.mkIf isHub ''iifname { "wg1", "wgx" } accept'';
     networking.firewall.allowedUDPPorts = [ port.mesh ] ++ lib.optionals isHub [ port.hub port.exit ];
 
     # names: <host> direct, <host>-relay through the hub, phones by name on the hub net
