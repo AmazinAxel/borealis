@@ -123,5 +123,10 @@ in {
     });
 
     xdg.mimeApps.defaultApplications."text/markdown" = lib.mkForce [ "org.gnome.TextEditor.desktop" ];
+
+    wayland.windowManager.sway.config.window.commands = [{
+      criteria.app_id = "org.gnome.TextEditor";
+      command = "floating enable";
+    }];
   };
 }

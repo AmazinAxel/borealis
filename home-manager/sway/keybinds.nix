@@ -11,6 +11,11 @@
       "control+${mod}+${key}" = workspace step;
       "control+${mod}+shift+${key}" = moveItemToWorkspace step;
     }) [ dir vim ])) { left = "h"; right = "l"; up = "k"; down = "j"; };
+  # held keys: flurry toggles fire once (sway repeats bindsym by default, so a held
+  # Mod+Z would open/close the window at the repeat rate); steps (volume, brightness, workspace) keep repeating
+  stepping = [ "nop flurry volume " "nop flurry brightness " "nop flurry workspace " ];
+  noRepeat = lib.mapAttrs' (key: cmd: lib.nameValuePair
+    (if lib.hasPrefix "nop flurry " cmd && !lib.any (p: lib.hasPrefix p cmd) stepping then "--no-repeat ${key}" else key) cmd);
 in {
   wayland.windowManager.sway = {
     config.modes.resize = {
@@ -25,7 +30,7 @@ in {
   Escape = "mode default";
   Return = "mode default";
 };
-config.keybindings = directionBinds // {
+config.keybindings = noRepeat (directionBinds // {
       # Volume
       "XF86AudioRaiseVolume" = "nop flurry volume up";
       "XF86AudioLowerVolume" = "nop flurry volume down";
@@ -101,7 +106,7 @@ config.keybindings = directionBinds // {
       "F11" = "fullscreen toggle";
       "${mod}+Q" = "kill";
       "${mod}+tab" = "workspace back_and_forth";
-    };
+    });
     # Scroll through workspaces
     extraConfig = ''
       bindsym --whole-window Mod4+button5 ${workspace "+"}
