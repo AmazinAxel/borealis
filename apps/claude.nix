@@ -123,7 +123,7 @@ in {
   home-manager.users.${user} = {
     home.file.".claude/keybindings.json".text = builtins.toJSON { # no alt binds (tmux owns alt); ctrl+m is reserved as Enter, so ctrl+q cycles modes, ctrl+p picks model
       bindings = [
-        { context = "Chat"; bindings = { "shift+tab" = null; "meta+p" = null; "meta+o" = null; "meta+t" = null; "ctrl+q" = "chat:cycleMode"; "ctrl+p" = "chat:modelPicker"; }; }
+        { context = "Chat"; bindings = { "shift+tab" = null; "meta+p" = null; "meta+o" = null; "meta+t" = null; "ctrl+q" = "chat:cycleMode"; "ctrl+p" = "chat:modelPicker"; "ctrl+n" = "command:clear"; "ctrl+b" = "command:btw"; "ctrl+f" = "command:compact"; "ctrl+y" = "command:resume"; }; }
         { context = "Global"; bindings = { "meta+up" = null; "meta+down" = null; }; }
         { context = "Agents"; bindings = { "meta+up" = null; "meta+down" = null; }; }
       ];
