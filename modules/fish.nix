@@ -61,7 +61,10 @@ in {
       set_color normal
     end
   '';
-  programs.fish.interactiveShellInit = lib.mkBefore ''
+  # fetch: system info on every non-tmux shell start, ssh included; sshd's "Last login" line is noise, off
+  environment.etc."fish/functions/fetch.fish".text = "function fetch\n${builtins.readFile ../scripts/fetch.fish}\nend\n";
+  services.openssh.settings.PrintLastLog = false;
+  programs.fish.interactiveShellInit = lib.mkMerge [ (lib.mkAfter "set -q TMUX; or fetch") (lib.mkBefore ''
     set fish_greeting
     set fish_color_command ${nord.nord9}
     set fish_color_quote ${nord.nord14}
@@ -84,5 +87,5 @@ in {
     set fish_pager_color_description ${nord.nord10}
     set fish_pager_color_progress ${nord.nord12}
     set fish_pager_color_secondary ${nord.nord1}
-  '';
+  '') ];
 }

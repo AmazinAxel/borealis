@@ -34,7 +34,6 @@ in {
       gsy = "git pull --rebase; and git push"; # sync: pull, then push
       cdp = "cd ~/Projects/$argv[1]";
       __cdp_arg = "if set -q argv[1]; cdp $argv[1]; end";
-      fetch = builtins.readFile ../scripts/fetch.fish; # in-process, shell start even thru ssh
       # ns: switch this host, then gc (/etc/deploy-gc); remote: the build host's checkout of the flake is the
       # source (dirty tree included), so this machine needs no repo. One sudo up front holds a root shell that waits on
       # the pipe for the system path: a re-auth after a long build would stop at pam_fprintd, which ignores piped passwords
@@ -52,7 +51,7 @@ in {
       '');
       # nde <host>: boot-deploy the flake host of that name to that remote machine, then gc it (local: ns)
       nde = if remote then ''
-        ssh -t ${ssh} env NIX_SSHOPTS='-i /home/${user}/.ssh/id_deploy -o IdentitiesOnly=yes' nixos-rebuild boot --flake ${flake}#$argv[1] --target-host ${user}@$argv[1] --use-substitutes --sudo --ask-sudo-password --no-reexec # eval+build on the build host; target pulls from its substituters (harmonia first), ssh push only for the rest
+        ssh -t ${ssh} env "NIX_SSHOPTS='-i /home/${user}/.ssh/id_deploy -o IdentitiesOnly=yes'" nixos-rebuild boot --flake ${flake}#$argv[1] --target-host ${user}@$argv[1] --use-substitutes --sudo --ask-sudo-password --no-reexec # eval+build on the build host; target pulls from its substituters (harmonia first), ssh push only for the rest
         and ssh ${user}@$argv[1] sudo -n /etc/deploy-gc # passwordless rule for just this (base.nix)
       '' else ''
         set -lx NIX_SSHOPTS -o ControlMaster=auto -o ControlPath=$XDG_RUNTIME_DIR/nde-%C -o ControlPersist=60 # one ssh login for the whole deploy
@@ -62,7 +61,6 @@ in {
       __proj_dirs = "for d in ~/Projects/(commandline -ct)*/; string replace ~/Projects/ '' $d; end";
     };
     interactiveShellInit = ''
-      set -q TMUX; or fetch
       complete -c cdp -f -a "(__proj_dirs)"
     '';
   };
