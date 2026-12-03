@@ -107,6 +107,12 @@ in {
     };
   };
   i18n.supportedLocales = [ "en_US.UTF-8/UTF-8" ]; # glibc-locales: ~3M, not 223M
+  # every FHS env (steam, steam-run, ...) bundles full glibcLocales (222M): give them the system set instead
+  nixpkgs.overlays = [ (final: prev: {
+    buildFHSEnv = prev.buildFHSEnv.override {
+      callPackage = fn: args: final.callPackage fn (args // { pkgs = final // { glibcLocales = config.i18n.glibcLocales; }; });
+    };
+  }) ];
 
   zramSwap = {
     enable = lib.mkDefault true;
@@ -143,9 +149,11 @@ in {
       warn-dirty = false;
       flake-registry = ""; # no channels.nixos.org/flake-registry.json fetch; nixpkgs resolves via the system registry
       download-buffer-size = 268435456; # 256 MiB
+      auto-optimise-store = true; # hardlink identical files as paths land: no timer, typically 20-40% less store
       build-dir = "/nix/var/nix/builds"; # /tmp is tmpfs, too small for kernel builds
     };
   };
+  nixpkgs.flake.setNixPath = false; # no NIX_PATH: no <nixpkgs> or nix-shell users, flakes and nsp only
 
   services = {
     journald.settings.Journal.SystemMaxUse = "20M";

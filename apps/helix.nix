@@ -1,17 +1,22 @@
 { borealis, config, pkgs, lib, ... }: let
   inherit (config.borealis) user;
-  # perl grammar breaks on glibc 2.44 (bsearch _Generic clash)
-  # aarch64: helix.cachix has no build, so use the nixpkgs one from cache.nixos.org (no emulated rust compile)
+  # helix master fetchTrees every grammar source at eval: all ~300 cost ~13s per eval, so only languages in use
+  # (unlisted ones just lose highlighting). perl: breaks on glibc 2.44; metamath: git.sr.ht flaky
+  grammars = [
+    "bash" "c" "cpp" "comment" "css" "csv" "devicetree" "diff" "dockerfile" "fish" "git-config" "git-rebase"
+    "gitattributes" "gitcommit" "gitignore" "go" "go-format-string" "gomod" "gotmpl" "gowork" "groovy" "hosts" "html"
+    "ini" "java" "javascript" "jq" "jsdoc" "json" "json5" "just" "kdl" "kotlin" "log" "lua" "make" "markdown"
+    "markdown_inline" "nix" "passwd" "properties" "proto" "python" "regex" "rust" "rust-format-args" "scss" "sql"
+    "ssh_client_config" "sway" "toml" "tsx" "typescript" "xml" "yaml"
+  ];
+  # aarch64: nixpkgs helix from cache.nixos.org (no emulated rust compile); x86: master, built on the build host
+  # (helix.cachix never matches: grammar override + our nixpkgs), so no cachix substituter: each miss costs a lookup
   helixPkg = if pkgs.stdenv.hostPlatform.isAarch64 then pkgs.helix
     else borealis.helix.packages.${pkgs.stdenv.hostPlatform.system}.default.override {
-      includeGrammarIf = g: !(builtins.elem g.name [ "perl" "metamath" ]); # metamath: git.sr.ht flaky (504)
+      includeGrammarIf = g: builtins.elem g.name grammars;
     };
 in {
   programs.git.config.core.editor = "hx";
-  nix.settings = {
-    extra-substituters = [ "https://helix.cachix.org" ];
-    extra-trusted-public-keys = [ "helix.cachix.org-1:ejp9KQpR1FBI2onstMQ34yogDm4OgU2ru6lIwPvuCVs=" ];
-  };
 
   home-manager.users.${user} = {
     programs = {

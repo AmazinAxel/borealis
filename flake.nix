@@ -1,6 +1,10 @@
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    rust-overlay = { # one copy for helix + lanzaboote
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     home-manager = {
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -17,11 +21,16 @@
       inputs = {
         nixpkgs.follows = "nixpkgs";
         pre-commit.follows = ""; # for development only
+        rust-overlay.follows = "rust-overlay";
       };
     };
     nix-cachyos-kernel = {
       url = "github:xddxdd/nix-cachyos-kernel/release";
-      inputs.flake-compat.follows = "";
+      inputs = {
+        flake-compat.follows = "";
+        flake-parts.inputs.nixpkgs-lib.follows = "nixpkgs"; # lib from the nixpkgs we already have, not a nixpkgs.lib tarball
+        # nixpkgs stays its own: the pinned overlay must match the kernels cached on lantian
+      };
     };
 
     # shell
@@ -31,7 +40,13 @@
     };
 
     # apps
-    helix.url = "github:helix-editor/helix"; # no follows since we use cache
+    helix = { # helix.cachix never has our grammar override, so it builds here anyway: no second nixpkgs to fetch/eval
+      url = "github:helix-editor/helix";
+      inputs = {
+        nixpkgs.follows = "nixpkgs";
+        rust-overlay.follows = "rust-overlay";
+      };
+    };
     spicetify-nix = {
       url = "github:Gerg-L/spicetify-nix";
       inputs.nixpkgs.follows = "nixpkgs";
