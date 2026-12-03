@@ -14,8 +14,22 @@ for i in 1 2 3
     set p[$i] (printf %.1f $p[$i])
     string match -qr '^\d\.' $p[$i]; or set p[$i] (printf %.0f $p[$i])
 end
-set -l disk (printf "%.1fGB / %.0fGB ($cyan$p[2]%%$white)" (math $used x $d[4] / 1e9) (math $d[1] x $d[4] / 1e9))
-set -l memory (printf "%.1fGB / %.0fGB ($cyan$p[3]%%$white)" (math \($m[1] - $m[2]\) x 1024 / 1e9) (math $m[1] x 1024 / 1e9))
+set -l total (math $d[1] x $d[4] / 1e9)
+set total (printf %.1f $total)
+string match -qr '^\d\.' $total; or set total (printf %.0f $total)
+# installed ram: MemTotal minus firmware/GPU/kernel reserve, rounded up to the next module size
+# (512MiB, 1, 2, 3, 4, 6, 8, 12, 16, 24... GiB): Pi Zero 2W 0.4 -> 0.5, 16GiB desktop 14.8 -> 16
+set -l mib (math $m[1] / 1024)
+set -l ram 512
+while test $ram -lt $mib
+    if test $ram -ge 2048; and test (math $ram x 1.5) -ge $mib
+        set ram (math $ram x 1.5)
+        break
+    end
+    set ram (math $ram x 2)
+end
+set -l disk (printf "%.1fGB / %sGB ($cyan$p[2]%%$white)" (math $used x $d[4] / 1e9) $total)
+set -l memory (printf "%.1fGB / %sGB ($cyan$p[3]%%$white)" (math \($m[1] - $m[2]\) / 1048576) (math $ram / 1024))
 
 printf '%s\n' \
     "$blue  ▗▄   $cyan▗▄ ▄▖     $white┌───────────────────────────────┐" \
