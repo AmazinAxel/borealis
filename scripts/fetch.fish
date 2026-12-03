@@ -3,7 +3,9 @@ set -l cyan \e'[0;36m'
 set -l white \e'[39m'
 read -l -a s < /proc/stat # cpu user nice system idle iowait irq softirq steal, since boot
 set -l m (string match -rg '^(?:MemTotal|MemAvailable): +(\d+)' < /proc/meminfo) # KiB
-set -l d (string split ' ' (stat -f -c '%b %f %a %S' /persist)) # blocks free avail blocksize: statfs, skips df's mount table parse
+set -l root /
+test -d /persist; and set root /persist # tmpfs-root hosts: / is ram, state is on /persist
+set -l d (string split ' ' (stat -f -c '%b %f %a %S' $root)) # blocks free avail blocksize: statfs, skips df's mount table parse
 set -l busy (math $s[2] + $s[3] + $s[4] + $s[7] + $s[8] + $s[9])
 set -l used (math $d[1] - $d[2])
 # % cpu, disk (df Use%: reserved blocks excluded), memory; 1 decimal only below 10

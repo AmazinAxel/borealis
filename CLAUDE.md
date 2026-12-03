@@ -16,5 +16,5 @@ Opinionated NixOS + home-manager base others import. Public repo: no private inf
 One file per program, all imported in `home.nix`. `sway/{sway,keybinds}.nix`, `flurry.nix` (enables flurry). Paths via `config.home.homeDirectory` / `config.xdg.userDirs`.
 
 ## Other
-- `nord.nix`: palette. `scripts/`: fish utils (fetch, persist-prune); gc + trim after every ns/nde: `/etc/deploy-gc` in base.nix (passwordless sudo rule for nde).
+- `nord.nix`: palette. `scripts/`: fish utils (fetch: every fish host via modules/fish.nix; persist-prune); gc + trim after every ns/nde: `/etc/deploy-gc` in base.nix (passwordless sudo rule for nde).
 - Verify from snowflake: `nix eval --no-write-lock-file --override-input borealis git+file:///home/alec/Projects/borealis .#nixosConfigurations.<host>.config.<changed option>`.
