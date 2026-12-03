@@ -1,6 +1,36 @@
-{ lib, ... }: let
+{ config, lib, pkgs, ... }: let
   nord = import ../nord.nix;
+  inherit (config.borealis) buildHost user;
+  remote = buildHost != null && buildHost != config.networking.hostName;
+  ssh = "${user}@${buildHost}";
+  cache = "http://${buildHost}:5000"; # harmonia (options.nix); signatures checked on copy
 in {
+  environment.systemPackages = [ (pkgs.writeShellApplication {
+    # nsp a b [-c cmd args] -> nix shell nixpkgs#a nixpkgs#b [-c cmd args]; a real binary so every shell (and claude) can run it
+    # remote: build on the build host (eval there too: no local eval, no .drv upload), copy only the runtime closure here
+    name = "nsp";
+    runtimeInputs = lib.optional remote pkgs.openssh;
+    text = ''
+      refs=()
+      while (( $# )); do
+        case $1 in
+          -c) shift; break ;;
+          *) refs+=("nixpkgs#$1"); shift ;;
+        esac
+      done
+      (( ''${#refs[@]} )) || { echo "usage: nsp pkg... [-c cmd args...]" >&2; exit 2; }
+      run=(); (( $# )) && run=(-c "$@")
+    '' + (if remote then ''
+      # reuse one ssh connection: handshake + login is ~1s, the warm remote eval ~0.1s
+      out=$(ssh -o BatchMode=yes -o ControlMaster=auto -o "ControlPath=''${XDG_RUNTIME_DIR:-/tmp}/nsp-%C" -o ControlPersist=30m ${ssh} nix build --no-link --print-out-paths "''${refs[@]}")
+      mapfile -t paths <<<"$out"
+      nix copy --from ${cache} "''${paths[@]}"
+      exec nix shell "''${paths[@]}" "''${run[@]}"
+    '' else ''
+      exec nix shell "''${refs[@]}" "''${run[@]}"
+    '');
+  }) ];
+
   # every fish host, HM or not (headless servers have no HM): nord colors and the powerline prompt
   # autoloaded from /etc/fish/functions, only parsed when the prompt first draws
   environment.etc."fish/functions/fish_prompt.fish".text = ''
