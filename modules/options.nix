@@ -22,9 +22,12 @@
     })
     (lib.mkIf (config.borealis.buildHost != config.networking.hostName) {
       nix.settings = {
-        extra-substituters = [ "http://${config.borealis.buildHost}:5000" ]; # harmonia, priority 30 beats cache.nixos.org's 40
+        extra-substituters = [ "http://${config.borealis.buildHost}:5000" ]; # harmonia, priority 50: after cache.nixos.org (40), so CDN for public paths, build host only for its own builds
         connect-timeout = 5; # build host asleep/away: give up fast instead of curl's 300s
       };
+      # ns, nde and nsp evaluate on the build host: no nixpkgs source (~210M), registry entry or nixos-rebuild here
+      system.disableInstallerTools = true;
+      nixpkgs.flake.setFlakeRegistry = false;
     })
   ]);
 }
