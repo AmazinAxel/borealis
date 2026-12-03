@@ -23,7 +23,8 @@ in {
       run=(); (( $# )) && run=(-c "$@")
     '' + (if remote then ''
       # reuse one ssh connection: handshake + login is ~1s, the warm remote eval ~0.1s
-      out=$(ssh -o BatchMode=yes -o ControlMaster=auto -o "ControlPath=''${XDG_RUNTIME_DIR:-/tmp}/nsp-%C" -o ControlPersist=30m ${ssh} nix build --no-link --print-out-paths "''${refs[@]}")
+      batch=(); [[ -t 0 ]] || batch=(-o BatchMode=yes) # tty: ask the key passphrase once (AddKeysToAgent caches it); scripts/claude fail fast
+      out=$(ssh "''${batch[@]}" -o ControlMaster=auto -o "ControlPath=''${XDG_RUNTIME_DIR:-/tmp}/nsp-%C" -o ControlPersist=30m ${ssh} nix build --no-link --print-out-paths "''${refs[@]}")
       mapfile -t paths <<<"$out"
       nix copy --from ${cache} "''${paths[@]}"
       exec nix shell "''${paths[@]}" "''${run[@]}"
