@@ -17,16 +17,14 @@
     };
 in {
   programs.git.config.core.editor = "hx";
+  environment.variables.EDITOR = "hx"; # system level: HM session vars only reach fish through HM fish, which is off
+  programs.fish.shellFunctions.h.body = "__cdp_arg $argv[1]; or return; hx .";
+  programs.fish.interactiveShellInit = ''complete -c h -f -a "(__proj_dirs)"'';
 
   home-manager.users.${user} = {
     programs = {
-      fish = {
-        functions.h = "__cdp_arg $argv[1]; or return; hx .";
-        interactiveShellInit = ''complete -c h -f -a "(__proj_dirs)"'';
-      };
       helix = {
         enable = true;
-        defaultEditor = true;
         package = helixPkg;
         extraPackages = with pkgs; [
           marksman # markdown
