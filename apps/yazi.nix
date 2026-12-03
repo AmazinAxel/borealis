@@ -1,14 +1,15 @@
 { config, pkgs, ... }: let
   nord = (import ../nord.nix).hex;
 in {
-  home-manager.users.${config.borealis.user}.programs.yazi = {
+  programs.yazi = {
     enable = true;
-    extraPackages = [ pkgs.sshfs pkgs.ouch ];
+    package = pkgs.yazi.override { extraPackages = [ pkgs.sshfs pkgs.ouch ]; };
+    initLua = pkgs.writeText "init.lua" ''require("sshfs"):setup()''; # HM plugin setup = true
     plugins = {
-      sshfs = { package = pkgs.yaziPlugins.sshfs; setup = true; };
+      sshfs = pkgs.yaziPlugins.sshfs;
       ouch = pkgs.yaziPlugins.ouch;
     };
-    settings = {
+    settings.yazi = {
       mgr = {
         ratio = [ 1 3 4 ];
         show_hidden = true;
@@ -17,11 +18,11 @@ in {
       opener.extract = [{ run = ''ouch d -y "$@"''; desc = "Extract here"; }];
       plugin.prepend_previewers = [{ mime = "application/{*zip,tar,bzip2,7z*,rar,xz,zstd,java-archive}"; run = "ouch"; }];
     };
-    keymap.mgr.prepend_keymap = [
+    settings.keymap.mgr.prepend_keymap = [
       { on = "C"; run = "plugin ouch"; desc = "Compress"; }
       { on = [ "M" "s" ]; run = "plugin sshfs -- menu"; desc = "SSHFS"; }
     ];
-    theme = with nord; {
+    settings.theme = with nord; {
       mgr = {
         cwd = { fg = nord8; bold = true; };
         border_symbol = "│";
