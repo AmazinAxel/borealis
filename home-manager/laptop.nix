@@ -1,6 +1,9 @@
 { pkgs, ... }: {
   wayland.windowManager.sway.config.keybindings."--no-repeat Mod4+D" = "nop flurry screenshot"; # Side mouse key screenshot
 
+  # flurry dismisses these on plug-in (batsignal only closes them on its next poll)
+  programs.flurry.settings.batteryWarningApps = [ "Low battery" ];
+
   services.batsignal = {
     enable = true;
     extraArgs = [
