@@ -1,7 +1,7 @@
 { config, pkgs, lib, ... }: let
   # Caps Lock = Claude button. LED: off = nothing waits on you, on = one session does, blinking = 2+.
   # Caps: oldest waiting session (again: next one), else the last one you prompted, else a new one.
-  # Ctrl+Caps: new session, Ctrl+Shift+Caps: resume; footclient + tmux with `c `/`cr ` typed, pick a project.
+  # Ctrl+Caps: new session, Shift+Caps: resume; footclient + tmux with `c `/`cr ` typed, pick a project.
   # Claude's hooks (claude.nix, every host) write "<wait|busy|end> <host> <pane>" to $XDG_RUNTIME_DIR/claude-caps.sock:
   # here a systemd socket (no daemon), over ssh the RemoteForward of it. Only panes in an attached tmux session count;
   # remote ones count while their ssh lives and focus the local pane running that ssh.
@@ -150,7 +150,7 @@ in {
       wayland.windowManager.sway.extraConfig = ''
         bindcode --no-repeat 66 exec ${exe} focus
         bindcode --no-repeat Control+66 exec ${exe} new
-        bindcode --no-repeat Control+Shift+66 exec ${exe} resume
+        bindcode --no-repeat Shift+66 exec ${exe} resume
       '';
     };
   };
