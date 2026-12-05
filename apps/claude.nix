@@ -110,6 +110,26 @@
     '';
   };
 
+  # waiting state for the Caps Lock LED (claude-caps.nix); a no-op unless its socket exists here or was forwarded over ssh
+  capsHook = pkgs.writeShellApplication {
+    name = "claude-caps-hook";
+    runtimeInputs = [ pkgs.netcat-openbsd ];
+    text = ''
+      [[ ''${TMUX_PANE:-} ]] || exit 0
+      r=''${XDG_RUNTIME_DIR:-/run/user/$UID}
+      m=$r/claude-caps-$TMUX_PANE # marks waiting, so only the tool call after an answer sends busy
+      case $1 in
+        wait) : > "$m" ;;
+        busy) [[ -e $m ]] || exit 0; rm -f "$m" ;;
+        prompt) rm -f "$m"; set -- busy ;;
+        end) rm -f "$m" ;;
+      esac
+      [[ -S $r/claude-caps.sock ]] || exit 0
+      echo "$1 $HOSTNAME $TMUX_PANE" | nc -NU "$r/claude-caps.sock" 2>/dev/null || true
+    '';
+  };
+  caps = ev: { hooks = [{ type = "command"; command = "${lib.getExe capsHook} ${ev}"; }]; };
+
 in {
   programs.fish.shellFunctions = lib.mapAttrs (_: body: { inherit body; }) {
     c = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions $argv[2..]";
@@ -160,7 +180,7 @@ in {
         dialogExpiry = "never";
         defaultShell = "bash"; # to stop the check, this is a default setting
 
-        inputNeededNotifEnabled = true;
+        inputNeededNotifEnabled = false;
 
         todoFeatureEnabled = false;
         spinnerTipsEnabled = false;
@@ -192,7 +212,7 @@ in {
           refreshInterval = 60; # events miss time passing (countdown, resets) and other sessions' replies; matches the 1m display resolution
           hideVimModeIndicator = true; # shown in the line
         };
-        preferredNotifChannel = "ghostty"; # notifications
+        preferredNotifChannel = "notifications_disabled"; # the Caps Lock LED (claude-caps.nix) says when one waits
         autoCompactWindow = 234000; # 200k tokens
         autoCompactEnabled = false; # /clear
         includeGitInstructions = false;
@@ -215,10 +235,17 @@ in {
           # CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
         };
 
-        hooks.PreToolUse = [{
-          matcher = "Bash"; # rewrites commands to rtk's compact-output filters
-          hooks = [{ type = "command"; command = "${lib.getExe pkgs.rtk} hook claude"; }];
-        }];
+        hooks = {
+          PreToolUse = [{
+            matcher = "Bash"; # rewrites commands to rtk's compact-output filters
+            hooks = [{ type = "command"; command = "${lib.getExe pkgs.rtk} hook claude"; }];
+          } (caps "wait" // { matcher = "AskUserQuestion"; })];
+          Stop = [ (caps "wait") ];
+          Notification = [ (caps "wait" // { matcher = "permission_prompt|elicitation_dialog"; }) ];
+          PostToolUse = [ (caps "busy") ];
+          UserPromptSubmit = [ (caps "prompt") ];
+          SessionEnd = [ (caps "end") ];
+        };
 
         permissions.deny = [
           # never pull these into context

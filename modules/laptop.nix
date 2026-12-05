@@ -60,6 +60,8 @@ in {
 
       # flurry writes the backlight directly (video group), no logind round trip
       ACTION=="add", SUBSYSTEM=="backlight", RUN+="${pkgs.coreutils}/bin/chgrp video /sys/class/backlight/%k/brightness", RUN+="${pkgs.coreutils}/bin/chmod g+w /sys/class/backlight/%k/brightness"
+      # flurry drives the mute LED from the default sink, any output (the kernel trigger only sees the codec)
+      ACTION=="add", SUBSYSTEM=="leds", KERNEL=="hda::mute", ATTR{trigger}="none", RUN+="${pkgs.coreutils}/bin/chgrp audio /sys/class/leds/%k/brightness", RUN+="${pkgs.coreutils}/bin/chmod g+w /sys/class/leds/%k/brightness"
 
       # runs after tlp's own 85-tlp.rules
       ACTION=="change", SUBSYSTEM=="power_supply", KERNEL=="BAT*", RUN+="${tlpMode}"

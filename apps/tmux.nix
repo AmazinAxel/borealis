@@ -1,4 +1,4 @@
-{ lib, pkgs, ... }: let
+{ lib, pkgs, config, ... }: let
   nord = (import ../nord.nix).hex;
 
   # Prefixless, sway-style: Alt mirrors sway's Super. Panes = sway windows, windows = sway workspaces.
@@ -28,14 +28,53 @@
     bind -n M-${i} if -F '#{W:#{?#{==:#{window_index},${i}},1,}}' 'selectw -t :${i}' 'neww -t :${i} ${cwd}'
   '') (lib.range 1 9);
   popup = "popup -E -w 90% -h 90% -d '#{pane_current_path}'";
+  # Sessions survive reboot: save on structural change (and fish cd), never on a timer; restore on server start.
+  # Skipped while restoring (partial state) and during shutdown (dying panes would save a shrinking layout).
+  state = "$HOME/.local/share/tmux/sessions";
+  save = pkgs.writeShellScript "tmux-save" ''
+    [ "$(${config.systemd.package}/bin/systemctl is-system-running)" = stopping ] || [ -n "$(tmux show -gqv @restoring)" ] && exit
+    exec 9>/tmp/tmux-save-$UID; ${pkgs.util-linux}/bin/flock 9 # serialize: a slow older snapshot must not land last
+    out=$(tmux lsp -a -F $'#S\t#I\t#P\t#{window_layout}\t#{pane_current_path}\t#{pane_pid}' | while IFS=$'\t' read -r s w p layout dir pid; do
+      read -ra st < /proc/$pid/stat; fg=''${st[7]} cmd= # foreground process group of the pane's tty
+      if [ "$fg" != "$pid" ] && mapfile -d "" -t a < /proc/$fg/cmdline 2>/dev/null; then
+        n=''${a[0]##*/}; n=''${n#.}; a[0]=''${n%-wrapped*}; cmd=''${a[*]@Q} # bare name: store paths go stale
+      fi
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$s" "$w" "$p" "$layout" "$dir" "$cmd"
+    done) && echo "$out" > ${state} # one write, so concurrent hooks can't interleave
+  '';
+  restore = pkgs.writeShellScript "tmux-restore" ''
+    [ -f ${state} ] || exec tmux set -gu @restoring
+    seen=$'\n'
+    while IFS=$'\t' read -r s w p layout dir cmd; do
+      if [[ $seen == *$'\n'"$s:$w"$'\n'* ]]; then id=$(tmux splitw -dP -F '#D' -t "=$s:$w.$((p - 1))" -c "$dir")
+      elif [[ $seen == *$'\n'"$s:"$'\n'* ]]; then id=$(tmux neww -dP -F '#D' -t "=$s:$w" -c "$dir")
+      elif tmux has -t "=$s" 2>/dev/null; then # made by the client that started the server: reuse its pane
+        id=$(tmux display -p -t "=$s:" '#D'); tmux movew -s "=$s:" -t "=$s:$w" 2>/dev/null; tmux send -t "$id" " cd ''${dir@Q}" Enter
+      else id=$(tmux new -dP -F '#D' -s "$s" -c "$dir"); tmux movew -s "=$s:" -t "=$s:$w" 2>/dev/null
+      fi
+      seen+="$s:"$'\n'"$s:$w"$'\n'
+      tmux selectl -t "=$s:$w" "$layout" 2>/dev/null # applies once the window has all its panes
+      case ''${cmd%% *} in # preapproved apps rerun; anything else is only typed, since rerunning could repeat side effects
+        "'claude'") tmux send -t "$id" "claude --dangerously-skip-permissions --continue" Enter ;;
+        "'yazi'" | "'btop'" | "'nvim'") tmux send -t "$id" -l "$cmd"; tmux send -t "$id" Enter ;;
+        ?*) tmux send -t "$id" -l "$cmd" ;;
+      esac
+    done < ${state}
+    tmux set -gu @restoring
+  '';
+  saveHooks = lib.concatMapStrings (h: "set-hook -g ${h} \"run -b ${save}\"\n") [
+    "window-layout-changed" "window-renamed" "session-created" "session-closed" "session-renamed" "client-detached"
+  ];
 in {
   environment.systemPackages = [ pkgs.foot.terminfo ]; # tmux refuses to start over ssh from foot without it
+  environment.persistence."/persist".users.${config.borealis.user}.directories = [ ".local/share/tmux" ];
   programs.fish.shellFunctions = {
     t.body = "if set -q argv[1]; tmux new -A -s $argv[1]; else; tmux new; end"; # attach or create
     tk.body = "for s in $argv; tmux kill-session -t $s; end";
   };
   programs.fish.interactiveShellInit = ''
     complete -c t -c tk -f -a "(tmux ls -F '#S' 2>/dev/null)"
+    function __tmux_save --on-variable PWD; set -q TMUX; and tmux run -b ${save}; end
   '';
 
   programs.tmux = {
@@ -47,6 +86,9 @@ in {
     secureSocket = false; # /run/user socket is removed on logout, sessions become unreachable over ssh
     withUtempter = false;
     extraConfig = ''
+      # flag set synchronously, before session-created would save the empty new server over the state
+      ${saveHooks}if -F "#{server_sessions}" "" "set -g @restoring 1; run -b ${restore}"
+
       set -g mouse on
       set -g focus-events on
       set -ga terminal-overrides ",foot*:Tc"
