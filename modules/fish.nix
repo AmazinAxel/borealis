@@ -5,6 +5,11 @@
   remote = buildHost != null && buildHost != host;
   ssh = "${user}@${buildHost}";
   cache = "http://${buildHost}:5000"; # harmonia (options.nix); signatures checked on copy
+  roots = "/nix/var/nix/gcroots/hosts"; # on the build host (base.nix): one root per host, repointed each deploy
+  # one ssh master per host for 30m, shared by ns, nde, nsp and nix copy: a handshake + login is ~1s each
+  mux = "-o ControlMaster=auto -o ControlPath=$XDG_RUNTIME_DIR/ssh-%C -o ControlPersist=30m";
+  bh = lib.optionalString remote "ssh ${mux} ${ssh} "; # prefix: run on the build host
+  top = h: "${flake}#nixosConfigurations.${h}.config.system.build.toplevel";
 in {
   environment.systemPackages = [ (pkgs.writeShellApplication {
     # nsp a b [-c cmd args] -> nix shell nixpkgs#a nixpkgs#b [-c cmd args]; a real binary so every shell (and claude) can run it
@@ -24,7 +29,7 @@ in {
     '' + (if remote then ''
       # reuse one ssh connection: handshake + login is ~1s, the warm remote eval ~0.1s
       batch=(); [[ -t 0 ]] || batch=(-o BatchMode=yes) # tty: ask the key passphrase once (AddKeysToAgent caches it); scripts/claude fail fast
-      out=$(ssh "''${batch[@]}" -o ControlMaster=auto -o "ControlPath=''${XDG_RUNTIME_DIR:-/tmp}/nsp-%C" -o ControlPersist=30m ${ssh} nix build --no-link --print-out-paths "''${refs[@]}")
+      out=$(ssh "''${batch[@]}" -o ControlMaster=auto -o "ControlPath=''${XDG_RUNTIME_DIR:-/tmp}/ssh-%C" -o ControlPersist=30m ${ssh} nix build --no-link --print-out-paths "''${refs[@]}")
       mapfile -t paths <<<"$out"
       nix copy --from ${cache} "''${paths[@]}"
       exec nix shell "''${paths[@]}" "''${run[@]}"
@@ -90,29 +95,36 @@ in {
     cdp = "cd ~/Projects/$argv[1]";
     __cdp_arg = "if set -q argv[1]; cdp $argv[1]; end";
     __proj_dirs = "for d in ~/Projects/(commandline -ct)*/; string replace ~/Projects/ '' $d; end";
-    # ns: switch this host, then gc (/etc/deploy-gc); remote: the build host's checkout of the flake is the
-    # source (dirty tree included), so this machine needs no repo. One sudo up front holds a root shell that waits on
-    # the pipe for the system path: a re-auth after a long build would stop at pam_fprintd, which ignores piped passwords
+    # ns: switch this host. Eval + build as the user (build host over ssh when remote: its checkout of the flake is the
+    # source, dirty tree included, so this machine needs no repo), rooted in ${roots} so no gc can race it. No
+    # nixos-rebuild: one eval, no re-exec eval, no python. One sudo up front holds a root shell that waits on the pipe
+    # for the system path: a re-auth after a long build would stop at pam_fprintd, which ignores piped passwords.
+    # deploy-gc returns at once (background unit, base.nix); remote: the build host drops this host's previous build too
     ns = ''
       sudo -v; or return
       echo "Updating..." >&2
-    '' + (if remote then ''
       begin
-        set -l sys (ssh ${ssh} nix build --no-link --print-out-paths ${flake}#nixosConfigurations.${host}.config.system.build.toplevel)
+        set -l sys (${bh}nix build --out-link ${roots}/${host} --print-out-paths ${top host})
+    '' + lib.optionalString remote ''
         and nix copy --from ${cache} $sys
+    '' + ''
         and echo $sys
       end | sudo sh -c 'read -r sys && nix-env -p /nix/var/nix/profiles/system --set "$sys" && "$sys"/bin/switch-to-configuration switch && /etc/deploy-gc'
+    '' + lib.optionalString remote ''
+      and ssh ${mux} ${ssh} sudo -n /etc/deploy-gc
+    '';
+    # nde <host>: boot-deploy the flake host of that name to that remote machine. Same single eval + root as ns, then
+    # the build host pushes it (target substitutes what it can: cache.nixos.org first, build host for its own builds),
+    # and one tty ssh does the one sudo prompt: set the profile, install the bootloader entry, start the target's gc
+    nde = ''
+      set -l sys (${bh}nix build --out-link ${roots}/$argv[1] --print-out-paths ${top "$argv[1]"})
+    '' + (if remote then ''
+      and ssh ${mux} ${ssh} env "NIX_SSHOPTS='-i /home/${user}/.ssh/id_deploy -o IdentitiesOnly=yes'" nix copy -s --to ssh://${user}@$argv[1] $sys
     '' else ''
-      sudo sh -c 'nixos-rebuild switch --flake ${flake} && /etc/deploy-gc'
-    '');
-    # nde <host>: boot-deploy the flake host of that name to that remote machine, then gc it (local: ns)
-    nde = if remote then ''
-      ssh -t ${ssh} env "NIX_SSHOPTS='-i /home/${user}/.ssh/id_deploy -o IdentitiesOnly=yes'" nixos-rebuild boot --flake ${flake}#$argv[1] --target-host ${user}@$argv[1] --use-substitutes --sudo --ask-sudo-password --no-reexec # eval+build on the build host; target pulls from its substituters (harmonia first), ssh push only for the rest
-      and ssh ${user}@$argv[1] sudo -n /etc/deploy-gc # passwordless rule for just this (base.nix)
-    '' else ''
-      set -lx NIX_SSHOPTS -o ControlMaster=auto -o ControlPath=$XDG_RUNTIME_DIR/nde-%C -o ControlPersist=60 # one ssh login for the whole deploy
-      nixos-rebuild boot --flake ${flake}#$argv[1] --target-host ${user}@$argv[1] --use-substitutes --sudo --ask-sudo-password --no-reexec # remote sudo needs the password, no ssh tty to prompt on
-      and ssh $NIX_SSHOPTS ${user}@$argv[1] sudo -n /etc/deploy-gc
+      and env NIX_SSHOPTS="${mux}" nix copy -s --to ssh://${user}@$argv[1] $sys # same master as the ssh below
+    '') + ''
+      and ${bh}sudo -n /etc/deploy-gc # build host: drop that host's previous build
+      and ssh -t ${mux} ${user}@$argv[1] "sudo sh -c 'nix-env -p /nix/var/nix/profiles/system --set $sys && $sys/bin/switch-to-configuration boot && /etc/deploy-gc'"
     '';
   };
   # fetch: system info on every non-tmux shell start, ssh included; sshd's "Last login" line is noise, off

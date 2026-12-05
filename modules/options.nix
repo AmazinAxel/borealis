@@ -18,6 +18,9 @@
     # build host serves its store over http (zstd, parallel) for ns/nsp; paths carry the daemon's signatures
     (lib.mkIf (config.borealis.buildHost == config.networking.hostName) {
       services.harmonia.cache.enable = true; # [::]:5000
+      # rooted host builds (gcroots/hosts) also keep their build-time deps already here (toolchains, vendored crates,
+      # sources): a changed local package rebuilds without refetching them; dropped once no root needs them
+      nix.settings.keep-outputs = true;
       networking.firewall.interfaces = lib.genAttrs config.borealis.tailnet (_: { allowedTCPPorts = [ 5000 ]; });
     })
     (lib.mkIf (config.borealis.buildHost != config.networking.hostName) {
