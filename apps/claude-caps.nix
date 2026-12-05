@@ -1,7 +1,7 @@
 { config, pkgs, lib, ... }: let
-  # Caps Lock = Claude button. LED: off = nothing waits on you, on = one session does, blinking = 2+.
-  # Caps: oldest waiting session (again: next one), else the last one you prompted, else a new one.
-  # Ctrl+Caps: new session, Shift+Caps: resume; footclient + tmux with `c `/`cr ` typed, pick a project.
+  # Caps Lock = Claude button. LED: off = nothing waits on you, on = one session does, blinking = 2+ (attached sessions only). Focusing its pane (tmux pane-focus-in) clears it; one already on screen never lights it.
+  # Caps: oldest waiting session (again: next one), else the last one you prompted, else nothing.
+  # Ctrl+Caps: new session, Shift+Caps: resume; footclient + tmux with `c `/`cr ` typed, pick a project. Sessions start as caps-<pid>, a name tmux restore never reuses (it would type a cd into them).
   # Claude's hooks (claude.nix, every host) write "<wait|busy|end> <host> <pane>" to $XDG_RUNTIME_DIR/claude-caps.sock:
   # here a systemd socket (no daemon), over ssh the RemoteForward of it. Only panes in an attached tmux session count;
   # remote ones count while their ssh lives and focus the local pane running that ssh.
@@ -10,6 +10,10 @@
     name = "claude-caps";
     runtimeInputs = [ pkgs.tmux pkgs.util-linux pkgs.sway-unwrapped pkgs.foot config.systemd.package ];
     text = ''
+      case $1 in # launchers first, before any state setup
+        new) exec footclient tmux new -s "caps-$$" -e CLAUDE_CAPS=1 \; send-keys "c " ;;
+        resume) exec footclient tmux new -s "caps-$$" -e CLAUDE_CAPS=1 \; send-keys "cr " ;;
+      esac
       shopt -s nullglob extglob
       d=$XDG_RUNTIME_DIR/claude-caps # w/: waiting, a/: last prompted, s/: watched ssh pids; files hold the ssh pid
       mkdir -p "$d/w" "$d/a" "$d/s"
@@ -41,6 +45,11 @@
         (( ''${att[$p]} > 0 ))
       }
 
+      # pane $1 is on screen: active pane of its active window, in a session a focused client shows
+      looking() {
+        [[ $(tmux display -p -t "$1" '#{&&:#{pane_active},#{window_active}}') == 1 && $(tmux list-clients -t "$1" -F '#{client_flags}') == *focused* ]]
+      }
+
       led() {
         local n=0 f l
         panes
@@ -59,7 +68,8 @@
           [[ $host == "$HOSTNAME" ]] || { peer=''${2#*-} peer=''${peer%-*}; }
           lock
           case $ev in
-            wait) [[ -e $d/w/$k && $(<"$d/w/$k") == "$peer" ]] || echo "$peer" > "$d/w/$k" ;; # mtime = waiting since
+            wait) [[ -e $d/w/$k && $(<"$d/w/$k") == "$peer" ]] || echo "$peer" > "$d/w/$k" # mtime = waiting since
+              panes; if resolve "$d/w/$k" && [[ $p ]] && looking "$p"; then rm -f "$d/w/$k"; fi ;; # already on screen
             busy) rm -f "$d/w/$k"; echo "$peer" > "$d/a/$k" ;;
             end) rm -f "$d/w/$k" "$d/a/$k" ;;
             *) exit 0 ;;
@@ -70,6 +80,11 @@
           fi
           led ;;
         gone) waitpid "$2" 2>/dev/null || true; rm -f "$d/s/$2"; lock; led ;;
+        seen) # tmux pane-focus-in, $2 = the pane: whatever it shows no longer waits on you
+          w=("$d"/w/*); (( ''${#w[@]} )) || exit 0
+          lock; panes
+          for f in "''${w[@]}"; do if resolve "$f" && [[ $p == "$2" ]]; then rm -f "$f"; fi; done
+          led ;;
         sync) lock; led ;;
         focus)
           lock; panes
@@ -88,14 +103,12 @@
             for k in "''${as[@]}"; do resolve "$d/a/$k" && [[ $p ]] && { t="$k $p"; break; }; done
           fi
           exec 9>&-
-          [[ $t ]] || exec "$0" new
+          [[ $t ]] || exit 0
           echo "''${t% *}" > "$d/j"
           p=''${t#* }
           read -r tty < <(tmux list-clients -t "$p" -F '#{client_tty}')
           tmux switch-client -c "$tty" -t "$p"
           swaymsg -q "[title=\"^$tty\$\"] focus" ;; # tmux titles each window with its client's tty
-        new) exec footclient tmux new -e CLAUDE_CAPS=1 \; send-keys "c " ;;
-        resume) exec footclient tmux new -e CLAUDE_CAPS=1 \; send-keys "cr " ;;
       esac
     '';
   };
@@ -136,6 +149,7 @@ in {
     programs.tmux.extraConfig = lib.mkAfter (''
       set -g set-titles on
       set -g set-titles-string "#{client_tty}"
+          set-hook -ga pane-focus-in "run -b '${exe} seen #{pane_id}'"
     '' + lib.concatMapStrings (h: "set-hook -ga ${h} \"run -b '${exe} sync'\"\n") [ "client-attached" "client-detached" "session-closed" ]);
 
     home-manager.users.${user} = {

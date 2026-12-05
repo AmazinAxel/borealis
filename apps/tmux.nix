@@ -46,6 +46,7 @@
     [ -f ${state} ] || exec tmux set -gu @restoring
     seen=$'\n'
     while IFS=$'\t' read -r s w p layout dir cmd; do
+      [[ $s == caps-* ]] && continue # Caps launcher sessions claude never renamed (claude-caps.nix): just a shell
       if [[ $seen == *$'\n'"$s:$w"$'\n'* ]]; then id=$(tmux splitw -dP -F '#D' -t "=$s:$w.$((p - 1))" -c "$dir")
       elif [[ $seen == *$'\n'"$s:"$'\n'* ]]; then id=$(tmux neww -dP -F '#D' -t "=$s:$w" -c "$dir")
       elif tmux has -t "=$s" 2>/dev/null; then # made by the client that started the server: reuse its pane
