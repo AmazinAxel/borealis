@@ -43,11 +43,11 @@
         "nixpkgs-servo": "nixpkgs-servo"
       },
       "locked": {
-        "lastModified": 1796426490,
-        "narHash": "sha256-56pwX+Fud+JuxIw3CR5083MdHGJpoBFn7Q2696JxzDs=",
+        "lastModified": 1796431471,
+        "narHash": "sha256-L9o4O50+hMtwXRjABFc2x+V0/lpO/WDkq2xKvNofAAc=",
         "owner": "AmazinAxel",
         "repo": "flurry",
-        "rev": "70a37fb2441fba58e3fe32958fc2a53d600ed4b0",
+        "rev": "c62f3240b4232016d55a04f8f0bb5743fdf32579",
         "type": "github"
       },
       "original": {
