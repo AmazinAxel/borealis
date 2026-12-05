@@ -1,0 +1,157 @@
+{ config, pkgs, lib, ... }: let
+  # Caps Lock = Claude button. LED: off = nothing waits on you, on = one session does, blinking = 2+.
+  # Caps: oldest waiting session (again: next one), else the last one you prompted, else a new one.
+  # Ctrl+Caps: new session, Ctrl+Shift+Caps: resume; footclient + tmux with `c `/`cr ` typed, pick a project.
+  # Claude's hooks (claude.nix, every host) write "<wait|busy|end> <host> <pane>" to $XDG_RUNTIME_DIR/claude-caps.sock:
+  # here a systemd socket (no daemon), over ssh the RemoteForward of it. Only panes in an attached tmux session count;
+  # remote ones count while their ssh lives and focus the local pane running that ssh.
+  inherit (config.borealis) user;
+  caps = pkgs.writeShellApplication {
+    name = "claude-caps";
+    runtimeInputs = [ pkgs.tmux pkgs.util-linux pkgs.sway-unwrapped pkgs.foot config.systemd.package ];
+    text = ''
+      shopt -s nullglob extglob
+      d=$XDG_RUNTIME_DIR/claude-caps # w/: waiting, a/: last prompted, s/: watched ssh pids; files hold the ssh pid
+      mkdir -p "$d/w" "$d/a" "$d/s"
+      lock() { exec 9>"$d/lock"; flock 9; }
+
+      declare -A att=() byPid=()
+      panes() {
+        local id a pid
+        while read -r id a pid; do att[$id]=$a byPid[$pid]=$id; done < <(tmux list-panes -a -F '#{pane_id} #{session_attached} #{pane_pid}' 2>/dev/null)
+      }
+
+      # entry $1 counts: 0; p = local pane showing it, "" if none. Drops entries whose pane or ssh is gone.
+      resolve() {
+        local k=''${1##*/} pid st
+        p=
+        if [[ ''${k%\%*} == "$HOSTNAME" ]]; then
+          p=%''${k##*%}
+          [[ ''${att[$p]+x} ]] || { rm -f "$d"/[wa]/"$k"; return 1; }
+        else
+          read -r pid < "$1" || true
+          [[ $pid && -d /proc/$pid ]] || { rm -f "$d"/[wa]/"$k"; return 1; }
+          while (( pid > 1 )) && [[ ! ''${byPid[$pid]+x} ]]; do # up from ssh to the pane's shell
+            read -r st 2>/dev/null < "/proc/$pid/stat" || return 0
+            st=''${st##*) } st=''${st#* } pid=''${st%% *}
+          done
+          p=''${byPid[$pid]:-}
+          [[ $p ]] || return 0 # ssh outside tmux: counts, can't be focused
+        fi
+        (( ''${att[$p]} > 0 ))
+      }
+
+      led() {
+        local n=0 f l
+        panes
+        for f in "$d"/w/*; do resolve "$f" && n=$((n + 1)); done
+        for l in /sys/class/leds/input*::capslock; do # kernel timer blinks, 500/500ms
+          if (( n > 1 )); then echo timer > "$l/trigger"
+          else echo none > "$l/trigger"; echo $((n > 0)) > "$l/brightness"; fi
+        done
+      }
+
+      case $1 in
+        event) # one connection to the socket; $2 = systemd instance N-PID-UID, PID = ssh for remote ones
+          read -r ev host pane _ || exit 0
+          [[ $host == +([A-Za-z0-9.-]) && $pane == %+([0-9]) ]] || exit 0
+          k=$host$pane peer=
+          [[ $host == "$HOSTNAME" ]] || { peer=''${2#*-} peer=''${peer%-*}; }
+          lock
+          case $ev in
+            wait) [[ -e $d/w/$k && $(<"$d/w/$k") == "$peer" ]] || echo "$peer" > "$d/w/$k" ;; # mtime = waiting since
+            busy) rm -f "$d/w/$k"; echo "$peer" > "$d/a/$k" ;;
+            end) rm -f "$d/w/$k" "$d/a/$k" ;;
+            *) exit 0 ;;
+          esac
+          if [[ $peer && ! -e $d/s/$peer ]]; then # resync when this ssh exits (pidfd, no polling)
+            : > "$d/s/$peer"
+            systemd-run --user --collect -q -u "claude-caps-ssh-$peer" "$0" gone "$peer" || true
+          fi
+          led ;;
+        gone) waitpid "$2" 2>/dev/null || true; rm -f "$d/s/$2"; lock; led ;;
+        sync) lock; led ;;
+        focus)
+          lock; panes
+          mapfile -t ws < <(ls -tr "$d/w")
+          j=; [[ -e $d/j ]] && j=$(<"$d/j")
+          t="" first="" seen=""
+          for k in "''${ws[@]}"; do # oldest first, the one after the last jump
+            resolve "$d/w/$k" && [[ $p ]] || continue
+            [[ $first ]] || first="$k $p"
+            [[ $seen ]] && { t="$k $p"; break; }
+            [[ $k == "$j" ]] && seen=1
+          done
+          t=''${t:-$first}
+          if [[ ! $t ]]; then
+            mapfile -t as < <(ls -t "$d/a")
+            for k in "''${as[@]}"; do resolve "$d/a/$k" && [[ $p ]] && { t="$k $p"; break; }; done
+          fi
+          exec 9>&-
+          [[ $t ]] || exec "$0" new
+          echo "''${t% *}" > "$d/j"
+          p=''${t#* }
+          read -r tty < <(tmux list-clients -t "$p" -F '#{client_tty}')
+          tmux switch-client -c "$tty" -t "$p"
+          swaymsg -q "[title=\"^$tty\$\"] focus" ;; # tmux titles each window with its client's tty
+        new) exec footclient tmux new -e CLAUDE_CAPS=1 \; send-keys "c " ;;
+        resume) exec footclient tmux new -e CLAUDE_CAPS=1 \; send-keys "cr " ;;
+      esac
+    '';
+  };
+  exe = lib.getExe caps;
+
+  # sessions Caps made are named after the project: path under ~/Projects, -2.. on clashes
+  name = pkgs.writeShellApplication {
+    name = "claude-caps-name";
+    runtimeInputs = [ pkgs.tmux ];
+    text = ''
+      [[ ''${CLAUDE_CAPS:-} && ''${TMUX_PANE:-} ]] || exit 0
+      n=''${CLAUDE_PROJECT_DIR:-$PWD}
+      case $n in "$HOME"/Projects/?*) n=''${n#"$HOME"/Projects/} ;; *) n=''${n##*/} ;; esac
+      n=''${n//[.:]/_}
+      s=$(tmux display -p -t "$TMUX_PANE" '#S')
+      [[ $s == "$n" || $s == "$n"-[2-9] ]] && exit 0
+      for t in "$n" "$n"-{2..9}; do tmux rename-session -t "$TMUX_PANE" "$t" 2>/dev/null && exit 0; done
+    '';
+  };
+in {
+  options.borealis.claudeCaps.sshHosts = lib.mkOption { # their sshd needs AllowStreamLocalForwarding + StreamLocalBindUnlink
+    type = lib.types.listOf lib.types.str;
+    default = [ ];
+  };
+
+  config = {
+    boot.kernelModules = [ "ledtrig_timer" ];
+    services.udev.extraRules = ''
+      ACTION=="add", SUBSYSTEM=="leds", KERNEL=="input*::capslock", ATTR{trigger}="none", RUN+="${pkgs.coreutils}/bin/chown ${user} /sys/class/leds/%k/brightness /sys/class/leds/%k/trigger"
+    '';
+
+    # interactive ssh only (tty stdin): a deploy's ControlMaster would take the remote socket over
+    programs.ssh.extraConfig = lib.concatMapStrings (h: ''
+      Match host ${h} exec "test -t 0"
+        RemoteForward /run/user/%i/claude-caps.sock /run/user/%i/claude-caps.sock
+    '') config.borealis.claudeCaps.sshHosts + "Match all\n";
+
+    programs.tmux.extraConfig = lib.mkAfter (''
+      set -g set-titles on
+      set -g set-titles-string "#{client_tty}"
+    '' + lib.concatMapStrings (h: "set-hook -ga ${h} \"run -b '${exe} sync'\"\n") [ "client-attached" "client-detached" "session-closed" ]);
+
+    home-manager.users.${user} = {
+      systemd.user.sockets.claude-caps = {
+        Socket = { ListenStream = "%t/claude-caps.sock"; Accept = true; };
+        Install.WantedBy = [ "sockets.target" ];
+      };
+      systemd.user.services."claude-caps@".Service = { ExecStart = "${exe} event %i"; StandardInput = "socket"; StandardOutput = "null"; };
+
+      programs.claude-code.settings.hooks.SessionStart = [{ hooks = [{ type = "command"; command = lib.getExe name; }]; }];
+
+      wayland.windowManager.sway.extraConfig = ''
+        bindcode --no-repeat 66 exec ${exe} focus
+        bindcode --no-repeat Control+66 exec ${exe} new
+        bindcode --no-repeat Control+Shift+66 exec ${exe} resume
+      '';
+    };
+  };
+}
