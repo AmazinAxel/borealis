@@ -28,6 +28,8 @@
     bind -n M-${i} if -F '#{W:#{?#{==:#{window_index},${i}},1,}}' 'selectw -t :${i}' 'neww -t :${i} ${cwd}'
   '') (lib.range 1 9);
   popup = "popup -E -w 90% -h 90% -d '#{pane_current_path}'";
+  # no local desktop: only reached over ssh, so the status line says where
+  host = lib.optionalString (!config.services.greetd.enable) "(#h) ";
   # Sessions survive reboot: save on structural change (and fish cd), never on a timer; restore on server start.
   # Skipped while restoring (partial state) and during shutdown (dying panes would save a shrinking layout).
   state = "$HOME/.local/share/tmux/sessions";
@@ -46,7 +48,7 @@
     [ -f ${state} ] || exec tmux set -gu @restoring
     seen=$'\n'
     while IFS=$'\t' read -r s w p layout dir cmd; do
-      [[ $s == caps-* ]] && continue # Caps launcher sessions claude never renamed (claude-caps.nix): just a shell
+      [[ $s =~ ^[0-9]+$ ]] && continue # never named (bare `tmux new`, a Caps session before its cd): just a shell, and a new server's own session "0" must not get a cd typed in
       if [[ $seen == *$'\n'"$s:$w"$'\n'* ]]; then id=$(tmux splitw -dP -F '#D' -t "=$s:$w.$((p - 1))" -c "$dir")
       elif [[ $seen == *$'\n'"$s:"$'\n'* ]]; then id=$(tmux neww -dP -F '#D' -t "=$s:$w" -c "$dir")
       elif tmux has -t "=$s" 2>/dev/null; then # made by the client that started the server: reuse its pane
@@ -109,6 +111,7 @@ in {
       bind -n M-Tab last
       bind -n M-f resizep -Z
       bind -n M-r switchc -T resize
+      bind -n M-R command-prompt -I "#S" "rename-session -- '%%'"
       bind -n M-= if -F '#{==:#{session_name},scratch}' detach "${popup} 'TMUX= tmux new -A -s scratch'"
       bind -n M-n ${popup} yazi
       bind -n M-N ${popup} 'sudo -E yazi'
@@ -119,7 +122,7 @@ in {
 
       set -g status-interval 0 # no periodic redraw
       set -g status-style "bg=default,fg=${nord.nord4}"
-      set -g status-left "#[bg=${nord.nord4},fg=${nord.nord3}] #S #[bg=${nord.nord10},fg=${nord.nord4}]#[bg=#{?#{==:#{window_index},#{base-index}},${nord.nord9},default},fg=${nord.nord10}]"
+      set -g status-left "#[bg=${nord.nord4},fg=${nord.nord3}] ${host}#S #[bg=${nord.nord10},fg=${nord.nord4}]#[bg=#{?#{==:#{window_index},#{base-index}},${nord.nord9},default},fg=${nord.nord10}]"
       set -g status-left-length 50 # default 10 truncates session names
       set -g status-right ""
       set -g window-status-current-style default
