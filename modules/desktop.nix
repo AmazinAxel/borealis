@@ -171,9 +171,14 @@ in {
 
     greetd = { # Autologin; enables graphical-desktop: pipewire (alsa, pulse), graphics, default fonts
       enable = true;
-      settings.default_session = {
-        command = "fish -lc 'exec sway'";
-        inherit user;
+      settings = {
+        # a class=user session: as the greeter (class=greeter) it isn't the display session, so any
+        # ssh login would take that over and polkit would deny the user services (suspend, fprintd)
+        initial_session = {
+          command = "fish -lc 'exec sway'";
+          inherit user;
+        };
+        default_session.command = "${pkgs.greetd}/bin/agreety --cmd 'fish -lc \"exec sway\"'"; # after logout
       };
     };
   };
