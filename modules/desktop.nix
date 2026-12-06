@@ -1,5 +1,7 @@
 { borealis, pkgs, lib, config, ... }: let
   inherit (config.borealis) user;
+  # greetd parses its config itself and rejects the """ strings nix emits for commands containing ", so no nested quotes
+  sway = pkgs.writeShellScript "sway-session" "exec fish -lc 'exec sway'";
 in {
   imports = [ ./tmpfs-root.nix ];
 
@@ -175,10 +177,10 @@ in {
         # a class=user session: as the greeter (class=greeter) it isn't the display session, so any
         # ssh login would take that over and polkit would deny the user services (suspend, fprintd)
         initial_session = {
-          command = "fish -lc 'exec sway'";
+          command = "${sway}";
           inherit user;
         };
-        default_session.command = "${pkgs.greetd}/bin/agreety --cmd 'fish -lc \"exec sway\"'"; # after logout
+        default_session.command = "${pkgs.greetd}/bin/agreety --cmd ${sway}"; # after logout
       };
     };
   };
