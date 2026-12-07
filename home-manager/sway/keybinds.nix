@@ -98,6 +98,7 @@ config.keybindings = noRepeat (directionBinds // {
       "${mod}+slash" = "nop flurry media toggle";
 
       "Print" = "nop flurry screenshot"; # Screenshot
+      "${mod}+J" = "nop flurry colorPicker";
 
       "${mod}+minus" = "floating enable, resize set 1800 960, move scratchpad, move position center";
       "${mod}+equal" = "scratchpad show";
