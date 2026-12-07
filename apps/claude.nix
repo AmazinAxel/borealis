@@ -134,8 +134,8 @@ in {
   programs.fish.shellFunctions = lib.mapAttrs (_: body: { inherit body; }) {
     c = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions $argv[2..]";
     cr = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions --resume $argv[2..]";
-    cq = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions --model haiku --effort low --tools=Bash,Read,Edit,Write $argv[2..]";
-    cqr = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions --resume --model haiku --effort low --tools=Bash,Read,Edit,Write $argv[2..]";
+    cq = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions --model haiku --tools=Bash,Read,Edit,Write $argv[2..]";
+    cqr = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions --resume --model haiku --tools=Bash,Read,Edit,Write $argv[2..]";
   };
   programs.fish.interactiveShellInit = ''complete -c c -c cr -c cq -c cqr -f -a "(__proj_dirs)"'';
   environment.persistence."/persist".users.${user} = {
@@ -170,7 +170,7 @@ in {
           replaceBuiltInOptions = true;
           options = map (model: { inherit model; description = builtins.fromJSON ''"\u200b"''; }) [ "Sonnet" "Haiku" "Fable" ];
         };
-        effortLevel = "medium";
+        effortLevel = "low";
         outputStyle = "caveman";
         theme = "auto";
         tui = "fullscreen";
