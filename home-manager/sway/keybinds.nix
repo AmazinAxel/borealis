@@ -81,6 +81,8 @@ config.keybindings = noRepeat (directionBinds // {
       "${mod}+shift+R" = "nop flurry record";
       # R = toggle mic, Q = toggle quality, C = clip last 30s, Space = record
 
+      # only mod+u left for an open key!
+
       "XF86PowerOff" = "nop flurry toggle powermenu";
       "${mod}+shift+S" = "nop flurry toggle powermenu";
       # S = sleep, Q = shutdown, L = lock, R = restart
@@ -98,7 +100,7 @@ config.keybindings = noRepeat (directionBinds // {
       "${mod}+slash" = "nop flurry media toggle";
 
       "Print" = "nop flurry screenshot"; # Screenshot
-      "${mod}+J" = "nop flurry colorPicker";
+      "${mod}+Y" = "nop flurry colorPicker";
 
       "${mod}+minus" = "floating enable, resize set 1800 960, move scratchpad, move position center";
       "${mod}+equal" = "scratchpad show";
