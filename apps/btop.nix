@@ -22,6 +22,8 @@
         auto min_size = Term::get_min_size(boxes);
       '';
       # sed brackets are bytewise in the build's C locale, so multibyte glyphs use \| alternation
+      # proc list: Pid, Command, User out; Threads, State, CPU time in as width allows (time 45+, state 50+, threads 55+)
+      # uptime sits centered on the core box bottom border
       postPatch = (old.postPatch or "") + ''
         sed -i \
           -e '/Symbols::title_\(left\|right\)\(_down\)\?\s*=/s/"\(┐\|┌\|┘\|└\)"/" "/' \
@@ -34,6 +36,20 @@
           -e 's/if (cy < b_height - 1 and cc <= b_columns) {/if (false) {/; s/b_columns) + 4/b_columns) + 3/; s/int max_row = b_height - 3;/int max_row = b_height - 2;/' \
           -e "/+ 'm' + Theme::c(\"title\") + \"enu\"/d; /mouse_mappings\[\"m\"\]/d" \
           -e "/+ 'p' + Theme::c(\"title\") + \"reset \"/,/title_right;/d; /mouse_mappings\[\"p\"\]/d" \
+          -e 's/#include <utility>/&\n#include <unistd.h>/' \
+          -e 's/int user_size, thread_size, prog_size, cmd_size, tree_size;/int user_size, thread_size, prog_size, cmd_size, tree_size, state_size, time_size;/' \
+          -e 's/user_size = (width < 75 ? 5 : 10);/user_size = 0; time_size = (width >= 45 ? 5 : -1); state_size = (width >= 50 ? 1 : -1);/' \
+          -e 's/thread_size = (width < 75 ? - 1 : 4);/thread_size = (width >= 55 ? 4 : -1);/' \
+          -e 's/prog_size = (width > 70 .*/prog_size = width - thread_size - state_size - time_size - 24;/' \
+          -e 's/cmd_size = (width > 55 ? .*/cmd_size = -1;/; s/cmd_size += 5;/prog_size += 5;/' \
+          -e 's/tree_size = width - user_size - thread_size - 23;/tree_size = width - thread_size - state_size - time_size - 24;/' \
+          -e '/+ rjust("Pid:", 8) + /d; /+ rjust(to_string(p.pid), 8) + /d' \
+          -e 's/+ (cmd_size > 0 ? ljust("Command:", cmd_size) : "") + . .;/;/' \
+          -e 's/out += (thread_size > 0 ? Mv::l(4) + "Threads: " : "")/out += (thread_size > 0 ? rjust("Thr", thread_size) + " " : string{})/' \
+          -e 's/+ ljust("User:", user_size) + . ./+ (state_size > 0 ? "S " : "") + (time_size > 0 ? rjust("Time", 5) + " " : string{})/' \
+          -e 's#+ g_color + ljust((cmp_greater(p.user.size(), user_size).*#+ (state_size > 0 ? g_color + p.state + " " : string{}) + (time_size > 0 ? g_color + rjust([\&] { static const long tck = max(1L, sysconf(_SC_CLK_TCK)); const uint64_t secs = p.cpu_t / tck; return secs < 6000 ? fmt::format("{}:{:02}", secs / 60, secs % 60) : secs < 360000 ? fmt::format("{}h", secs / 3600) : fmt::format("{}d", secs / 86400); }(), 5) + " " : string{})#' \
+          -e 's#out += Mv::to(y + (single_graph or not Config::getB("cpu_invert_lower") ? 1 : height - 2), x + 2)#out += Mv::to(b_y + b_height - 1, b_x + 1) + Theme::c("div_line") + Symbols::h_line * (b_width - 2) + Mv::to(b_y + b_height - 1, b_x + (b_width - (int)ulen(upstr) - 5) / 2)#' \
+          -e 's#+ Theme::c("graph_text") + "up" + Mv::r(1) + upstr;#+ Symbols::title_left + Theme::c("graph_text") + "up " + upstr + Theme::c("div_line") + Symbols::title_right;#' \
           src/btop_draw.cpp
         sed -i \
           -e 's/is_in(key, "escape", "m")/false/; s/is_in(key, "f2", "o")/false/' \
