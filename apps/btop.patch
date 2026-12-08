@@ -1,7 +1,7 @@
 btop tweaks (applied with -p1; text above the first diff is ignored by patch):
 - boxes: on resize, hide net, mem, then cpu until the rest fits (proc alone needs 40x12);
   cpu shrinks to its cores box and mem without graphs to its rows, the freed rows go below
-- glyphs: blank title corners, ascii </> arrows, ↑/↓ instead of ▲/▼
+- glyphs: blank title corners, ascii </> arrows, ↑/↓ instead of ▲/▼, one-cell ⇅ for disk read+write, io centered by width not bytes
 - cpu: no load average, no menu/preset buttons, uptime centered on the cores box bottom border
 - mem: one-row-per-item bars stretch to the column width
 - net: no ip address in the title
@@ -36,7 +36,7 @@ index 01e20d9..97e7088 100644
  	auto minWidth = min_size.at(0), minHeight = min_size.at(1);
  
 diff --git a/src/btop_draw.cpp b/src/btop_draw.cpp
-index 1c3b1bc..c05b5df 100644
+index 1c3b1bc..5950ed4 100644
 --- a/src/btop_draw.cpp
 +++ b/src/btop_draw.cpp
 @@ -25,6 +25,7 @@ tab-size = 4
@@ -158,16 +158,20 @@ index 1c3b1bc..c05b5df 100644
  		if (show_gpu) {
  			for (unsigned long i = 0; i < gpus.size(); ++i) {
  				if (gpu_auto and v_contains(Gpu::shown_panels, i))
-@@ -1221,7 +1203,7 @@ namespace Gpu {
+@@ -1220,8 +1202,11 @@ namespace Gpu {
+ #endif
  
  namespace Mem {
++	//? one cell either way: ⇅ when both, so read-only, write-only and both line up
++	static string io_arrow(bool read, bool write) { return read and write ? "⇅" : read ? "↑" : write ? "↓" : ""; }
++
  	int width_p = 45, height_p = 40;
 -	int min_width = 36, min_height = 10;
 +	int min_width = 30, min_height = 10;
  	int x = 1, y, width = 20, height;
  	int mem_width, disks_width, divider, item_height, mem_size, mem_meter, graph_height, disk_meter;
  	int disks_io_h = 0;
-@@ -1353,10 +1335,10 @@ namespace Mem {
+@@ -1353,10 +1338,10 @@ namespace Mem {
  		vector<string> comb_names (mem_names.begin(), mem_names.end());
  		if (show_swap and has_swap and not swap_disk) comb_names.insert(comb_names.end(), swap_names.begin(), swap_names.end());
  		for (const auto& name : comb_names) {
@@ -180,7 +184,7 @@ index 1c3b1bc..c05b5df 100644
  				if (height - cy > 6) {
  					if (graph_height > 0) out += Mv::to(y+1+cy, x+1+cx) + divider;
  					cy += 1;
-@@ -1384,7 +1366,7 @@ namespace Mem {
+@@ -1384,7 +1369,7 @@ namespace Mem {
  			}
  			else {
  				out += Mv::to(y+1+cy, x+1+cx) + ljust(title, (mem_size > 1 ? 5 : 1)) + (graph_height >= 2 ? "" : " ")
@@ -189,16 +193,16 @@ index 1c3b1bc..c05b5df 100644
  				cy += (graph_height == 0 ? 1 : graph_height);
  			}
  		}
-@@ -1419,7 +1401,7 @@ namespace Mem {
+@@ -1419,7 +1404,7 @@ namespace Mem {
  					if (io_graph_combined) {
  						if (not io_graphs.contains(mount)) continue;
  						auto comb_val = disk.io_read.back() + disk.io_write.back();
 -						const string humanized = (disk.io_write.back() > 0 ? "▼"s : ""s) + (disk.io_read.back() > 0 ? "▲"s : ""s)
-+						const string humanized = (disk.io_write.back() > 0 ? "↓"s : ""s) + (disk.io_read.back() > 0 ? "↑"s : ""s)
++						const string humanized = io_arrow(disk.io_read.back() > 0, disk.io_write.back() > 0)
  												+ (comb_val > 0 ? Mv::r(1) + floating_humanizer(comb_val, true) : "RW");
  						if (disks_io_h == 1) out += Mv::to(y+1+cy, x+1+cx) + string(5, ' ');
  						out += Mv::to(y+1+cy, x+1+cx) + io_graphs.at(mount)({comb_val}, redraw or data_same)
-@@ -1428,8 +1410,8 @@ namespace Mem {
+@@ -1428,8 +1413,8 @@ namespace Mem {
  					}
  					else {
  						if (not io_graphs.contains(mount + "_read") or not io_graphs.contains(mount + "_write")) continue;
@@ -209,16 +213,25 @@ index 1c3b1bc..c05b5df 100644
  						if (disks_io_h <= 3) out += Mv::to(y+1+cy, x+1+cx) + string(5, ' ') + Mv::to(y+cy + disks_io_h, x+1+cx) + string(5, ' ');
  						out += Mv::to(y+1+cy, x+1+cx) + io_graphs.at(mount + "_read")(disk.io_read, redraw or data_same) + Mv::l(disks_width)
  							+ Mv::d(1) + io_graphs.at(mount + "_write")(disk.io_write, redraw or data_same)
-@@ -1445,7 +1427,7 @@ namespace Mem {
+@@ -1445,7 +1430,7 @@ namespace Mem {
  					const auto disk = safeVal(disks, mount);
  					if (disk.name.empty() or not disk_meters_used.contains(mount)) continue;
  					auto comb_val = (not disk.io_read.empty() ? disk.io_read.back() + disk.io_write.back() : 0ll);
 -					const string human_io = (comb_val > 0 ? (disk.io_write.back() > 0 and big_disk ? "▼"s : ""s) + (disk.io_read.back() > 0 and big_disk ? "▲"s : ""s)
-+					const string human_io = (comb_val > 0 ? (disk.io_write.back() > 0 and big_disk ? "↓"s : ""s) + (disk.io_read.back() > 0 and big_disk ? "↑"s : ""s)
++					const string human_io = (comb_val > 0 ? (big_disk ? io_arrow(disk.io_read.back() > 0, disk.io_write.back() > 0) : ""s)
  											+ floating_humanizer(comb_val, true) : "");
  					const string human_total = floating_humanizer(disk.total, not big_disk);
  					const string human_used = floating_humanizer(disk.used, not big_disk);
-@@ -1553,11 +1535,6 @@ namespace Net {
+@@ -1454,7 +1439,7 @@ namespace Mem {
+ 					out += Mv::to(y+1+cy, x+1+cx) + divider + Theme::c("title") + Fx::b + uresize(disk.name, disks_width - 8) + Mv::to(y+1+cy, x+cx + disks_width - human_total.size())
+ 						+ trans(human_total) + Fx::ub + Theme::c("main_fg");
+ 					if (big_disk and not human_io.empty())
+-						out += Mv::to(y+1+cy, x+1+cx + round((double)disks_width / 2) - round((double)human_io.size() / 2) - 1) + hu_div + human_io + hu_div;
++						out += Mv::to(y+1+cy, x+1+cx + round((double)disks_width / 2) - round((double)ulen(human_io) / 2) - 1) + hu_div + human_io + hu_div;
+ 					if (++cy > height - 3) break;
+ 					if (show_io_stat and io_graphs.contains(mount + "_activity")) {
+ 						out += Mv::to(y+1+cy, x+1+cx) + (big_disk ? " IO% " : " IO   " + Mv::l(2)) + Theme::c("inactive_fg") + graph_bg * (disks_width - 6) + Theme::g("available").at(clamp(disk.io_activity.back(), 50ll, 100ll))
+@@ -1553,11 +1538,6 @@ namespace Net {
  			}
  		}
  
@@ -230,7 +243,7 @@ index 1c3b1bc..c05b5df 100644
  		//? Graphs and stats
  		for (const string dir : {"download", "upload"}) {
  			//         |  upload  |  download  |
-@@ -1576,7 +1553,7 @@ namespace Net {
+@@ -1576,7 +1556,7 @@ namespace Net {
  			const string speed_bits = (b_width >= 20 ? floating_humanizer(safeVal(net.stat, dir).speed, false, 0, true, true) : "");
  			const string top = floating_humanizer(safeVal(net.stat, dir).top, false, 0, true, true);
  			const string total = floating_humanizer(safeVal(net.stat, dir).total);
@@ -239,7 +252,7 @@ index 1c3b1bc..c05b5df 100644
  			if ((swap_upload_download and dir == "upload") or (not swap_upload_download and dir == "download")) {
  				// Top graph
  				out += Mv::to(b_y+1, b_x+1) + Fx::ub + Theme::c("main_fg") + symbol + ' ' + ljust(speed, 10) + (b_width >= 20 ? rjust('(' + speed_bits + ')', 13) : "");
-@@ -1602,7 +1579,7 @@ namespace Net {
+@@ -1602,7 +1582,7 @@ namespace Net {
  
  namespace Proc {
  	int width_p = 55, height_p = 68;
@@ -248,7 +261,7 @@ index 1c3b1bc..c05b5df 100644
  	int x, y, width = 20, height;
  	int start, selected, select_max;
  	bool shown = true, redraw = true;
-@@ -1617,7 +1594,16 @@ namespace Proc {
+@@ -1617,7 +1597,16 @@ namespace Proc {
  	Draw::TextEdit filter;
  	Draw::Graph detailed_cpu_graph;
  	Draw::Graph detailed_mem_graph;
@@ -266,7 +279,7 @@ index 1c3b1bc..c05b5df 100644
  	int dgraph_x, dgraph_width, d_width, d_x, d_y;
  	bool previous_proc_banner_state = false;
  	atomic<bool> resized (false);
-@@ -1804,13 +1790,12 @@ namespace Proc {
+@@ -1804,13 +1793,12 @@ namespace Proc {
  				if (Input::mouse_mappings.contains(key)) Input::mouse_mappings.erase(key);
  
  			//? Adapt sizes of text fields
@@ -285,7 +298,7 @@ index 1c3b1bc..c05b5df 100644
  				tree_size += 5;
  			}
  
-@@ -1982,15 +1967,13 @@ namespace Proc {
+@@ -1982,15 +1970,13 @@ namespace Proc {
  			//? Labels for fields in list
  			if (not proc_tree)
  				out += Mv::to(y+1, x+1) + Theme::c("title") + Fx::b
@@ -304,7 +317,7 @@ index 1c3b1bc..c05b5df 100644
  					+ rjust((mem_bytes ? "MemB" : "Mem%"), 5) + ' '
  					+ rjust("Cpu%", (show_graphs ? 10 : 5)) + Fx::ub;
  		}
-@@ -2112,9 +2095,7 @@ namespace Proc {
+@@ -2112,9 +2098,7 @@ namespace Proc {
  			//? Normal view line
  			if (not proc_tree) {
  				out += Mv::to(y+2+lc, x+1)
@@ -315,7 +328,7 @@ index 1c3b1bc..c05b5df 100644
  			}
  			//? Tree view line
  			else {
-@@ -2163,7 +2144,8 @@ namespace Proc {
+@@ -2163,7 +2147,8 @@ namespace Proc {
  			}();
  
  			out += (thread_size > 0 ? t_color + rjust(proc_threads_string, thread_size) + ' ' + end : "" )
@@ -325,7 +338,7 @@ index 1c3b1bc..c05b5df 100644
  				+ m_color + rjust(mem_str, 5) + end + ' '
  				+ (is_selected or is_followed ? "" : Theme::c("inactive_fg")) + (show_graphs ? graph_bg * 5: "")
  				+ (p_graphs.contains(p.pid) ? Mv::l(5) + c_color + p_graphs.at(p.pid)({(p.cpu_p >= 0.1 and p.cpu_p < 5 ? 5ll : (long long)round(p.cpu_p))}, data_same) : "") + end + ' '
-@@ -2352,12 +2334,17 @@ namespace Draw {
+@@ -2352,12 +2337,17 @@ namespace Draw {
  			if (b_column_size == 0) b_width = (8 + 6 * show_temp) * b_columns + 1;
  		#ifdef GPU_SUPPORT
  			//gpus_extra_height = max(0, gpus_extra_height - 1);
@@ -345,7 +358,7 @@ index 1c3b1bc..c05b5df 100644
  			b_y = y + ceil((double)(height - 2) / 2) - ceil((double)b_height / 2) + 1;
  
  			box = createBox(x, y, width, height, Theme::c("cpu_box"), true, (cpu_bottom ? "" : "cpu"), (cpu_bottom ? "cpu" : ""), 1);
-@@ -2440,6 +2427,9 @@ namespace Draw {
+@@ -2440,6 +2430,9 @@ namespace Draw {
  		#else
  			height = floor(static_cast<double>(Term::height) * (100 - Cpu::height_p * Cpu::shown - Net::height_p * Net::shown) / 100);
  		#endif
@@ -355,7 +368,7 @@ index 1c3b1bc..c05b5df 100644
  			x = (proc_left and Proc::shown) ? Term::width - width + 1: 1;
  			if (mem_below_net and Net::shown)
  		#ifdef GPU_SUPPORT
-@@ -2470,7 +2460,7 @@ namespace Draw {
+@@ -2470,7 +2463,7 @@ namespace Draw {
  				mem_size = 1;
  
  			mem_meter = max(0, mem_width - (mem_size > 2 ? 7 : 17));
