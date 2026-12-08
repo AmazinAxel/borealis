@@ -32,7 +32,8 @@
       # uptime keeps real spaces: trans() turns them into cursor skips that let the box line show through
       # sed brackets are bytewise in the build's C locale, so multibyte glyphs use \| alternation
       # proc list: Pid, Command, User out; Threads, State, CPU time in as width allows (time 45+, state 50+, threads 55+)
-      # uptime sits centered on the core box bottom border
+      # uptime sits centered on the core box bottom border, colored like the cpu name
+      # without mem graphs, the 2-col mem box shrinks to its rows (swap: 11, else 7) and net takes the rest
       postPatch = (old.postPatch or "") + ''
         sed -i \
           -e '/Symbols::title_\(left\|right\)\(_down\)\?\s*=/s/"\(┐\|┌\|┘\|└\)"/" "/' \
@@ -59,7 +60,8 @@
           -e 's/+ ljust("User:", user_size) + . ./+ (state_size > 0 ? "S " : "") + (time_size > 0 ? rjust("Time", 5) + " " : string{})/' \
           -e 's#+ g_color + ljust((cmp_greater(p.user.size(), user_size).*#+ (state_size > 0 ? g_color + p.state + " " : string{}) + (time_size > 0 ? g_color + rjust([\&] { static const long tck = max(1L, sysconf(_SC_CLK_TCK)); const uint64_t secs = p.cpu_t / tck; return secs < 6000 ? fmt::format("{}:{:02}", secs / 60, secs % 60) : secs < 360000 ? fmt::format("{}h", secs / 3600) : fmt::format("{}d", secs / 86400); }(), 5) + " " : string{})#' \
           -e 's#out += Mv::to(y + (single_graph or not Config::getB("cpu_invert_lower") ? 1 : height - 2), x + 2)#out += Mv::to(b_y + b_height - 1, b_x + 1) + Theme::c("div_line") + Symbols::h_line * (b_width - 2) + Mv::to(b_y + b_height - 1, b_x + (b_width - (int)ulen(upstr) - 5) / 2)#' \
-          -e 's#+ Theme::c("graph_text") + "up" + Mv::r(1) + upstr;#+ Symbols::title_left + Theme::c("graph_text") + "up " + upstr + Theme::c("div_line") + Symbols::title_right;#' \
+          -e 's#+ Theme::c("graph_text") + "up " + upstr;#+ Symbols::title_left + Theme::c("title") + "up " + upstr + Theme::c("div_line") + Symbols::title_right;#' \
+          -e 's/x = (proc_left and Proc::shown) ? Term::width - width + 1: 1;/if (const bool sw = has_swap and not swap_disk; not mem_graphs and height - (sw ? 3 : 2) <= (sw ? 12 : 8)) height = min(height, sw ? 11 : 7);\n&/' \
           src/btop_draw.cpp
         sed -i \
           -e 's/is_in(key, "escape", "m")/false/; s/is_in(key, "f2", "o")/false/' \
