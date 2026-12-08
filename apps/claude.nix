@@ -170,7 +170,7 @@ in {
           replaceBuiltInOptions = true;
           options = map (model: { inherit model; description = builtins.fromJSON ''"\u200b"''; }) [ "Sonnet" "Haiku" "Fable" ];
         };
-        effortLevel = "low";
+        modelSettings = lib.genAttrs [ "claude-opus-5-5" "claude-sonnet-5-5" "claude-haiku-5-5" "claude-fable-5-2" ] (_: { effortLevel = "low"; }); # top-level effortLevel in user settings is ignored as legacy
         outputStyle = "caveman";
         theme = "auto";
         tui = "fullscreen";
