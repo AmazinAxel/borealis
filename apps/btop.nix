@@ -21,6 +21,15 @@
         if (boxes != Config::getS("shown_boxes") and Config::set_boxes(boxes)) Config::set("shown_boxes", boxes);
         auto min_size = Term::get_min_size(boxes);
       '';
+      # shrink the cpu box to the cores box so no empty rows sit around it; mem/net/proc
+      # size from Cpu::height and take the freed rows (unless cpu is the only box)
+      fitCpu = ''
+        if (Mem::shown or Net::shown or Proc::shown) {
+          height = b_height + 2;
+          y = cpu_bottom ? Term::height - height + 1 : 1;
+        }
+        b_y = y + ceil((double)(height - 2) / 2)'';
+      # uptime keeps real spaces: trans() turns them into cursor skips that let the box line show through
       # sed brackets are bytewise in the build's C locale, so multibyte glyphs use \| alternation
       # proc list: Pid, Command, User out; Threads, State, CPU time in as width allows (time 45+, state 50+, threads 55+)
       # uptime sits centered on the core box bottom border
@@ -34,6 +43,7 @@
           -e 's/int min_width = 36, min_height = 10;/int min_width = 30, min_height = 10;/' \
           -e 's/int min_width = 44, min_height = 16;/int min_width = 40, min_height = 12;/' \
           -e 's/if (cy < b_height - 1 and cc <= b_columns) {/if (false) {/; s/b_columns) + 4/b_columns) + 3/; s/int max_row = b_height - 3;/int max_row = b_height - 2;/' \
+          -e '/upstr = trans(upstr);/d; s/"up" + Mv::r(1) + upstr/"up " + upstr/' \
           -e "/+ 'm' + Theme::c(\"title\") + \"enu\"/d; /mouse_mappings\[\"m\"\]/d" \
           -e "/+ 'p' + Theme::c(\"title\") + \"reset \"/,/title_right;/d; /mouse_mappings\[\"p\"\]/d" \
           -e 's/#include <utility>/&\n#include <unistd.h>/' \
@@ -56,6 +66,8 @@
           src/btop_input.cpp
         substituteInPlace src/btop.cpp \
           --replace-fail 'auto min_size = Term::get_min_size(boxes);' "$fitBoxes"
+        substituteInPlace src/btop_draw.cpp \
+          --replace-fail 'b_y = y + ceil((double)(height - 2) / 2)' "$fitCpu"
       '';
     });
     settings = {
@@ -75,6 +87,7 @@
       proc_filter_kernel = true;
       mem_graphs = false; # bars only
       swap_disk = false; # swap shown once, in mem
+      disks_filter = "exclude=/nix /nix/var/nix/builds /boot"; # fstab noise: /persist bind, ram tmpfs, esp
       base_10_sizes = true; # GB like disk labels and ISPs, not GiB
       swap_upload_download = true; # upload on top
       temp_scale = "fahrenheit";
