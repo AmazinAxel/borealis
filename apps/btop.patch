@@ -1,8 +1,8 @@
 btop tweaks (applied with -p1; text above the first diff is ignored by patch):
 - boxes: on resize, hide net, mem, then cpu until the rest fits (proc alone needs 40x12);
   cpu shrinks to its cores box and mem without graphs to its rows, the freed rows go below
-- glyphs: blank title corners, ascii </> arrows, ↑/↓ instead of ▲/▼, one-cell ⇅ for disk read+write, io centered by width not bytes
-- cpu: no load average, no menu/preset buttons, uptime centered on the cores box bottom border
+- glyphs: blank title corners, ascii </> arrows, ↑/↓ instead of ▲/▼, one-cell ↕ for disk read+write, io centered by width not bytes
+- cpu: no load average, no "up " label, no menu/preset buttons, uptime centered on the cores box bottom border
 - mem: one-row-per-item bars stretch to the column width
 - net: no ip address in the title
 - proc: no Pid, Command, User; Thr, S(tate), Time added as width allows (55+, 50+, 45+)
@@ -36,7 +36,7 @@ index 01e20d9..97e7088 100644
  	auto minWidth = min_size.at(0), minHeight = min_size.at(1);
  
 diff --git a/src/btop_draw.cpp b/src/btop_draw.cpp
-index 1c3b1bc..5950ed4 100644
+index 1c3b1bc..3c81516 100644
 --- a/src/btop_draw.cpp
 +++ b/src/btop_draw.cpp
 @@ -25,6 +25,7 @@ tab-size = 4
@@ -119,8 +119,8 @@ index 1c3b1bc..5950ed4 100644
 +				//? Centered on the cores box bottom border, redrawn first so a shorter value leaves no residue
 +				const int bottom = b_y + b_height - 1;
 +				out += Mv::to(bottom, b_x + 1) + Theme::c("div_line") + Symbols::h_line * (b_width - 2)
-+					+ Mv::to(bottom, b_x + (b_width - (int)ulen(upstr) - 5) / 2) + Symbols::title_left
-+					+ Theme::c("title") + "up " + upstr + Theme::c("div_line") + Symbols::title_right;
++					+ Mv::to(bottom, b_x + (b_width - (int)ulen(upstr) - 2) / 2) + Symbols::title_left
++					+ Theme::c("title") + upstr + Theme::c("div_line") + Symbols::title_right;
  			}
  
  		#ifdef __linux__
@@ -162,8 +162,8 @@ index 1c3b1bc..5950ed4 100644
  #endif
  
  namespace Mem {
-+	//? one cell either way: ⇅ when both, so read-only, write-only and both line up
-+	static string io_arrow(bool read, bool write) { return read and write ? "⇅" : read ? "↑" : write ? "↓" : ""; }
++	//? one cell either way: ↕ when both, so read-only, write-only and both line up
++	static string io_arrow(bool read, bool write) { return read and write ? "↕" : read ? "↑" : write ? "↓" : ""; }
 +
  	int width_p = 45, height_p = 40;
 -	int min_width = 36, min_height = 10;
