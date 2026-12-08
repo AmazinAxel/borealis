@@ -124,12 +124,24 @@ in {
       set -l rb; set -q _flag_r; and set rb " && systemd-run --on-active=1 --quiet /run/current-system/sw/bin/systemctl reboot"
       set -l self (contains -i -- ${host} $hosts) # index of this host, if deployed
       set -l pws
+      # key passphrase first and locally, before any network wait: only if a target has no live ssh master and the agent is empty
+      set -l cold
+      for h in $others; ssh ${mux} -O check ${user}@$h 2>/dev/null; or set -a cold $h; end
+      if set -q cold[1]
+        ssh-add -l >/dev/null 2>&1
+        if test $status -eq 1; ssh-add -q; or return; end
+      end
       for h in $others
         set -l pw ""
-        ssh ${mux} ${user}@$h true; or return
-        if not ssh ${mux} ${user}@$h sudo -n true 2>/dev/null
-          read -s -P "[sudo] password for ${user}@$h: " pw; or return
-          printf '%s\n' $pw | ssh ${mux} ${user}@$h sudo -S -p "" -v; or return
+        # one round trip: opens the master and checks sudo; 255 = ssh failed. Remote args go as one string: ssh joins
+        # argv with spaces, so a bare "" arg (-p "") would vanish and sudo would take the next flag as its prompt
+        ssh ${mux} ${user}@$h 'sudo -n true 2>/dev/null'
+        switch $status
+          case 0
+          case 255; return 1
+          case '*'
+            read -s -P "[sudo] password for ${user}@$h: " pw; or return
+            printf '%s\n' $pw | ssh ${mux} ${user}@$h "sudo -S -p ''' -v"; or return
         end
         set -a pws "$pw"
       end
