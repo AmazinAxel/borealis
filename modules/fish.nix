@@ -151,7 +151,7 @@ in {
         set reader sudo sh -c "read -r sys && ${activate "\\\"\\$sys\\\""}"
       end
       set -l fail (mktemp -d)
-      echo "Deploying $hosts ($act)..." >&2
+      echo "Deploying..." >&2
       begin
         set -l expr 'cs: builtins.concatStringsSep "\n" (map (h: (builtins.getAttr h cs).config.system.build.toplevel.drvPath) [ '(string join ' ' -- '"'$hosts'"')' ])'
         set -l syss
@@ -192,10 +192,10 @@ in {
       set -l bad $fail/*
       rm -r $fail
       if set -q bad[1]
-        echo "nde: failed: "(path basename -- $bad | string join " ") >&2
+        echo "Deployment of "(path basename -- $bad | string join ", ")" failed" >&2
         return 1
       end
-      echo "nde: done: $hosts" >&2
+      echo "Deploy finished" >&2
     '';
   };
   # fetch: system info on every non-tmux shell start, ssh included; sshd's "Last login" line is noise, off
