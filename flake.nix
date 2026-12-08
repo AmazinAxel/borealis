@@ -79,7 +79,7 @@
       tmpfs-root = keyed "tmpfs-root" [ ./modules/tmpfs-root.nix ];
     } // lib.mapAttrs' (file: _: let app = lib.removeSuffix ".nix" file; in # opt-in apps, with a profile
       lib.nameValuePair app (keyed app [ ./apps/${file} ])
-    ) (builtins.readDir ./apps);
+    ) (lib.filterAttrs (file: _: lib.hasSuffix ".nix" file) (builtins.readDir ./apps)); # skip patches next to their app
 
     templates.default = {
       path = ./templates/default;
