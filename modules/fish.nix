@@ -9,7 +9,12 @@
   # one ssh master per host for 30m, shared by ns, nde, nsp and nix copy: a handshake + login is ~1s each
   mux = "-o ControlMaster=auto -o ControlPath=$XDG_RUNTIME_DIR/ssh-%C -o ControlPersist=30m";
   bh = lib.optionalString remote "ssh ${mux} ${ssh} "; # prefix: run on the build host
-  top = h: "${flake}#nixosConfigurations.${h}.config.system.build.toplevel";
+  rq = lib.optionalString remote "\\'"; # fish \': a literal ', quoting a build-host arg for the sh that ssh runs it in
+  job = "sh -c '\"$@\" || : > \"$0\"' $fail/$h"; # nde: one parallel step; a failure leaves $fail/<host>
+  copy = if remote then "ssh ${mux} ${ssh} env \"NIX_SSHOPTS='-i /home/${user}/.ssh/id_deploy -o IdentitiesOnly=yes'\" nix copy -s --to ssh://${user}@$h"
+    else "env NIX_SSHOPTS=\"${mux}\" nix copy -s --to ssh://${user}@$h"; # same master as the activation ssh
+  # ns/nde, as root: set the profile, switch in a transient unit (as nixos-rebuild does: survives a dropped ssh or terminal), gc
+  activate = sys: "nix-env -p /nix/var/nix/profiles/system --set ${sys} && systemd-run --collect --pipe --quiet --service-type=exec --unit=nixos-switch -E LOCALE_ARCHIVE -E NIXOS_INSTALL_BOOTLOADER ${sys}/bin/switch-to-configuration $act && /etc/deploy-gc$rb";
 in {
   environment.systemPackages = [ (pkgs.writeShellApplication {
     # nsp a b [-c cmd args] -> nix shell nixpkgs#a nixpkgs#b [-c cmd args]; a real binary so every shell (and claude) can run it
@@ -88,6 +93,7 @@ in {
     nb = "nix build";
     nd = "nix develop";
     nfc = "nix flake check";
+    ns = "nde -s"; # live switch, this host when none is given; wraps nde, so its completion too
   } // lib.mapAttrs (_: body: { inherit body; }) {
     gcm = ''git commit -m "$argv"'';
     gacm = ''git add -A && git commit -m "$argv"'';
@@ -95,42 +101,96 @@ in {
     cdp = "cd ~/Projects/$argv[1]";
     __cdp_arg = "if set -q argv[1]; cdp $argv[1]; end";
     __proj_dirs = "for d in ~/Projects/(commandline -ct)*/; string replace ~/Projects/ '' $d; end";
-    # ns: switch this host. Eval + build as the user (build host over ssh when remote: its checkout of the flake is the
-    # source, dirty tree included, so this machine needs no repo), rooted in ${roots} so no gc can race it. No
-    # nixos-rebuild: one eval, no re-exec eval, no python. One sudo up front holds a root shell that waits on the pipe
-    # for the system path: a re-auth after a long build would stop at pam_fprintd, which ignores piped passwords.
-    # deploy-gc returns at once (background unit, base.nix); remote: the build host drops this host's previous build too
-    ns = ''
-      sudo -v; or return
-      echo "Updating..." >&2
-      begin
-        set -l sys (${bh}nix build --out-link ${roots}/${host} --print-out-paths ${top host})
-    '' + lib.optionalString remote ''
-        and nix copy --from ${cache} $sys
-    '' + ''
-        and echo $sys
-      end | sudo sh -c 'read -r sys && nix-env -p /nix/var/nix/profiles/system --set "$sys" && "$sys"/bin/switch-to-configuration switch && /etc/deploy-gc'
-    '' + lib.optionalString remote ''
-      and ssh ${mux} ${ssh} sudo -n /etc/deploy-gc
-    '';
-    # nde <host>: boot-deploy the flake host of that name to that remote machine. Same single eval + root as ns, then
-    # the build host pushes it (target substitutes what it can: cache.nixos.org first, build host for its own builds),
-    # and one tty ssh does the one sudo prompt: set the profile, install the bootloader entry, start the target's gc
+    # nde [-s] [-r] [host...]: deploy those flake hosts (default: this one) to those machines, all in parallel; boot entry
+    # by default, -s switches live, -r reboots after. No nixos-rebuild, no python:
+    # 1. every prompt first: per target its ssh master (key passphrase, host key; reused by every
+    #    later step) and sudo password (checked now, kept in this function, fed over stdin at the end, never in argv), then this host's sudo
+    # 2. one eval of all hosts (nixpkgs evaluated once, shared) and one build, on the build host when remote (its checkout
+    #    of the flake is the source, dirty tree included), each rooted at ${roots}/<host> so no gc can race it
+    # 3. copies in parallel (targets substitute what they can: cache.nixos.org first, build host for its own builds;
+    #    none to the build host itself), all finished before any activation, so a target that is the build host can't
+    #    restart its daemon under another host's copy
+    # 4. activations in parallel, each in a transient unit (as nixos-rebuild does: a dropped ssh or terminal can't kill
+    #    it half way); this host last, so its own switch or reboot can't cut the others' ssh. -r reboots from a 1s timer
+    #    so ssh exits cleanly first. This host's root shell is started before the build and waits on the pipe for its
+    #    system path: a re-auth after a long build would stop at pam_fprintd, which ignores piped passwords
+    # deploy-gc returns at once (background unit, base.nix) on each target and once on the build host. fish can't
+    # background a block or get a job's status, so each parallel step is one sh that leaves $fail/<host> on failure
     nde = ''
-      set -l sys (${bh}nix build --out-link ${roots}/$argv[1] --print-out-paths ${top "$argv[1]"})
-    '' + (if remote then ''
-      and ssh ${mux} ${ssh} env "NIX_SSHOPTS='-i /home/${user}/.ssh/id_deploy -o IdentitiesOnly=yes'" nix copy -s --to ssh://${user}@$argv[1] $sys
-    '' else ''
-      and env NIX_SSHOPTS="${mux}" nix copy -s --to ssh://${user}@$argv[1] $sys # same master as the ssh below
-    '') + ''
-      and ${bh}sudo -n /etc/deploy-gc # build host: drop that host's previous build
-      and ssh -t ${mux} ${user}@$argv[1] "sudo sh -c 'nix-env -p /nix/var/nix/profiles/system --set $sys && $sys/bin/switch-to-configuration boot && /etc/deploy-gc'"
+      argparse s r -- $argv; or return 1
+      set -l hosts (path sort -u -- $argv); set -q hosts[1]; or set hosts ${host}
+      set -l others (string match -v -- ${host} $hosts)
+      set -l act boot; set -q _flag_s; and set act switch
+      set -l rb; set -q _flag_r; and set rb " && systemd-run --on-active=1 --quiet /run/current-system/sw/bin/systemctl reboot"
+      set -l self (contains -i -- ${host} $hosts) # index of this host, if deployed
+      set -l pws
+      for h in $others
+        set -l pw ""
+        ssh ${mux} ${user}@$h true; or return
+        if not ssh ${mux} ${user}@$h sudo -n true 2>/dev/null
+          read -s -P "[sudo] password for ${user}@$h: " pw; or return
+          printf '%s\n' $pw | ssh ${mux} ${user}@$h sudo -S -p "" -v; or return
+        end
+        set -a pws "$pw"
+      end
+      set -l reader cat # this host: its root shell, asked last so sudo's timestamp can't lapse during the targets' prompts
+      if set -q self[1]
+        sudo -v; or return
+        set reader sudo sh -c "read -r sys && ${activate "\\\"\\$sys\\\""}"
+      end
+      set -l fail (mktemp -d)
+      echo "Deploying $hosts ($act)..." >&2
+      begin
+        set -l expr 'cs: toString (map (h: (builtins.getAttr h cs).config.system.build.toplevel.drvPath) [ '(string join ' ' -- '"'$hosts'"')' ])'
+        set -l syss
+        set -l out (${bh}nix eval --raw ${flake}#nixosConfigurations --apply ${rq}$expr${rq})
+        and set -l drvs (string split ' ' -- $out)
+        and ${bh}nix build --no-link ${rq}$drvs'^*'${rq} >&2
+        and for i in (seq (count $hosts))
+          set -a syss (${bh}nix build --out-link ${roots}/$hosts[$i] --print-out-paths ${rq}$drvs[$i]'^*'${rq}); or break
+        end
+        if test (count $syss) != (count $hosts) # eval or build failed: nothing deploys
+          for h in $hosts; touch $fail/$h; end
+        else
+          for i in (seq (count $hosts))
+            set -l h $hosts[$i]
+            if test $h = ${host}
+    '' + lib.optionalString remote ''
+              ${job} nix copy --from ${cache} $syss[$i] >&2 &
+    '' + ''
+            else if test $h != "${toString buildHost}"
+              ${job} ${copy} $syss[$i] >&2 &
+            end
+          end
+          wait
+          ${bh}sudo -n /etc/deploy-gc >&2
+          set -l j 0
+          for i in (seq (count $hosts))
+            set -l h $hosts[$i]; set -l sys $syss[$i]
+            test $h = ${host}; and continue
+            set j (math $j + 1)
+            test -e $fail/$h; and continue
+            printf '%s\n' $pws[$j] | ${job} ssh ${mux} ${user}@$h "sudo -S -p ''' sh -c '${activate "$sys"}'" >&2 &
+          end
+          wait
+          set -q self[1]; and not test -e $fail/${host}; and echo $syss[$self]
+        end
+      end | $reader
+      set -l st $pipestatus
+      set -q self[1]; and test $st[2] -ne 0; and touch $fail/${host}
+      set -l bad $fail/*
+      rm -r $fail
+      if set -q bad[1]
+        echo "nde: failed: "(path basename -- $bad | string join " ") >&2
+        return 1
+      end
+      echo "nde: done: $hosts" >&2
     '';
   };
   # fetch: system info on every non-tmux shell start, ssh included; sshd's "Last login" line is noise, off
   environment.etc."fish/functions/fetch.fish".text = "function fetch\n${builtins.readFile ../scripts/fetch.fish}\nend\n";
   services.openssh.settings.PrintLastLog = false;
-  programs.fish.interactiveShellInit = lib.mkMerge [ (lib.mkAfter "set -q TMUX; or fetch") ''complete -c cdp -f -a "(__proj_dirs)"'' (lib.mkBefore ''
+  programs.fish.interactiveShellInit = lib.mkMerge [ (lib.mkAfter "set -q TMUX; or fetch") ''complete -c cdp -f -a "(__proj_dirs)"; complete -c nde -f -a "(__fish_print_hostnames)"; complete -c nde -s s -d "switch live"; complete -c nde -s r -d "reboot after"'' (lib.mkBefore ''
     set fish_greeting
     set fish_color_command ${nord.nord9}
     set fish_color_quote ${nord.nord14}
