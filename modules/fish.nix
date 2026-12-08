@@ -153,10 +153,9 @@ in {
       set -l fail (mktemp -d)
       echo "Deploying $hosts ($act)..." >&2
       begin
-        set -l expr 'cs: toString (map (h: (builtins.getAttr h cs).config.system.build.toplevel.drvPath) [ '(string join ' ' -- '"'$hosts'"')' ])'
+        set -l expr 'cs: builtins.concatStringsSep "\n" (map (h: (builtins.getAttr h cs).config.system.build.toplevel.drvPath) [ '(string join ' ' -- '"'$hosts'"')' ])'
         set -l syss
-        set -l out (${bh}nix eval --raw ${flake}#nixosConfigurations --apply ${rq}$expr${rq})
-        and set -l drvs (string split ' ' -- $out)
+        set -l drvs (${bh}nix eval --raw ${flake}#nixosConfigurations --apply ${rq}$expr${rq})
         and ${bh}nix build --no-link ${rq}$drvs'^*'${rq} >&2
         and for i in (seq (count $hosts))
           set -a syss (${bh}nix build --out-link ${roots}/$hosts[$i] --print-out-paths ${rq}$drvs[$i]'^*'${rq}); or break
