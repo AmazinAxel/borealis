@@ -31,6 +31,8 @@ in {
         ApplicationTheme = "Nord";
         IconTheme = "Ore UI";
         ConsoleFont = "Iosevka Nerd Font Mono";
+
+        Env = ''"{\"SDL_VIDEO_DRIVER\":\"wayland\"}"''; # SDL3 game window on Wayland, not XWayland (Qt-quoted JSON)
       };
     };
     home.file.".local/share/PrismLauncher/iconthemes/Ore UI".source = "${prismThemes}/icons/Ore UI";
