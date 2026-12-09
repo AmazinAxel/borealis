@@ -125,11 +125,13 @@ in {
       set -l pws
       # key passphrase first and locally, before any network wait: only if a target has no live ssh master and the agent is empty
       set -l cold
-      for h in $others; ssh ${mux} -O check ${user}@$h 2>/dev/null; or set -a cold $h; end
+      set -l bhs${lib.optionalString remote " ${buildHost}"} # remote build host: its master opened up front too
+      for h in $others $bhs; ssh ${mux} -O check ${user}@$h 2>/dev/null; or set -a cold $h; end
       if set -q cold[1]
         ssh-add -l >/dev/null 2>&1
         if test $status -eq 1; ssh-add -q; or return; end
       end
+      for h in $bhs; contains -- $h $others; or ssh ${mux} ${user}@$h true; or return; end
       for h in $others
         set -l pw ""
         # one round trip: opens the master and checks sudo; 255 = ssh failed. Remote args go as one string: ssh joins
@@ -150,7 +152,7 @@ in {
         set reader sudo sh -c "read -r sys && ${activate "\\\"\\$sys\\\""}"
       end
       set -l fail (mktemp -d)
-      if set -q _flag_u; ${bh}nix flake update --flake ${flake}; or return; end # -u: update the lock in the build host's checkout first
+      if set -q _flag_u; echo "Updating flake lock..." >&2; ${bh}nix flake update --flake ${flake}; or return; end # -u: update the lock in the build host's checkout first
       echo "Deploying $hosts ($act)..." >&2
       begin
         set -l expr 'cs: builtins.concatStringsSep "\n" (map (h: (builtins.getAttr h cs).config.system.build.toplevel.drvPath) [ '(string join ' ' -- '"'$hosts'"')' ])'
