@@ -6,14 +6,14 @@
   ssh = "${user}@${buildHost}";
   cache = "http://${buildHost}:5000"; # harmonia (options.nix); signatures checked on copy
   roots = "/nix/var/nix/gcroots/hosts"; # on the build host (base.nix): one root per host, repointed each deploy
-  # one ssh master per host for 30m, shared by ns, nde, nsp and nix copy: a handshake + login is ~1s each
+  # one ssh master per host for 30m, shared by nde, nsp and nix copy: a handshake + login is ~1s each
   mux = "-o ControlMaster=auto -o ControlPath=$XDG_RUNTIME_DIR/ssh-%C -o ControlPersist=30m";
   bh = lib.optionalString remote "ssh ${mux} ${ssh} "; # prefix: run on the build host
   rq = lib.optionalString remote "\\'"; # fish \': a literal ', quoting a build-host arg for the sh that ssh runs it in
   job = "sh -c '\"$@\" || : > \"$0\"' $fail/$h"; # nde: one parallel step; a failure leaves $fail/<host>
   copy = if remote then "ssh ${mux} ${ssh} env \"NIX_SSHOPTS='-i /home/${user}/.ssh/id_deploy -o IdentitiesOnly=yes'\" nix copy -s --to ssh://${user}@$h"
     else "env NIX_SSHOPTS=\"${mux}\" nix copy -s --to ssh://${user}@$h"; # same master as the activation ssh
-  # ns/nde, as root: set the profile, switch in a transient unit (as nixos-rebuild does: survives a dropped ssh or terminal), gc
+  # nde, as root: set the profile, switch in a transient unit (as nixos-rebuild does: survives a dropped ssh or terminal), gc
   activate = sys: "nix-env -p /nix/var/nix/profiles/system --set ${sys} && systemd-run --collect --pipe --quiet --service-type=exec --unit=nixos-switch -E LOCALE_ARCHIVE -E NIXOS_INSTALL_BOOTLOADER ${sys}/bin/switch-to-configuration $act && /etc/deploy-gc$rb";
 in {
   environment.systemPackages = [ (pkgs.writeShellApplication {
@@ -93,7 +93,6 @@ in {
     nb = "nix build";
     nd = "nix develop";
     nfc = "nix flake check";
-    ns = "nde -s"; # live switch, this host when none is given; wraps nde, so its completion too
   } // lib.mapAttrs (_: body: { inherit body; }) {
     gcm = ''git commit -m "$argv"'';
     gacm = ''git add -A && git commit -m "$argv"'';
@@ -101,8 +100,8 @@ in {
     cdp = "cd ~/Projects/$argv[1]";
     __cdp_arg = "if set -q argv[1]; cdp $argv[1]; end";
     __proj_dirs = "for d in ~/Projects/(commandline -ct)*/; string replace ~/Projects/ '' $d; end";
-    # nde [-s] [-r] [host...]: deploy those flake hosts (default: this one) to those machines, all in parallel; boot entry
-    # by default, -s switches live, -r reboots after. No nixos-rebuild, no python:
+    # nde [-s] [-r] [-u] [host...]: deploy those flake hosts (default: this one) to those machines, all in parallel; boot entry
+    # by default, -s switches live, -r reboots after, -u updates the flake lock first. No nixos-rebuild, no python:
     # 1. every prompt first: per target its ssh master (key passphrase, host key; reused by every
     #    later step) and sudo password (checked now, kept in this function, fed over stdin at the end, never in argv), then this host's sudo
     # 2. one eval of all hosts (nixpkgs evaluated once, shared) and one build, on the build host when remote (its checkout
@@ -117,7 +116,7 @@ in {
     # deploy-gc returns at once (background unit, base.nix) on each target and once on the build host. fish can't
     # background a block or get a job's status, so each parallel step is one sh that leaves $fail/<host> on failure
     nde = ''
-      argparse s r -- $argv; or return 1
+      argparse s r u -- $argv; or return 1
       set -l hosts (path sort -u -- $argv); set -q hosts[1]; or set hosts ${host}
       set -l others (string match -v -- ${host} $hosts)
       set -l act boot; set -q _flag_s; and set act switch
@@ -151,7 +150,8 @@ in {
         set reader sudo sh -c "read -r sys && ${activate "\\\"\\$sys\\\""}"
       end
       set -l fail (mktemp -d)
-      echo "Deploying..." >&2
+      if set -q _flag_u; ${bh}nix flake update --flake ${flake}; or return; end # -u: update the lock in the build host's checkout first
+      echo "Deploying $hosts ($act)..." >&2
       begin
         set -l expr 'cs: builtins.concatStringsSep "\n" (map (h: (builtins.getAttr h cs).config.system.build.toplevel.drvPath) [ '(string join ' ' -- '"'$hosts'"')' ])'
         set -l syss
