@@ -1,9 +1,11 @@
-{ lib, ... }: {
-  # Generic aarch64 SD-card device: u-boot extlinux, tmpfs root, /persist on the card
+{ lib, config, ... }: let
+  pi = config.boot.loader ? raspberry-pi && config.boot.loader.raspberry-pi.enable; # pi.nix: firmware boots the kernel directly
+in {
+  # Generic aarch64 SD-card device: tmpfs root, /persist on the card; u-boot extlinux unless pi.nix
   imports = [ ./tmpfs-root.nix ./slim.nix ];
 
   boot = {
-    loader = { # u-boot extlinux boot
+    loader = lib.mkIf (!pi) { # u-boot extlinux boot
       grub.enable = false;
       generic-extlinux-compatible = {
         enable = true;
@@ -36,7 +38,7 @@
       neededForBoot = true;
       options = [ "noatime" "commit=600" "errors=remount-ro" ];
     };
-    "/boot" = { # extlinux kernels
+    "/boot" = lib.mkIf (!pi) { # extlinux kernels
       device = "/persist/boot";
       fsType = "none";
       options = [ "bind" ];
