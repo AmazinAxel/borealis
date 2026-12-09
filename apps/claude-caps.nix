@@ -13,7 +13,7 @@
       case $1 in # launchers first, before any state setup
         new|resume|quick|quickresume) # cmd: c, +q for quick, +r for resume (cq, cqr)
           cmd=c; [[ $1 == quick* ]] && cmd+=q; [[ $1 == *resume ]] && cmd+=r
-          exec footclient tmux new -e CLAUDE_CAPS=1 \; send-keys "$cmd " ;;
+          exec footclient --app-id foot-float tmux new -e CLAUDE_CAPS=1 \; send-keys "$cmd " ;;
       esac
       shopt -s nullglob extglob
       d=$XDG_RUNTIME_DIR/claude-caps # w/: waiting, a/: last prompted, s/: watched ssh pids; files hold the ssh pid
