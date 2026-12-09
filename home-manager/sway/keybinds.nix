@@ -35,6 +35,8 @@ config.keybindings = noRepeat (directionBinds // {
       "XF86AudioRaiseVolume" = "nop flurry volume up";
       "XF86AudioLowerVolume" = "nop flurry volume down";
       "XF86AudioMute" = "nop flurry volume mute";
+      "Shift+XF86AudioRaiseVolume" = "nop flurry media volUp";
+      "Shift+XF86AudioLowerVolume" = "nop flurry media volDown";
 
       # Brightness
       "XF86MonBrightnessUp" = "nop flurry brightness up";
