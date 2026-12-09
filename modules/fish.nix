@@ -101,7 +101,7 @@ in {
     __cdp_arg = "if set -q argv[1]; cdp $argv[1]; end";
     __proj_dirs = "for d in ~/Projects/(commandline -ct)*/; string replace ~/Projects/ '' $d; end";
     # nde [-s] [-r] [-u] [host...]: deploy those flake hosts (default: this one) to those machines, all in parallel; boot entry
-    # by default, -s switches live, -r reboots after, -u pulls the flake repo and updates its lock first. No nixos-rebuild, no python:
+    # by default, -s switches live, -r reboots after, -u git pulls the flake repo first (no lock update, no push). No nixos-rebuild, no python:
     # 1. every prompt first: per target its ssh master (key passphrase, host key; reused by every
     #    later step) and sudo password (checked now, kept in this function, fed over stdin at the end, never in argv), then this host's sudo
     # 2. one eval of all hosts (nixpkgs evaluated once, shared) and one build, on the build host when remote (its checkout
@@ -152,7 +152,7 @@ in {
         set reader sudo sh -c "read -r sys && ${activate "\\\"\\$sys\\\""}"
       end
       set -l fail (mktemp -d)
-      if set -q _flag_u; echo "Pulling and updating flake lock..." >&2; ${bh}git -C ${flake} pull --rebase -q; or return; ${bh}nix flake update --flake ${flake}; or return; end # -u: pull, then update the lock in the build host's checkout first
+      if set -q _flag_u; echo "Pulling..." >&2; ${bh}git -C ${flake} pull -q; or return; end # -u: git pull the build host's checkout first (as gl: a merge pull, fine with local edits)
       echo "Deploying $hosts ($act)..." >&2
       begin
         set -l expr 'cs: builtins.concatStringsSep "\n" (map (h: (builtins.getAttr h cs).config.system.build.toplevel.drvPath) [ '(string join ' ' -- '"'$hosts'"')' ])'
