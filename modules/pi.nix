@@ -130,7 +130,7 @@ in {
     systemd.services.expand-root-partition.script = lib.mkForce ''
       part=$(${pkgs.util-linux}/bin/findmnt -n -o SOURCE /persist)
       dev=$(${pkgs.util-linux}/bin/lsblk -npo PKNAME "$part")
-      num=$(${pkgs.util-linux}/bin/lsblk -npo MAJ:MIN "$part" | ${pkgs.gawk}/bin/awk -F: '{print $2}')
+      num=$(cat /sys/class/block/"$(basename "$part")"/partition) # lsblk pads its columns: sfdisk rejected '2  '
       echo ",+," | ${pkgs.util-linux}/bin/sfdisk -N"$num" --no-reread "$dev"
       ${pkgs.parted}/bin/partprobe
       ${pkgs.e2fsprogs}/bin/resize2fs "$part"
