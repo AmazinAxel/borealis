@@ -37,6 +37,9 @@ config.keybindings = noRepeat (directionBinds // {
       "XF86AudioMute" = "nop flurry volume mute";
       "Shift+XF86AudioRaiseVolume" = "nop flurry media volUp";
       "Shift+XF86AudioLowerVolume" = "nop flurry media volDown";
+      # some laptops (HP) send F6/F7 instead of the volume keysyms while Shift is held
+      "Shift+F7" = "nop flurry media volUp";
+      "Shift+F6" = "nop flurry media volDown";
 
       # Brightness
       "XF86MonBrightnessUp" = "nop flurry brightness up";
