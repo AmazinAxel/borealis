@@ -1,19 +1,17 @@
 { config, pkgs, lib, ... }: let
   # Caps Lock = Claude button. LED: off = nothing waits on you, on = one session does, blinking = 2+ (attached sessions only). Focusing its pane (tmux pane-focus-in) clears it; one already on screen never lights it.
   # Caps: oldest waiting session (again: next one), else the last one you prompted, else nothing.
-  # Ctrl+Caps: new session, Shift+Caps: resume; footclient + tmux with `c `/`cr ` typed, pick a project. Sessions keep tmux's numeric name until the cd names them (restore skips numeric names).
+  # Ctrl+Caps: new session, Shift+Caps: resume; flurry's terminal (tiled or floating, its rule) runs `open`: tmux with `c `/`cr ` typed, pick a project. Sessions keep tmux's numeric name until the cd names them (restore skips numeric names).
   # Claude's hooks (claude.nix, every host) write "<wait|busy|end> <host> <pane>" to $XDG_RUNTIME_DIR/claude-caps.sock:
   # here a systemd socket (no daemon), over ssh the RemoteForward of it. Only panes in an attached tmux session count;
   # remote ones count while their ssh lives and focus the local pane running that ssh.
   inherit (config.borealis) user;
   caps = pkgs.writeShellApplication {
     name = "claude-caps";
-    runtimeInputs = [ pkgs.tmux pkgs.util-linux pkgs.sway-unwrapped pkgs.foot config.systemd.package ];
+    runtimeInputs = [ pkgs.tmux pkgs.util-linux pkgs.sway-unwrapped config.systemd.package ];
     text = ''
       case $1 in # launchers first, before any state setup
-        new|resume|quick|quickresume) # cmd: c, +q for quick, +r for resume (cq, cqr)
-          cmd=c; [[ $1 == quick* ]] && cmd+=q; [[ $1 == *resume ]] && cmd+=r
-          exec footclient --app-id foot-float tmux new -e CLAUDE_CAPS=1 \; send-keys "$cmd " ;;
+        open) exec tmux new -e CLAUDE_CAPS=1 \; send-keys "$2 " ;; # $2: c, cq, cr, cqr
       esac
       shopt -s nullglob extglob
       d=$XDG_RUNTIME_DIR/claude-caps # w/: waiting, a/: last prompted, s/: watched ssh pids; files hold the ssh pid
@@ -182,10 +180,10 @@ in {
 
       wayland.windowManager.sway.extraConfig = ''
         bindcode --no-repeat 66 exec ${exe} focus
-        bindcode --no-repeat Control+66 exec ${exe} new
-        bindcode --no-repeat Shift+66 exec ${exe} resume
-        bindcode --no-repeat Mod4+66 exec ${exe} quick
-        bindcode --no-repeat Mod4+Shift+66 exec ${exe} quickresume
+        bindcode --no-repeat Control+66 nop flurry terminal ${exe} open c
+        bindcode --no-repeat Shift+66 nop flurry terminal ${exe} open cr
+        bindcode --no-repeat Mod4+66 nop flurry terminal ${exe} open cq
+        bindcode --no-repeat Mod4+Shift+66 nop flurry terminal ${exe} open cqr
       '';
     };
   };
