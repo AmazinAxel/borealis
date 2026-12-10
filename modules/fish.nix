@@ -73,6 +73,7 @@ in {
       set_color normal
     end
   '';
+  programs.git.config.rebase.autoStash = true; # glr, gsy, nde -u, projects-sync: a dirty tree is stashed around the rebase instead of aborting it
   programs.fish.shellFunctions = lib.mapAttrs (_: cmd: { body = "${cmd} $argv"; modifiers.wraps = cmd; }) {
     g = "git";
     ga = "git add -A";
