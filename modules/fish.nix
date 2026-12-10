@@ -153,7 +153,7 @@ in {
         set reader sudo sh -c "read -r sys && ${activate "\\\"\\$sys\\\""}"
       end
       set -l fail (mktemp -d)
-      if set -q _flag_u; echo "Pulling..." >&2; ${bh}git -C ${flake} pull -q; or return; end # -u: git pull the build host's checkout first (as gl: a merge pull, fine with local edits)
+      if set -q _flag_u; echo "Pulling..." >&2; ${bh}git -C ${flake} pull -q; and ${bh}nix flake update --flake ${flake}; or return; end # -u: git pull the build host's checkout (as gl: a merge pull, fine with local edits), then update its flake.lock
       echo "Deploying..." >&2
       begin
         set -l expr 'cs: builtins.concatStringsSep "\n" (map (h: (builtins.getAttr h cs).config.system.build.toplevel.drvPath) [ '(string join ' ' -- '"'$hosts'"')' ])'
