@@ -154,7 +154,7 @@ in {
       end
       set -l fail (mktemp -d)
       if set -q _flag_u; echo "Pulling..." >&2; ${bh}git -C ${flake} pull -q; or return; end # -u: git pull the build host's checkout first (as gl: a merge pull, fine with local edits)
-      echo "Deploying $hosts ($act)..." >&2
+      echo "Deploying..." >&2
       begin
         set -l expr 'cs: builtins.concatStringsSep "\n" (map (h: (builtins.getAttr h cs).config.system.build.toplevel.drvPath) [ '(string join ' ' -- '"'$hosts'"')' ])'
         set -l syss
