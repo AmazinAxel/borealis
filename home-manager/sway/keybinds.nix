@@ -12,8 +12,8 @@
       "control+${mod}+shift+${key}" = moveItemToWorkspace step;
     }) [ dir vim ])) { left = "h"; right = "l"; up = "k"; down = "j"; };
   # held keys: flurry toggles fire once (sway repeats bindsym by default, so a held
-  # Mod+Z would open/close the window at the repeat rate); steps (volume, brightness, workspace) keep repeating
-  stepping = [ "nop flurry volume " "nop flurry brightness " "nop flurry workspace " ];
+  # Mod+Z would open/close the window at the repeat rate); steps (volume, mpd volume, brightness, workspace) keep repeating
+  stepping = [ "nop flurry volume up" "nop flurry volume down" "nop flurry brightness " "nop flurry workspace " "nop flurry media vol" ];
   noRepeat = lib.mapAttrs' (key: cmd: lib.nameValuePair
     (if lib.hasPrefix "nop flurry " cmd && !lib.any (p: lib.hasPrefix p cmd) stepping then "--no-repeat ${key}" else key) cmd);
 in {
