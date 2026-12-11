@@ -107,6 +107,9 @@ in {
     ] (_: { enable = false; }) // {
       # Speakers start at volume 0; headphone/bluetooth route volumes persist
       wireplumber.serviceConfig.ExecStartPre = "-${pkgs.gnused}/bin/sed -Ei '/:output:.*[Ss]peaker=/s/[0-9]+[.][0-9]+([],])/0.0\\\\1/g' %S/wireplumber/default-routes"; # \\\\ = systemd unescapes once
+      # pinentry-bemenu reads BEMENU_OPTS from gpg-agent's env: nord colors, no wrapper process
+      gpg-agent.environment.BEMENU_OPTS = with (import ../nord.nix).hex;
+        "--fn 'monospace 11' --tb '${nord0}' --tf '${nord8}' --fb '${nord0}' --ff '${nord6}' --cb '${nord0}' --cf '${nord6}' --nb '${nord0}' --nf '${nord4}' --hb '${nord10}' --hf '${nord6}'";
     };
   };
 
@@ -133,7 +136,10 @@ in {
   programs = {
     dconf.enable = true; # For hm
     gpu-screen-recorder.enable = true; # Clipping & recording software
-    gnupg.agent.enable = true; # pinentry-gnome3 via graphical-desktop
+    gnupg.agent = { # passff unlocks need a GUI pinentry; bemenu hides typed input entirely (GTK ones show dots)
+      enable = true;
+      pinentryPackage = pkgs.pinentry-bemenu;
+    };
     ssh = { # passphrase asked once per login, then cached
       startAgent = true;
       extraConfig = "AddKeysToAgent yes";

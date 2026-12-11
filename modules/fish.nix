@@ -142,7 +142,10 @@ in {
           case 0
           case 255; return 1
           case '*'
-            read -s -P "[sudo] password for ${user}@$h: " pw; or return
+            stty -echo </dev/tty # fish read draws its own echo (● with -s), so read via head with tty echo off
+            printf "[sudo] password for ${user}@$h: " >/dev/tty; set pw (head -n1 </dev/tty)
+            set -l st $status; stty echo </dev/tty; echo
+            test $st -eq 0; or return
             printf '%s\n' $pw | ssh ${mux} ${user}@$h "sudo -S -p ''' -v"; or return
         end
         set -a pws "$pw"
