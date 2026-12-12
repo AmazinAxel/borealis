@@ -13,8 +13,9 @@
   job = "sh -c '\"$@\" || : > \"$0\"' $fail/$h"; # nde: one parallel step; a failure leaves $fail/<host>
   copy = if remote then "ssh ${mux} ${ssh} env \"NIX_SSHOPTS='-i /home/${user}/.ssh/id_deploy -o IdentitiesOnly=yes'\" nix copy -s --to ssh://${user}@$h"
     else "env NIX_SSHOPTS=\"${mux}\" nix copy -s --to ssh://${user}@$h"; # same master as the activation ssh
-  # nde, as root: set the profile, switch in a transient unit (as nixos-rebuild does: survives a dropped ssh or terminal), gc
-  activate = sys: "nix-env -p /nix/var/nix/profiles/system --set ${sys} && systemd-run --collect --pipe --quiet --service-type=exec --unit=nixos-switch -E LOCALE_ARCHIVE -E NIXOS_INSTALL_BOOTLOADER ${sys}/bin/switch-to-configuration $act && /etc/deploy-gc$rb";
+  # nde, as root: set the profile, switch in a transient unit (as nixos-rebuild does: survives a dropped ssh or terminal), gc.
+  # The switch gets a low CPU and IO weight: on a busy host (players on a Playboard one) it yields rather than lag them
+  activate = sys: "nix-env -p /nix/var/nix/profiles/system --set ${sys} && systemd-run --collect --pipe --quiet --service-type=exec --unit=nixos-switch -p CPUWeight=20 -p IOWeight=20 -E LOCALE_ARCHIVE -E NIXOS_INSTALL_BOOTLOADER ${sys}/bin/switch-to-configuration $act && /etc/deploy-gc$rb";
 in {
   environment.systemPackages = [ (pkgs.writeShellApplication {
     # nsp a b [-c cmd args] -> nix shell nixpkgs#a nixpkgs#b [-c cmd args]; a real binary so every shell (and claude) can run it
