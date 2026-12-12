@@ -359,7 +359,7 @@ in {
         - Crop screenshots before Read.
         - Verify nix: `nix eval .#nixosConfigurations.<host>.config.<path>`, changed option only.
         - Flakes: `git add -N` new files
-        - Big downloads/builds: ~/.cache, not /tmp.
+        - Scratch, downloads, builds, venvs, caches: /tmp, not ~.
         - Event-driven: no delays, polling, fallback timeouts.
       '';
     };
