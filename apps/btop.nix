@@ -4,6 +4,14 @@
     enable = true;
     package = pkgs.btop.overrideAttrs (old: {
       patches = (old.patches or [ ]) ++ [ ./btop.patch ]; # what and why: see its header
+      # smaller minimum box sizes so btop fits tiny terminals (boxes drop proc, net, mem as needed)
+      postPatch = (old.postPatch or "") + ''
+        substituteInPlace src/btop_draw.cpp \
+          --replace-fail "int min_width = 60, min_height = 8;" "int min_width = 34, min_height = 6;" \
+          --replace-fail "int min_width = 36, min_height = 10;" "int min_width = 26, min_height = 7;" \
+          --replace-fail "int min_width = 36, min_height = 6;" "int min_width = 26, min_height = 5;" \
+          --replace-fail "int min_width = 44, min_height = 16;" "int min_width = 30, min_height = 8;"
+      '';
     });
     settings = {
       color_theme = "nord";
