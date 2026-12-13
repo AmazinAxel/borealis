@@ -1,4 +1,5 @@
 { config, pkgs, ... }: {
+  programs.fish.shellFunctions.m = { body = "btop $argv"; modifiers.wraps = "btop"; }; # m = monitor
   # only non-defaults; battery stats are on by default
   home-manager.users.${config.borealis.user}.programs.btop = {
     enable = true;

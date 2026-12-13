@@ -1,11 +1,14 @@
 btop tweaks (applied with -p1; text above the first diff is ignored by patch):
 - boxes: on resize (refit on every size change), hide proc, net, then mem until the rest fits (stats over the process list on small screens);
-  cpu shrinks to its cores box and mem without graphs to its rows, the freed rows go below; cpu alone drops its graphs, cores box fills the terminal
+  cpu shrinks to its cores box and mem without graphs to its rows, the freed rows go below
+- cpu grid: when the big graph would be under 24 cells or cores would be cut off, no graphs and the cores box fills the cpu box
+  (compact; alone it fills the terminal): equal columns ending on the border, as many cores as fit; CPU row drops the temp graph, then shrinks the meter
 - glyphs: no ■ when battery full, blank title corners, ascii </> arrows, ↑/↓ instead of ▲/▼, one-cell ↕ for disk read+write, io centered by width not bytes
-- cpu: no load average, no "up " label, no menu/preset buttons, uptime centered on the cores box bottom border
-- mem: one-row-per-item bars stretch to the column width
+- cpu: no load average, no "up " label, no menu/preset buttons, uptime centered on the cores box bottom border; battery drops watts, time, then itself before it hits "cpu"
+- mem: one-row-per-item bars stretch to the column width; narrow columns use short sizes ("5.9G") instead of cut ones; disk names use the room left by the size
 - net: no ip address, no sync/auto/zero buttons (auto scaling stays on)
-- proc: no Pid, Command, User; Thr, S(tate), Time added as width allows (55+, 50+, 45+)
+- proc: no Pid, Command, User; Thr, S(tate), Time added as width allows (55+, 50+, 45+); bottom buttons and the filter only when they fit
+  (an overflowing bottom row scrolled the whole terminal: duplicated rows, stray "N" from Nice)
 - keys: no esc/m main menu, f2/o options (read-only HM config), y/a/z net toggles; help lists only remaining keys
 
 diff --git a/src/btop.cpp b/src/btop.cpp
@@ -66,7 +69,7 @@ index 01e20d9..ee92fd6 100644
  
  	Input::interrupt();
 diff --git a/src/btop_draw.cpp b/src/btop_draw.cpp
-index 1c3b1bc..087cd49 100644
+index 1c3b1bc..16ad603 100644
 --- a/src/btop_draw.cpp
 +++ b/src/btop_draw.cpp
 @@ -25,6 +25,7 @@ tab-size = 4
@@ -103,16 +106,34 @@ index 1c3b1bc..087cd49 100644
  const string Symbols::enter = "↵";
  
  namespace Symbols {
-@@ -553,7 +554,7 @@ namespace Cpu {
+@@ -547,13 +548,14 @@ namespace Cpu {
+ 	int min_width = 60, min_height = 8;
+ 	int x = 1, y = 1, width = 20, height;
+ 	int b_columns, b_column_size;
++	int core_graph_w = -1, core_name_w = 0, core_extra = 0; //? compact grid: per-core graph and label widths (-1/0: stock sizing)
+ 	int b_x, b_y, b_width, b_height;
+ 	float max_observed_pwr = 1.0f;
+ 
  	int graph_up_height, graph_low_height;
  	int graph_up_width, graph_low_width;
  	int gpu_meter_width;
 -	bool shown = true, redraw = true, mid_line = false;
-+	bool shown = true, redraw = true, mid_line = false, cores_only = false;
++	bool shown = true, redraw = true, mid_line = false, cores_only = false, temp_graph = false, alone = false;
  	string box;
  	vector<Draw::Graph> graphs_upper;
  	vector<Draw::Graph> graphs_lower;
-@@ -615,7 +616,7 @@ namespace Cpu {
+@@ -578,7 +580,9 @@ namespace Cpu {
+ 		bool show_watts = (Config::getB("show_cpu_watts") and supports_watts);
+ 		auto single_graph = Config::getB("cpu_single_graph");
+ 		bool hide_cores = show_temps and (cpu_temp_only or not Config::getB("show_coretemp"));
+-		const int extra_width = (hide_cores ? max(6, 6 * b_column_size) : (b_columns == 1 && !show_temps) ? 8 : 0);
++		//? compact grid: the leftover cells widen the first columns graphs by one, so the last divider is the border
++		auto core_wider = [&](int n) { return core_graph_w >= 0 and n / max(1, min((int)ceil((double)Shared::coreCount / b_columns), b_height - 3)) < core_extra ? 1 : 0; };
++		const int extra_width = core_graph_w >= 0 ? core_graph_w : (hide_cores ? max(6, 6 * b_column_size) : (b_columns == 1 && !show_temps) ? 8 : 0);
+ #if defined(GPU_SUPPORT)
+ 		const auto& show_gpu_info = Config::getS("show_gpu_info");
+ 		const bool gpu_always = show_gpu_info == "On";
+@@ -615,7 +619,7 @@ namespace Cpu {
  
  		//* Redraw elements not needed to be updated every cycle
  		if (redraw) {
@@ -121,7 +142,7 @@ index 1c3b1bc..087cd49 100644
  			graph_up_height = (single_graph ? height - 2 : ceil((double)(height - 2) / 2) - (mid_line and height % 2 != 0));
  			graph_low_height = height - 2 - graph_up_height - mid_line;
  			const int button_y = cpu_bottom ? y + height - 1 : y;
-@@ -624,11 +625,6 @@ namespace Cpu {
+@@ -624,18 +628,15 @@ namespace Cpu {
  			out += box;
  
  			//? Buttons on title
@@ -131,9 +152,21 @@ index 1c3b1bc..087cd49 100644
 -				+ (!Config::current_preset.has_value() ? "*" : to_string(Config::current_preset.value())) + Fx::ub + title_right;
 -			Input::mouse_mappings["p"] = {button_y, x + 17, 1, 8};
  			const string update = to_string(Config::getI("update_ms")) + "ms";
- 			fmt::format_to(std::back_inserter(out), "{}{}{}{}{}{}{}{}{}{}{}",
+-			fmt::format_to(std::back_inserter(out), "{}{}{}{}{}{}{}{}{}{}{}",
++			if (not alone) fmt::format_to(std::back_inserter(out), "{}{}{}{}{}{}{}{}{}{}{}",
  				Mv::to(button_y, x + width - update.size() - 8), title_left, Fx::b, Theme::c(is_proc_focused_and_in_tree ? "inactive_fg" : "hi_fg"), "- ",
-@@ -692,8 +688,8 @@ namespace Cpu {
+ 				Theme::c(is_proc_focused_and_in_tree ? "inactive_fg" : "title"), update,
+ 				Theme::c(is_proc_focused_and_in_tree ? "inactive_fg" : "hi_fg"), " +", Fx::ub, title_right);
+-			Input::mouse_mappings["-"] = {button_y, x + width - (int)update.size() - 7, 1, 2};
+-			Input::mouse_mappings["+"] = {button_y, x + width - 5, 1, 2};
++			if (not alone) {
++				Input::mouse_mappings["-"] = {button_y, x + width - (int)update.size() - 7, 1, 2};
++				Input::mouse_mappings["+"] = {button_y, x + width - 5, 1, 2};
++			}
+ 
+ 			// Draw container engine name
+ 			if (Cpu::container_engine.has_value()) {
+@@ -692,8 +693,8 @@ namespace Cpu {
  			#endif
  			};
  
@@ -144,7 +177,22 @@ index 1c3b1bc..087cd49 100644
              	init_graphs(graphs_lower, graph_low_height, graph_low_width, graph_lo_field, Config::getB("cpu_invert_lower"));
  
  			#ifdef GPU_SUPPORT
-@@ -741,7 +737,7 @@ namespace Cpu {
+@@ -730,10 +731,10 @@ namespace Cpu {
+ 			}
+ 			#endif
+ 
+-			int cpu_meter_width = b_width - (show_temps ? 23 - (b_column_size <= 1 and b_columns == 1 ? 6 : 0) : 11);
+-			if (show_watts) {
+-				cpu_meter_width -= 6;
+-			}
++			//? CPU row: "CPU " + pct (5) always, then temp (6), watts (6), temp graph (6) if a meter of 6+ is left, meter takes the rest
++			const int row_room = b_width - 2 - 9 - (show_temps ? 6 : 0) - (show_watts ? 6 : 0);
++			temp_graph = show_temps and (b_column_size > 1 or b_columns > 1) and row_room >= 12;
++			int cpu_meter_width = max(0, row_room - (temp_graph ? 6 : 0));
+ 
+ 			cpu_meter = Draw::Meter{cpu_meter_width, "cpu"};
+ 
+@@ -741,13 +742,13 @@ namespace Cpu {
  				out += Mv::to(y + graph_up_height + 1, x) + Fx::ub + Theme::c("cpu_box") + Symbols::div_left + Theme::c("div_line")
  					+ Symbols::h_line * (width - b_width - 2) + Symbols::div_right
  					+ Mv::to(y + graph_up_height + 1, x + ((width - b_width) / 2) - ((graph_up_field.size() + graph_lo_field.size()) / 2) - 4)
@@ -153,7 +201,23 @@ index 1c3b1bc..087cd49 100644
  			}
  
  			if (b_column_size > 0 or extra_width > 0) {
-@@ -770,9 +766,9 @@ namespace Cpu {
+ 				core_graphs.clear();
+-				for (const auto& core_data : cpu.core_percent) {
+-					core_graphs.emplace_back(5 * b_column_size + extra_width, 1, "cpu", core_data, graph_symbol);
++				for (int n = 0; const auto& core_data : cpu.core_percent) {
++					core_graphs.emplace_back(5 * b_column_size + extra_width + core_wider(n++), 1, "cpu", core_data, graph_symbol);
+ 				}
+ 			}
+ 
+@@ -763,16 +764,16 @@ namespace Cpu {
+ 		}
+ 
+ 		//? Draw battery if enabled and present
+-		if (Config::getB("show_battery") and has_battery) {
++		if (Config::getB("show_battery") and has_battery and not alone) { //? alone: no outer box to put it on
+ 			static int old_percent{};   // defaults to = 0
+ 			static long old_seconds{};  // defaults to = 0
+ 			static float old_watts{};	// defaults to = 0
  			static string old_status;
  			static Draw::Meter bat_meter {10, "cpu", true};
  			static const std::unordered_map<string, string> bat_symbols = {
@@ -166,7 +230,37 @@ index 1c3b1bc..087cd49 100644
  				{"unknown", "○"}
  			};
  
-@@ -843,8 +839,8 @@ namespace Cpu {
+@@ -783,19 +784,24 @@ namespace Cpu {
+ 				old_watts = watts;
+ 				old_seconds = seconds;
+ 				old_status = status;
+-				const string str_time = (seconds > 0 ? sec_to_dhms(seconds, false, true) : "");
++				string str_time = (seconds > 0 ? sec_to_dhms(seconds, false, true) : "");
+ 				const string str_percent = to_string(percent) + '%';
+-				const string str_watts = (watts != -1 and Config::getB("show_battery_watts") ? fmt::format("{:.2f}", watts) + 'W' : "");
++				string str_watts = (watts != -1 and Config::getB("show_battery_watts") ? fmt::format("{:.2f}", watts) + 'W' : "");
+ 				const auto& bat_symbol = bat_symbols.at((bat_symbols.contains(status) ? status : "unknown"));
+-				const int current_len = (Term::width >= 100 ? 11 : 0) + str_time.size() + str_percent.size() + str_watts.size() + to_string(Config::getI("update_ms")).size();
+-				const int current_pos = Term::width - current_len - 17;
++				auto bat_len_of = [&] { return (int)((Term::width >= 100 ? 11 : 0) + str_time.size() + str_percent.size() + str_watts.size() + to_string(Config::getI("update_ms")).size()); };
++				//? Clear of the "¹cpu" title: drop watts, then time, then the whole battery
++				if (Term::width - bat_len_of() - 17 < x + 9) str_watts.clear();
++				if (Term::width - bat_len_of() - 17 < x + 9) str_time.clear();
++				const bool bat_fits = Term::width - bat_len_of() - 17 >= x + 9;
++				const int current_len = bat_fits ? bat_len_of() : 0;
++				const int current_pos = bat_fits ? Term::width - current_len - 17 : 0;
+ 
+ 				if ((bat_pos != current_pos or bat_len != current_len) and bat_pos > 0 and not redraw)
+ 					out += Mv::to(y, bat_pos) + Fx::ub + Theme::c("cpu_box") + Symbols::h_line * (bat_len + 4);
+ 				bat_pos = current_pos;
+ 				bat_len = current_len;
+ 
+-				out += Mv::to(y, bat_pos) + title_left + Theme::c("title") + Fx::b + "BAT" + bat_symbol + ' ' + str_percent
++				if (bat_fits) out += Mv::to(y, bat_pos) + title_left + Theme::c("title") + Fx::b + "BAT" + bat_symbol + ' ' + str_percent
+ 					+ (Term::width >= 100 ? Fx::ub + ' ' + bat_meter(percent) + Fx::b : "")
+ 					+ (not str_time.empty() ? ' ' + Theme::c("title") + str_time : "") + (not str_watts.empty() ? " " + Theme::c("title") + Fx::b + str_watts : "") + Fx::ub + title_right;
+ 			}
+@@ -843,8 +849,8 @@ namespace Cpu {
  					out += graphs[0](safeVal(cpu.cpu_percent, graph_field), (data_same or redraw));
  			};
  
@@ -177,7 +271,7 @@ index 1c3b1bc..087cd49 100644
  				out += Mv::to(y + graph_up_height + 1 + mid_line, x + 1);
  				draw_graphs(graphs_lower, graph_low_height, graph_low_width, graph_lo_field);
  			}
-@@ -852,12 +848,12 @@ namespace Cpu {
+@@ -852,12 +858,12 @@ namespace Cpu {
  			//? Uptime
  			if (Config::getB("show_uptime")) {
  				string upstr = sec_to_dhms(system_uptime());
@@ -196,7 +290,16 @@ index 1c3b1bc..087cd49 100644
  			}
  
  		#ifdef __linux__
-@@ -897,7 +893,7 @@ namespace Cpu {
+@@ -877,7 +883,7 @@ namespace Cpu {
+ 			if (show_temps) {
+ 				const auto [temp, unit] = celsius_to(safeVal(cpu.temp, 0).back(), temp_scale);
+ 				const auto temp_color = Theme::g("temp").at(clamp(safeVal(cpu.temp, 0).back() * 100 / safe_cpu_temp_max, 0ll, 100ll));
+-				if ((b_column_size > 1 or b_columns > 1) and temp_graphs.size() >= 1ll)
++				if (temp_graph and temp_graphs.size() >= 1ll)
+ 					out += ' ' + Theme::c("inactive_fg") + graph_bg * 5 + Mv::l(5) + temp_color
+ 						+ temp_graphs.at(0)(safeVal(cpu.temp, 0), data_same or redraw);
+ 				out += temp_color + rjust(to_string(temp), 4) + Theme::c("main_fg") + unit;
+@@ -897,7 +903,7 @@ namespace Cpu {
  			throw std::runtime_error("graphs, clock, meter : " + string{e.what()});
  		}
  
@@ -205,10 +308,29 @@ index 1c3b1bc..087cd49 100644
  		int n_gpus_to_show = 0;
  	#ifdef GPU_SUPPORT
  		n_gpus_to_show = show_gpu ? (gpus.size() - (gpu_always ? 0 : Gpu::shown)) : 0;
-@@ -957,23 +953,9 @@ namespace Cpu {
- 			}
- 		}
+@@ -911,12 +917,13 @@ namespace Cpu {
+ 		//? Core text and graphs
+ 		int cx = 0, cy = 1, cc = 0, core_width = (b_column_size == 0 ? 2 : 3);
+ 		if (Shared::coreCount >= 100) core_width++;
++		if (core_name_w > 0) core_width = core_name_w;
+ 		for (const auto& n : iota(0, Shared::coreCount)) {
+ 			auto enabled = is_cpu_enabled(n);
+ 			out += Mv::to(b_y + cy + 1, b_x + cx + 1) + Theme::c(enabled ? "main_fg" : "inactive_fg") + (Shared::coreCount < 100 ? Fx::b + 'C' + Fx::ub : "")
+ 				+ ljust(to_string(n), core_width);
+ 			if ((b_column_size > 0 or extra_width > 0) and cmp_less(n, core_graphs.size()))
+-				out += Theme::c("inactive_fg") + graph_bg * (5 * b_column_size + extra_width) + Mv::l(5 * b_column_size + extra_width)
++				out += Theme::c("inactive_fg") + graph_bg * (5 * b_column_size + extra_width + core_wider(n)) + Mv::l(5 * b_column_size + extra_width + core_wider(n))
+ 					+ core_graphs.at(n)(safeVal(cpu.core_percent, n), data_same or redraw);
  
+ 			out += enabled ? Theme::g("cpu").at(clamp(safeVal(cpu.core_percent, n).back(), 0ll, 100ll)) : Theme::c("inactive_fg");
+@@ -953,27 +960,13 @@ namespace Cpu {
+ 
+ 			if ((++cy > ceil((double)Shared::coreCount / b_columns) or cy == max_row) and n != Shared::coreCount - 1) {
+ 				if (++cc >= b_columns) break;
+-				cy = 1; cx = (b_width / b_columns) * cc;
+-			}
+-		}
+-
 -		//? Load average
 -		if (cy < b_height - 1 and cc <= b_columns) {
 -			cy = b_height - 2 - n_gpus_to_show;
@@ -218,29 +340,41 @@ index 1c3b1bc..087cd49 100644
 -
 -			for (const auto& val : cpu.load_avg) {
 -				load_avg += fmt::format(" {:.2f}", val);
--			}
++				cy = 1; cx = core_graph_w >= 0 ? (b_width - 1) / b_columns * cc + min(cc, core_extra) : (b_width / b_columns) * cc;
+ 			}
 -
 -			int len = load_avg_pre.size() + load_avg.size();
 -			out += Mv::to(b_y + cy, b_x + 1) + string(max(b_width - len - 2, 0), ' ') + Theme::c("main_fg") + Fx::b + load_avg_pre + Fx::ub + load_avg;
--		}
--
+ 		}
+ 
  	#ifdef GPU_SUPPORT
  		//? Gpu brief info
 +		cy = b_height - 2 - n_gpus_to_show;
  		if (show_gpu) {
  			for (unsigned long i = 0; i < gpus.size(); ++i) {
  				if (gpu_auto and v_contains(Gpu::shown_panels, i))
-@@ -1220,6 +1202,9 @@ namespace Gpu {
+@@ -1220,6 +1213,15 @@ namespace Gpu {
  #endif
  
  namespace Mem {
 +	//? one cell either way: ↕ when both, so read-only, write-only and both line up
 +	static string io_arrow(bool read, bool write) { return read and write ? "↕" : read ? "↑" : write ? "↓" : ""; }
++	//? right-justified in w cells: "5.93 GB", else "5.9G" when narrow, never truncated mid-unit
++	static string fit_size(uint64_t value, int w) {
++		string s = floating_humanizer(value);
++		if ((int)ulen(s) >= w) s = floating_humanizer(value, true); // keep a space before it
++		return rjust(s, max(0, w));
++	}
 +
  	int width_p = 45, height_p = 40;
  	int min_width = 36, min_height = 10;
  	int x = 1, y, width = 20, height;
-@@ -1353,10 +1338,10 @@ namespace Mem {
+@@ -1349,19 +1351,19 @@ namespace Mem {
+ 		string up = (graph_height >= 2 ? Mv::l(mem_width - 2) + Mv::u(graph_height - 1) : "");
+ 		bool big_mem = mem_width > 21;
+ 
+-		out += Mv::to(y + 1, x + 2) + Theme::c("title") + Fx::b + "Total:" + rjust(floating_humanizer(totalMem), mem_width - 9) + Fx::ub + Theme::c("main_fg");
++		out += Mv::to(y + 1, x + 2) + Theme::c("title") + Fx::b + "Total:" + fit_size(totalMem, mem_width - 9) + Fx::ub + Theme::c("main_fg");
  		vector<string> comb_names (mem_names.begin(), mem_names.end());
  		if (show_swap and has_swap and not swap_disk) comb_names.insert(comb_names.end(), swap_names.begin(), swap_names.end());
  		for (const auto& name : comb_names) {
@@ -253,16 +387,31 @@ index 1c3b1bc..087cd49 100644
  				if (height - cy > 6) {
  					if (graph_height > 0) out += Mv::to(y+1+cy, x+1+cx) + divider;
  					cy += 1;
-@@ -1384,7 +1369,7 @@ namespace Mem {
+ 				}
+-				out += Mv::to(y+1+cy, x+1+cx) + Theme::c("title") + Fx::b + "Swap:" + rjust(floating_humanizer(safeVal(mem.stats, "swap_total"s)), mem_width - 8)
++				out += Mv::to(y+1+cy, x+1+cx) + Theme::c("title") + Fx::b + "Swap:" + fit_size(safeVal(mem.stats, "swap_total"s), mem_width - 8)
+ 					+ Theme::c("main_fg") + Fx::ub;
+ 				cy += 1;
+ 				title = "Used";
+@@ -1384,7 +1386,7 @@ namespace Mem {
  			}
  			else {
  				out += Mv::to(y+1+cy, x+1+cx) + ljust(title, (mem_size > 1 ? 5 : 1)) + (graph_height >= 2 ? "" : " ")
 -					+ graphics + Theme::c("title") + rjust(humanized, (mem_size > 1 ? 9 : 7));
-+					+ graphics + Theme::c("title") + rjust(humanized, 9);
++					+ graphics + Theme::c("title") + (mem_size > 1 ? rjust(humanized, 9) : fit_size(safeVal(mem.stats, name), mem_width - 4 - mem_meter));
  				cy += (graph_height == 0 ? 1 : graph_height);
  			}
  		}
-@@ -1419,7 +1404,7 @@ namespace Mem {
+@@ -1405,7 +1407,7 @@ namespace Mem {
+ 					const auto disk = safeVal(disks, mount);
+ 					if (disk.io_read.empty()) continue;
+ 					const string total = floating_humanizer(disk.total, not big_disk);
+-					out += Mv::to(y+1+cy, x+1+cx) + divider + Theme::c("title") + Fx::b + uresize(disk.name, disks_width - 8) + Mv::to(y+1+cy, x+cx + disks_width - total.size())
++					out += Mv::to(y+1+cy, x+1+cx) + divider + Theme::c("title") + Fx::b + uresize(disk.name, big_disk ? disks_width - 8 : disks_width - (int)total.size() - 3) + Mv::to(y+1+cy, x+cx + disks_width - total.size())
+ 						+ trans(total) + Fx::ub;
+ 					if (big_disk) {
+ 						const string used_percent = to_string(disk.used_percent);
+@@ -1419,7 +1421,7 @@ namespace Mem {
  					if (io_graph_combined) {
  						if (not io_graphs.contains(mount)) continue;
  						auto comb_val = disk.io_read.back() + disk.io_write.back();
@@ -271,7 +420,7 @@ index 1c3b1bc..087cd49 100644
  												+ (comb_val > 0 ? Mv::r(1) + floating_humanizer(comb_val, true) : "RW");
  						if (disks_io_h == 1) out += Mv::to(y+1+cy, x+1+cx) + string(5, ' ');
  						out += Mv::to(y+1+cy, x+1+cx) + io_graphs.at(mount)({comb_val}, redraw or data_same)
-@@ -1428,8 +1413,8 @@ namespace Mem {
+@@ -1428,8 +1430,8 @@ namespace Mem {
  					}
  					else {
  						if (not io_graphs.contains(mount + "_read") or not io_graphs.contains(mount + "_write")) continue;
@@ -282,7 +431,7 @@ index 1c3b1bc..087cd49 100644
  						if (disks_io_h <= 3) out += Mv::to(y+1+cy, x+1+cx) + string(5, ' ') + Mv::to(y+cy + disks_io_h, x+1+cx) + string(5, ' ');
  						out += Mv::to(y+1+cy, x+1+cx) + io_graphs.at(mount + "_read")(disk.io_read, redraw or data_same) + Mv::l(disks_width)
  							+ Mv::d(1) + io_graphs.at(mount + "_write")(disk.io_write, redraw or data_same)
-@@ -1445,7 +1430,7 @@ namespace Mem {
+@@ -1445,16 +1447,16 @@ namespace Mem {
  					const auto disk = safeVal(disks, mount);
  					if (disk.name.empty() or not disk_meters_used.contains(mount)) continue;
  					auto comb_val = (not disk.io_read.empty() ? disk.io_read.back() + disk.io_write.back() : 0ll);
@@ -291,8 +440,10 @@ index 1c3b1bc..087cd49 100644
  											+ floating_humanizer(comb_val, true) : "");
  					const string human_total = floating_humanizer(disk.total, not big_disk);
  					const string human_used = floating_humanizer(disk.used, not big_disk);
-@@ -1454,7 +1439,7 @@ namespace Mem {
- 					out += Mv::to(y+1+cy, x+1+cx) + divider + Theme::c("title") + Fx::b + uresize(disk.name, disks_width - 8) + Mv::to(y+1+cy, x+cx + disks_width - human_total.size())
+ 					const string human_free = floating_humanizer(disk.free, not big_disk);
+ 
+-					out += Mv::to(y+1+cy, x+1+cx) + divider + Theme::c("title") + Fx::b + uresize(disk.name, disks_width - 8) + Mv::to(y+1+cy, x+cx + disks_width - human_total.size())
++					out += Mv::to(y+1+cy, x+1+cx) + divider + Theme::c("title") + Fx::b + uresize(disk.name, big_disk ? disks_width - 8 : disks_width - (int)human_total.size() - 3) + Mv::to(y+1+cy, x+cx + disks_width - human_total.size())
  						+ trans(human_total) + Fx::ub + Theme::c("main_fg");
  					if (big_disk and not human_io.empty())
 -						out += Mv::to(y+1+cy, x+1+cx + round((double)disks_width / 2) - round((double)human_io.size() / 2) - 1) + hu_div + human_io + hu_div;
@@ -300,7 +451,7 @@ index 1c3b1bc..087cd49 100644
  					if (++cy > height - 3) break;
  					if (show_io_stat and io_graphs.contains(mount + "_activity")) {
  						out += Mv::to(y+1+cy, x+1+cx) + (big_disk ? " IO% " : " IO   " + Mv::l(2)) + Theme::c("inactive_fg") + graph_bg * (disks_width - 6) + Theme::g("available").at(clamp(disk.io_activity.back(), 50ll, 100ll))
-@@ -1499,7 +1484,6 @@ namespace Net {
+@@ -1499,7 +1501,6 @@ namespace Net {
  	string draw(const net_info& net, bool force_redraw, bool data_same) {
  		if (Runner::stopping) return "";
  		if (force_redraw) redraw = true;
@@ -308,7 +459,7 @@ index 1c3b1bc..087cd49 100644
  		auto net_auto = Config::getB("net_auto");
  		auto tty_mode = Config::getB("tty_mode");
  		auto swap_upload_download = Config::getB("swap_upload_download");
-@@ -1536,26 +1520,9 @@ namespace Net {
+@@ -1536,26 +1537,9 @@ namespace Net {
  			//? Interface selector and buttons
  
  			out += Mv::to(y, x+width - i_size - 9) + title_left + Fx::b + Theme::c("hi_fg") + Symbols::left + "b " + Theme::c("title")
@@ -336,7 +487,7 @@ index 1c3b1bc..087cd49 100644
  		}
  
  		//? Graphs and stats
-@@ -1576,7 +1543,7 @@ namespace Net {
+@@ -1576,7 +1560,7 @@ namespace Net {
  			const string speed_bits = (b_width >= 20 ? floating_humanizer(safeVal(net.stat, dir).speed, false, 0, true, true) : "");
  			const string top = floating_humanizer(safeVal(net.stat, dir).top, false, 0, true, true);
  			const string total = floating_humanizer(safeVal(net.stat, dir).total);
@@ -345,7 +496,7 @@ index 1c3b1bc..087cd49 100644
  			if ((swap_upload_download and dir == "upload") or (not swap_upload_download and dir == "download")) {
  				// Top graph
  				out += Mv::to(b_y+1, b_x+1) + Fx::ub + Theme::c("main_fg") + symbol + ' ' + ljust(speed, 10) + (b_width >= 20 ? rjust('(' + speed_bits + ')', 13) : "");
-@@ -1617,7 +1584,16 @@ namespace Proc {
+@@ -1617,7 +1601,16 @@ namespace Proc {
  	Draw::TextEdit filter;
  	Draw::Graph detailed_cpu_graph;
  	Draw::Graph detailed_mem_graph;
@@ -363,7 +514,7 @@ index 1c3b1bc..087cd49 100644
  	int dgraph_x, dgraph_width, d_width, d_x, d_y;
  	bool previous_proc_banner_state = false;
  	atomic<bool> resized (false);
-@@ -1804,13 +1780,12 @@ namespace Proc {
+@@ -1804,13 +1797,12 @@ namespace Proc {
  				if (Input::mouse_mappings.contains(key)) Input::mouse_mappings.erase(key);
  
  			//? Adapt sizes of text fields
@@ -382,7 +533,150 @@ index 1c3b1bc..087cd49 100644
  				tree_size += 5;
  			}
  
-@@ -1982,15 +1957,13 @@ namespace Proc {
+@@ -1896,53 +1888,67 @@ namespace Proc {
+ 
+ 			}
+ 
+-			//? Filter
+-			auto filtering = Config::getB("proc_filtering"); // ? filter(20) : Config::getS("proc_filter"))
+-			const auto filter_text = (filtering) ? filter(max(6, width - 66)) : uresize(Config::getS("proc_filter"), max(6, width - 66));
+-			out += Mv::to(y, x+9) + title_left + (not filter_text.empty() ? Fx::b : "") + Theme::c("hi_fg") + 'f'
+-				+ Theme::c("title") + (not filter_text.empty() ? ' ' + filter_text : "ilter")
+-				+ (not filtering and not filter_text.empty() ? Theme::c("hi_fg") + " del" : "")
+-				+ (filtering ? Theme::c("hi_fg") + ' ' + Symbols::enter : "") + Fx::ub + title_right;
+-			if (not filtering) {
+-				int f_len = (filter_text.empty() ? 6 : ulen(filter_text) + 2);
+-				Input::mouse_mappings["f"] = {y, x + 10, 1, f_len};
+-				if (filter_text.empty() and Input::mouse_mappings.contains("delete"))
+-					Input::mouse_mappings.erase("delete");
+-				else if (not filter_text.empty())
+-					Input::mouse_mappings["delete"] = {y, x + 11 + f_len, 1, 3};
+-			}
+-
+-			//? pause, per-core, reverse, tree and sorting
++			//? Title buttons right to left (sorting, tree, reverse, per-core, pause) as width allows, filter in the room left of them;
++			//? while typing a filter the others step aside so it has the whole title
++			auto filtering = Config::getB("proc_filtering");
+ 			const auto& sorting = Config::getS("proc_sorting");
+ 			const int sort_len = sorting.size();
+ 			const int sort_pos = x + width - sort_len - 8;
++			const bool title_buttons = not filtering;
++			const int left_pos = not title_buttons ? x + width - 1 : sort_pos - (width > 60 + sort_len ? 32 : width > 55 + sort_len ? 25 : width > 45 + sort_len ? 15 : width > 35 + sort_len ? 6 : 0);
++			const string& cur_filter = Config::getS("proc_filter");
++			//? filter button: corners, 'f', ' ' + text, then " del" (set) or " ↵" (typing); "filter" when unset
++			const int text_room = left_pos - (x + 9) - 1 - 4 - (filtering ? 2 : 4);
++			const bool show_filter = (filtering or not cur_filter.empty()) ? text_room >= 3 : left_pos - (x + 9) - 1 >= 8;
++			if (show_filter) {
++				const int f_width = min(max(6, width - 66), text_room);
++				const auto filter_text = (filtering) ? filter(f_width) : uresize(cur_filter, f_width);
++				out += Mv::to(y, x+9) + title_left + (not filter_text.empty() ? Fx::b : "") + Theme::c("hi_fg") + 'f'
++					+ Theme::c("title") + (not filter_text.empty() ? ' ' + filter_text : "ilter")
++					+ (not filtering and not filter_text.empty() ? Theme::c("hi_fg") + " del" : "")
++					+ (filtering ? Theme::c("hi_fg") + ' ' + Symbols::enter : "") + Fx::ub + title_right;
++				if (not filtering) {
++					int f_len = (filter_text.empty() ? 6 : ulen(filter_text) + 2);
++					Input::mouse_mappings["f"] = {y, x + 10, 1, f_len};
++					if (filter_text.empty() and Input::mouse_mappings.contains("delete"))
++						Input::mouse_mappings.erase("delete");
++					else if (not filter_text.empty())
++						Input::mouse_mappings["delete"] = {y, x + 11 + f_len, 1, 3};
++				}
++			}
++			else {
++				Input::mouse_mappings.erase("f");
++				Input::mouse_mappings.erase("delete");
++			}
+ 
+-			if (width > 60 + sort_len) {
++			if (title_buttons and width > 60 + sort_len) {
+ 			    fmt::format_to(std::back_inserter(out), "{}{}{}{}{}{}{}{}{}{}{}",
+ 					Mv::to(y, sort_pos - 32), title_left, pause_proc_list ? Fx::b : "",
+ 					Theme::c("title"), "pa", Theme::c("hi_fg"), 'u', Theme::c("title"), "se",
+ 			    	Fx::ub, title_right);
+ 			    Input::mouse_mappings["u"] = {y, sort_pos - 31, 1, 5};
+ 			}
+-			if (width > 55 + sort_len) {
++			if (title_buttons and width > 55 + sort_len) {
+ 				out += Mv::to(y, sort_pos - 25) + title_left + (Config::getB("proc_per_core") ? Fx::b : "") + Theme::c("title")
+ 					+ "per-" + Theme::c("hi_fg") + 'c' + Theme::c("title") + "ore" + Fx::ub + title_right;
+ 				Input::mouse_mappings["c"] = {y, sort_pos - 24, 1, 8};
+ 			}
+-			if (width > 45 + sort_len) {
++			if (title_buttons and width > 45 + sort_len) {
+ 				out += Mv::to(y, sort_pos - 15) + title_left + (Config::getB("proc_reversed") ? Fx::b : "") + Theme::c("hi_fg")
+ 					+ 'r' + Theme::c("title") + "everse" + Fx::ub + title_right;
+ 				Input::mouse_mappings["r"] = {y, sort_pos - 14, 1, 7};
+ 			}
+-			if (width > 35 + sort_len) {
++			if (title_buttons and width > 35 + sort_len) {
+ 				out += Mv::to(y, sort_pos - 6) + title_left + (Config::getB("proc_tree") ? Fx::b : "") + Theme::c("title") + "tre"
+ 					+ Theme::c("hi_fg") + 'e' + Fx::ub + title_right;
+ 				Input::mouse_mappings["e"] = {y, sort_pos - 5, 1, 4};
+ 			}
+-			out += Mv::to(y, sort_pos) + title_left + Fx::b + Theme::c("hi_fg") + Symbols::left + " " + Theme::c("title") + sorting + " " + Theme::c("hi_fg")
+-				+ Symbols::right + Fx::ub + title_right;
++			if (title_buttons) {
++				out += Mv::to(y, sort_pos) + title_left + Fx::b + Theme::c("hi_fg") + Symbols::left + " " + Theme::c("title") + sorting + " " + Theme::c("hi_fg")
++					+ Symbols::right + Fx::ub + title_right;
+ 				Input::mouse_mappings["left"] = {y, sort_pos + 1, 1, 2};
+ 				Input::mouse_mappings["right"] = {y, sort_pos + sort_len + 3, 1, 2};
++			}
+ 
+ 			//? select, info, signal, and follow buttons
+ 			const string down_button = (is_last_process_in_list ? Theme::c("inactive_fg") : Theme::c("hi_fg")) + Symbols::down;
+@@ -1950,28 +1956,40 @@ namespace Proc {
+ 			const string up_button = (is_up_button_highlighted ? Theme::c("hi_fg") : Theme::c("inactive_fg")) + Symbols::up;
+ 			const string t_color = (selected == 0 ? Theme::c("inactive_fg") : Theme::c("title"));
+ 			const string hi_color = (selected == 0 ? Theme::c("inactive_fg") : Theme::c("hi_fg"));
++			//? Only the buttons that fit left of the selection counter (12 cells), or the bottom row overflows and the terminal scrolls
++			const int avail = width - 14;
++			int used = 0;
++			bool full = false; //? left to right: once one is skipped, the rest are too (mouse positions assume it)
++			auto fits = [&](int len) { if (full or used + len > avail) return not (full = true); used += len; return true; };
+ 			int mouse_x = x + 14;
+-			out += Mv::to(y + height - 1, x + 1) + title_left_down + Fx::b + hi_color + up_button + Theme::c("title") + " select " + down_button + Fx::ub + title_right_down
+-				+ title_left_down + Fx::b + t_color + "info " + hi_color + Symbols::enter + Fx::ub + title_right_down;
++			out += Mv::to(y + height - 1, x + 1);
++			if (fits(12)) out += title_left_down + Fx::b + hi_color + up_button + Theme::c("title") + " select " + down_button + Fx::ub + title_right_down;
++			if (fits(8)) {
++				out += title_left_down + Fx::b + t_color + "info " + hi_color + Symbols::enter + Fx::ub + title_right_down;
+ 				if (selected > 0) Input::mouse_mappings["info_enter"] = {y + height - 1, mouse_x, 1, 6};
+ 				mouse_x += 8;
+-			if (width > 60) {
++			}
++			if (width > 60 and fits(11)) {
+ 				out += title_left_down + Fx::b + hi_color + 't' + t_color + "erminate" + Fx::ub + title_right_down;
+ 				if (selected > 0) Input::mouse_mappings["t"] = {y + height - 1, mouse_x, 1, 9};
+ 				mouse_x += 11;
+ 			}
+-			if (width > 55) {
++			if (width > 55 and fits(6)) {
+ 				out += title_left_down + Fx::b + hi_color + (vim_keys ? 'K' : 'k') + t_color + "ill" + Fx::ub + title_right_down;
+ 				if (selected > 0) Input::mouse_mappings[vim_keys ? "K" : "k"] = {y + height - 1, mouse_x, 1, 4};
+ 				mouse_x += 6;
+ 			}
+-			out += title_left_down + Fx::b + hi_color + 's' + t_color + "ignals" + Fx::ub + title_right_down;
+-			if (selected > 0) Input::mouse_mappings["s"] = {y + height - 1, mouse_x, 1, 7};
+-		    mouse_x += 9;
+-		    out += title_left_down + Fx::b + hi_color + 'N' + t_color + "ice" + Fx::ub + title_right_down;
+-		    if (selected > 0) Input::mouse_mappings["N"] = {y + height -1, mouse_x, 1, 5};
+-			mouse_x += 6;
+-			if (width > 72) {
++			if (fits(9)) {
++				out += title_left_down + Fx::b + hi_color + 's' + t_color + "ignals" + Fx::ub + title_right_down;
++				if (selected > 0) Input::mouse_mappings["s"] = {y + height - 1, mouse_x, 1, 7};
++				mouse_x += 9;
++			}
++			if (fits(6)) {
++				out += title_left_down + Fx::b + hi_color + 'N' + t_color + "ice" + Fx::ub + title_right_down;
++				if (selected > 0) Input::mouse_mappings["N"] = {y + height -1, mouse_x, 1, 5};
++				mouse_x += 6;
++			}
++			if (width > 72 and fits(8)) {
+ 			    fmt::format_to(std::back_inserter(out), "{}{}{}{}{}{}{}{}",
+ 			    	title_left_down, follow_process ? Fx::b : "",
+ 			    	hi_color, 'F', t_color, "ollow",
+@@ -1982,15 +2000,13 @@ namespace Proc {
  			//? Labels for fields in list
  			if (not proc_tree)
  				out += Mv::to(y+1, x+1) + Theme::c("title") + Fx::b
@@ -401,7 +695,7 @@ index 1c3b1bc..087cd49 100644
  					+ rjust((mem_bytes ? "MemB" : "Mem%"), 5) + ' '
  					+ rjust("Cpu%", (show_graphs ? 10 : 5)) + Fx::ub;
  		}
-@@ -2112,9 +2085,7 @@ namespace Proc {
+@@ -2112,9 +2128,7 @@ namespace Proc {
  			//? Normal view line
  			if (not proc_tree) {
  				out += Mv::to(y+2+lc, x+1)
@@ -412,7 +706,7 @@ index 1c3b1bc..087cd49 100644
  			}
  			//? Tree view line
  			else {
-@@ -2163,7 +2134,8 @@ namespace Proc {
+@@ -2163,7 +2177,8 @@ namespace Proc {
  			}();
  
  			out += (thread_size > 0 ? t_color + rjust(proc_threads_string, thread_size) + ' ' + end : "" )
@@ -422,7 +716,7 @@ index 1c3b1bc..087cd49 100644
  				+ m_color + rjust(mem_str, 5) + end + ' '
  				+ (is_selected or is_followed ? "" : Theme::c("inactive_fg")) + (show_graphs ? graph_bg * 5: "")
  				+ (p_graphs.contains(p.pid) ? Mv::l(5) + c_color + p_graphs.at(p.pid)({(p.cpu_p >= 0.1 and p.cpu_p < 5 ? 5ll : (long long)round(p.cpu_p))}, data_same) : "") + end + ' '
-@@ -2352,15 +2324,33 @@ namespace Draw {
+@@ -2352,15 +2367,53 @@ namespace Draw {
  			if (b_column_size == 0) b_width = (8 + 6 * show_temp) * b_columns + 1;
  		#ifdef GPU_SUPPORT
  			//gpus_extra_height = max(0, gpus_extra_height - 1);
@@ -434,32 +728,53 @@ index 1c3b1bc..087cd49 100644
  		#endif
  
  			b_x = x + width - b_width - 1;
+-			b_y = y + ceil((double)(height - 2) / 2) - ceil((double)b_height / 2) + 1;
++			//? Alone (everything else dropped to fit): no graphs, the cores box takes the whole terminal.
++			//? Compact (the graph left of the cores box would be a sliver): no graphs, the cores box fills the cpu box
++		#ifdef GPU_SUPPORT
++			cores_only = not (Mem::shown or Net::shown or Proc::shown or Gpu::shown);
++			const bool compact = not cores_only and gpus_extra_height == 0 and (width - b_width - 2 < 24 or b_columns * (b_height - 3) < Shared::coreCount);
++		#else
++			cores_only = not (Mem::shown or Net::shown or Proc::shown);
++			const bool compact = not cores_only and (width - b_width - 2 < 24 or b_columns * (b_height - 3) < Shared::coreCount);
++		#endif
++			cores_only = cores_only or compact;
++			core_graph_w = -1; core_name_w = 0;
++			if (cores_only) {
++				//? Grid of equal columns whose last divider is the box border: "C" + number + graph + "nn%" (+ temp) + "│";
++				//? as many columns as fit (fewest rows: in compact the rest go to the boxes below), then evened out so graphs
++				//? widen; graphs of 3+ when rows allow, down to 0 so every core fits (compact: in half the terminal)
++				if (compact) { b_x = x + 1; b_width = width - 2; }
++				else { b_x = x; b_width = width; }
++				const int cores = max(1, (int)Shared::coreCount);
++				core_name_w = (int)to_string(cores - 1).size() + 1;
++				const int fixed = 1 + core_name_w + 4 + 1 + (show_temp and Config::getB("show_coretemp") ? 6 : 0);
++				const int max_rows = max(1, (compact ? max(5, Term::height / 2) : height) - 3), max_cols = max(1, (b_width - 1) / fixed);
++				//? alone: fewest columns that fit the rows, so graphs get the width
++				const int need_cols = ceil((double)cores / max_rows);
++				b_columns = clamp(compact ? max((b_width - 1) / (fixed + 3), need_cols) : need_cols, 1, min(cores, max_cols));
++				const int rows = ceil((double)cores / b_columns);
++				b_columns = ceil((double)cores / rows);
++				core_graph_w = max(0, (b_width - 1) / b_columns - fixed);
++				core_extra = (b_width - 1) % b_columns;
++				b_column_size = 0;
++				b_height = compact ? min(rows, max_rows) + 3 : height;
++			}
 +			//? Shrink to the cores box; the boxes below size from Cpu::height and take the freed rows
 +			if (Mem::shown or Net::shown or Proc::shown) {
 +				height = b_height + 2;
 +				y = cpu_bottom ? Term::height - height + 1 : 1;
 +			}
- 			b_y = y + ceil((double)(height - 2) / 2) - ceil((double)b_height / 2) + 1;
-+			//? Alone (everything else dropped to fit): no graphs, the cores box takes the whole terminal
-+		#ifdef GPU_SUPPORT
-+			cores_only = not (Mem::shown or Net::shown or Proc::shown or Gpu::shown);
-+		#else
-+			cores_only = not (Mem::shown or Net::shown or Proc::shown);
-+		#endif
-+			if (cores_only) {
-+				const int min_col = 8 + 6 * show_temp;
-+				b_columns = clamp((int)ceil((double)Shared::coreCount / max(1, height - 3)), 1, max(1, width / min_col));
-+				const int col_width = width / b_columns;
-+				b_column_size = (col_width >= 21 + 12 * show_temp ? 2 : col_width >= 15 + 6 * show_temp ? 1 : 0);
-+				b_x = x; b_y = y; b_width = width; b_height = height;
-+			}
++			alone = cores_only and not compact;
++			if (cores_only) b_y = alone ? y : y + 1;
++			else b_y = y + ceil((double)(height - 2) / 2) - ceil((double)b_height / 2) + 1;
  
 -			box = createBox(x, y, width, height, Theme::c("cpu_box"), true, (cpu_bottom ? "" : "cpu"), (cpu_bottom ? "cpu" : ""), 1);
-+			box = cores_only ? string{} : createBox(x, y, width, height, Theme::c("cpu_box"), true, (cpu_bottom ? "" : "cpu"), (cpu_bottom ? "cpu" : ""), 1);
++			box = cores_only and not compact ? string{} : createBox(x, y, width, height, Theme::c("cpu_box"), true, (cpu_bottom ? "" : "cpu"), (cpu_bottom ? "cpu" : ""), 1);
  
  			auto& custom = Config::getS("custom_cpu_name");
  			static const bool hasCpuHz = not Cpu::get_cpuHz().empty();
-@@ -2440,6 +2430,9 @@ namespace Draw {
+@@ -2440,6 +2493,9 @@ namespace Draw {
  		#else
  			height = floor(static_cast<double>(Term::height) * (100 - Cpu::height_p * Cpu::shown - Net::height_p * Net::shown) / 100);
  		#endif
@@ -469,12 +784,12 @@ index 1c3b1bc..087cd49 100644
  			x = (proc_left and Proc::shown) ? Term::width - width + 1: 1;
  			if (mem_below_net and Net::shown)
  		#ifdef GPU_SUPPORT
-@@ -2470,7 +2463,7 @@ namespace Draw {
+@@ -2470,7 +2526,7 @@ namespace Draw {
  				mem_size = 1;
  
  			mem_meter = max(0, mem_width - (mem_size > 2 ? 7 : 17));
 -			if (mem_size == 1) mem_meter += 6;
-+			if (mem_size == 1) mem_meter = max(0, mem_width - 13);
++			if (mem_size == 1) mem_meter = mem_width >= 16 ? mem_width - 13 : mem_width >= 12 ? mem_width - 9 : 0; // narrow: short values ("5.9G") keep a meter
  
  			if (mem_graphs) {
  				graph_height = max(1, (int)round((double)((height - (has_swap and not swap_disk ? 2 : 1)) - (mem_size == 3 ? 2 : 1) * item_height) / item_height));
