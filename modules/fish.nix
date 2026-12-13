@@ -173,13 +173,19 @@ in {
       if set -q _flag_u; echo "Pulling..." >&2; ${bh}git -C ${flake} pull -q; and ${bh}nix flake update --flake ${flake}; or return; end # -u: git pull the build host's checkout (as gl: a merge pull, fine with local edits), then update its flake.lock
       echo "Deploying..." >&2
       begin
-        set -l expr 'cs: builtins.concatStringsSep "\n" (map (h: (builtins.getAttr h cs).config.system.build.toplevel.drvPath) [ '(string join ' ' -- '"'$hosts'"')' ])'
+        set -l expr 'cs: let tl = h: (builtins.getAttr h cs).config.system.build.toplevel; hs = [ '(string join ' ' -- '"'$hosts'"')' ]; in builtins.concatStringsSep "\n" (map (h: (tl h).drvPath) hs ++ map (h: (tl h).outPath) hs)'
         set -l syss
-        set -l drvs (${bh}nix eval --raw ${flake}#nixosConfigurations --apply ${rq}$expr${rq})
-        and ${bh}nix build --no-link ${rq}$drvs'^*'${rq} >&2
-        and for i in (seq (count $hosts))
-          set -a syss (${bh}nix build --out-link ${roots}/$hosts[$i] --print-out-paths ${rq}$drvs[$i]'^*'${rq}); or break
+        set -l n (count $hosts)
+        set -l paths (${bh}nix eval --raw ${flake}#nixosConfigurations --apply ${rq}$expr${rq}) # every drv, then every out
+        and begin # one build-host call: $tmp* roots the build (no gc race) until each host's root is repointed
+          set -l tmp ${roots}/.new-${host}-$fish_pid
+          set -l run "nix build --out-link $tmp"
+          for d in $paths[1..$n]; set run "$run $d^*"; end
+          set run "$run >&2"
+          for i in (seq $n); set -l o $paths[(math $i + $n)]; set run "$run && ln -sfn $o ${roots}/$hosts[$i]"; end
+          ${bh}sh -c ${rq}"$run; s=\$?; rm -f $tmp $tmp-*; exit \$s"${rq}
         end
+        and set syss $paths[(math $n + 1)..-1]
         if test (count $syss) != (count $hosts) # eval or build failed: nothing deploys
           for h in $hosts; touch $fail/$h; end
         else

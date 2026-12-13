@@ -1,5 +1,5 @@
 btop tweaks (applied with -p1; text above the first diff is ignored by patch):
-- boxes: on resize, hide net, mem, then cpu until the rest fits (proc alone needs 40x12);
+- boxes: on resize, hide proc, net, then mem until the rest fits (stats over the process list on small screens);
   cpu shrinks to its cores box and mem without graphs to its rows, the freed rows go below
 - glyphs: blank title corners, ascii </> arrows, ↑/↓ instead of ▲/▼, one-cell ↕ for disk read+write, io centered by width not bytes
 - cpu: no load average, no "up " label, no menu/preset buttons, uptime centered on the cores box bottom border
@@ -16,13 +16,13 @@ index 01e20d9..97e7088 100644
  	Config::unlock();
  
  	auto boxes = Config::getS("shown_boxes");
-+	//? Fit to the terminal: start from the configured boxes and drop net, mem, then cpu until the
-+	//? rest fits; they come back once there's room (proc alone needs 40x12)
++	//? Fit to the terminal: start from the configured boxes and drop proc, net, then mem until the
++	//? rest fits; they come back once there's room (proc goes first)
 +	static string configured, fitted;
 +	const string shown = boxes;
 +	if (shown != fitted) configured = shown; // first run, or toggled with 1-4
 +	boxes = configured;
-+	for (const string drop : {"net", "mem", "cpu"}) {
++	for (const string drop : {"proc", "net", "mem"}) {
 +		const auto need = Term::get_min_size(boxes);
 +		if (Term::width >= need.at(0) and Term::height >= need.at(1)) break;
 +		string kept;
@@ -166,8 +166,7 @@ index 1c3b1bc..3c81516 100644
 +	static string io_arrow(bool read, bool write) { return read and write ? "↕" : read ? "↑" : write ? "↓" : ""; }
 +
  	int width_p = 45, height_p = 40;
--	int min_width = 36, min_height = 10;
-+	int min_width = 30, min_height = 10;
+ 	int min_width = 36, min_height = 10;
  	int x = 1, y, width = 20, height;
  	int mem_width, disks_width, divider, item_height, mem_size, mem_meter, graph_height, disk_meter;
  	int disks_io_h = 0;
@@ -252,15 +251,6 @@ index 1c3b1bc..3c81516 100644
  			if ((swap_upload_download and dir == "upload") or (not swap_upload_download and dir == "download")) {
  				// Top graph
  				out += Mv::to(b_y+1, b_x+1) + Fx::ub + Theme::c("main_fg") + symbol + ' ' + ljust(speed, 10) + (b_width >= 20 ? rjust('(' + speed_bits + ')', 13) : "");
-@@ -1602,7 +1582,7 @@ namespace Net {
- 
- namespace Proc {
- 	int width_p = 55, height_p = 68;
--	int min_width = 44, min_height = 16;
-+	int min_width = 40, min_height = 12;
- 	int x, y, width = 20, height;
- 	int start, selected, select_max;
- 	bool shown = true, redraw = true;
 @@ -1617,7 +1597,16 @@ namespace Proc {
  	Draw::TextEdit filter;
  	Draw::Graph detailed_cpu_graph;

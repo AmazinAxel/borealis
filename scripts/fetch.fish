@@ -1,7 +1,8 @@
 set -l blue \e'[0;34m'
 set -l cyan \e'[0;36m'
 set -l white \e'[39m'
-read -l -a s < /proc/stat # cpu user nice system idle iowait irq softirq steal, since boot
+set -l lblue \e'[94m'
+read -l -a s </proc/stat # cpu user nice system idle iowait irq softirq steal, since boot
 set -l m (string match -rg '^(?:MemTotal|MemAvailable): +(\d+)' < /proc/meminfo) # KiB
 set -l root /
 test -d /persist; and set root /persist # tmpfs-root hosts: / is ram, state is on /persist
@@ -28,14 +29,15 @@ while test $ram -lt $mib
     end
     set ram (math $ram x 2)
 end
-set -l disk (printf "%.1fGB / %sGB ($cyan$p[2]%%$white)" (math $used x $d[4] / 1e9) $total)
-set -l memory (printf "%.1fGB / %sGB ($cyan$p[3]%%$white)" (math \($m[1] - $m[2]\) / 1048576) (math $ram / 1024))
+set -l disk (printf "%.1fGB$cyan/$white%sGB ($cyan$p[2]%%$white)" (math $used x $d[4] / 1e9) $total)
+set -l memory (printf "%.1fGB$cyan/$white%sGB ($cyan$p[3]%%$white)" (math \($m[1] - $m[2]\) / 1048576) (math $ram / 1024))
 
+printf '\r\e[K'
 printf '%s\n' \
-    "$blue  ▗▄   $cyan▗▄ ▄▖     $white┌───────────────────────────────┐" \
+    "$blue  ▗▄   $cyan▗▄ ▄▖    $white┌───────────────────────────┐" \
     "$blue ▄▄🬸█▄▄▄$cyan🬸█▛ $blue▃" \
-    "$cyan   ▟▛    ▜$blue▃▟🬕     $cyan CPU:$white $p[1]%" \
-    "$cyan🬋🬋🬫█      $blue█🬛🬋🬋    $cyan Disk:$white $disk" \
-    "$cyan 🬷▛🮃$blue▙    ▟▛       $cyan Memory:$white $memory" \
+    "$cyan   ▟▛    ▜$blue▃▟🬕    $cyan CPU:  $white$p[1]%" \
+    "$cyan🬋🬋🬫█      $blue█🬛🬋🬋   $cyan Disk: $white$disk" \
+    "$cyan 🬷▛🮃$blue▙    ▟▛      $cyan Mem:  $white$memory" \
     "$cyan 🮃$blue ▟█🬴$cyan▀▀▀█🬴▀▀" \
-    "$blue  ▝▀ ▀▘   $cyan▀▘     $white└───────────────────────────────┘"
+    "$blue  ▝▀ ▀▘   $cyan▀▘    $white└───────────────────────────┘"
