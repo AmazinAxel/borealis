@@ -112,7 +112,7 @@ in {
     gcm = ''git commit -m "$argv"'';
     gacm = ''git add -A && git commit -m "$argv"'';
     gsy = "git pull --rebase -q; or return; test (git rev-list --count '@{u}..HEAD' 2>/dev/null; or echo 1) -gt 0; and git push -q"; # sync: pull, then push only if ahead (skips a no-op push round trip)
-    cdp = "cd ~/Projects/$argv[1]";
+    cdp = "cd ~/Projects/\"$argv[1]\"";
     __cdp_arg = "if set -q argv[1]; cdp $argv[1]; end";
     __proj_dirs = "for d in ~/Projects/(commandline -ct)*/; string replace ~/Projects/ '' $d; end";
     # nde [-s] [-r] [-u] [host...]: deploy those flake hosts (default: this one) to those machines, all in parallel; boot entry
