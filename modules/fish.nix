@@ -6,17 +6,30 @@
   ssh = "${user}@${buildHost}";
   cache = "http://${buildHost}:5000"; # harmonia (options.nix); signatures checked on copy
   roots = "/nix/var/nix/gcroots/hosts"; # on the build host (base.nix): one root per host, repointed each deploy
-  # one ssh master per host for 30m, shared by nde, nsp and nix copy: a handshake + login is ~1s each
-  mux = "-o ControlMaster=auto -o ControlPath=$XDG_RUNTIME_DIR/ssh-%C -o ControlPersist=30m";
-  bh = lib.optionalString remote "ssh ${mux} ${ssh} "; # prefix: run on the build host
+  bh = lib.optionalString remote "ssh ${ssh} "; # prefix: run on the build host
   rq = lib.optionalString remote "\\'"; # fish \': a literal ', quoting a build-host arg for the sh that ssh runs it in
   job = "sh -c '\"$@\" || : > \"$0\"' $fail/$h"; # nde: one parallel step; a failure leaves $fail/<host>
-  copy = if remote then "ssh ${mux} ${ssh} env \"NIX_SSHOPTS='-i /home/${user}/.ssh/id_deploy -o IdentitiesOnly=yes'\" nix copy -s --to ssh://${user}@$h"
-    else "env NIX_SSHOPTS=\"${mux}\" nix copy -s --to ssh://${user}@$h"; # same master as the activation ssh
+  copy = if remote then "ssh ${ssh} env \"NIX_SSHOPTS='-i /home/${user}/.ssh/id_deploy -o IdentitiesOnly=yes'\" nix copy -s --to ssh://${user}@$h"
+    else "nix copy -s --to ssh://${user}@$h"; # same master as the activation ssh (ssh_config below)
   # nde, as root: set the profile, switch in a transient unit (as nixos-rebuild does: survives a dropped ssh or terminal), gc.
   # The switch gets a low CPU and IO weight: on a busy host (players on a Playboard one) it yields rather than lag them
   activate = sys: "nix-env -p /nix/var/nix/profiles/system --set ${sys} && systemd-run --collect --pipe --quiet --service-type=exec --unit=nixos-switch -p CPUWeight=20 -p IOWeight=20 -E LOCALE_ARCHIVE -E NIXOS_INSTALL_BOOTLOADER ${sys}/bin/switch-to-configuration $act && /etc/deploy-gc$rb";
 in {
+  # one ssh master per host for 30m, shared by every ssh of the user (nde, nsp, nix copy, interactive): a handshake +
+  # login is ~1s each. Other users (root, nix-daemon) have no /run/user dir: plain connections. Keepalives drop a dead
+  # master (path gone) within 15s instead of leaving new sessions hanging on it; first, before any `Match host` block
+  programs.ssh.extraConfig = lib.mkBefore ''
+    Match localuser ${user}
+      ControlMaster auto
+      ControlPath /run/user/%i/ssh-%C
+      ControlPersist 30m
+    Match all
+      ServerAliveInterval 5
+      ServerAliveCountMax 3
+  '';
+  # after a suspend every master's tcp is dead: drop them now, not 15s into the next ssh
+  powerManagement.resumeCommands = "${pkgs.procps}/bin/pkill -u ${user} -f '^ssh: /run/user/[0-9]+/ssh-.*\\[mux\\]$' || true";
+
   environment.systemPackages = [ (pkgs.writeShellApplication {
     # nsp a b [-c cmd args] -> nix shell nixpkgs#a nixpkgs#b [-c cmd args]; a real binary so every shell (and claude) can run it
     # remote: build on the build host (eval there too: no local eval, no .drv upload), copy only the runtime closure here
@@ -33,9 +46,9 @@ in {
       (( ''${#refs[@]} )) || { echo "usage: nsp pkg... [-c cmd args...]" >&2; exit 2; }
       run=(); (( $# )) && run=(-c "$@")
     '' + (if remote then ''
-      # reuse one ssh connection: handshake + login is ~1s, the warm remote eval ~0.1s
+      # one ssh master (ssh_config below): handshake + login is ~1s, the warm remote eval ~0.1s
       batch=(); [[ -t 0 ]] || batch=(-o BatchMode=yes) # tty: ask the key passphrase once (AddKeysToAgent caches it); scripts/claude fail fast
-      out=$(ssh "''${batch[@]}" -o ControlMaster=auto -o "ControlPath=''${XDG_RUNTIME_DIR:-/tmp}/ssh-%C" -o ControlPersist=30m ${ssh} nix build --no-link --print-out-paths "''${refs[@]}")
+      out=$(ssh "''${batch[@]}" ${ssh} nix build --no-link --print-out-paths "''${refs[@]}")
       mapfile -t paths <<<"$out"
       nix copy --from ${cache} "''${paths[@]}"
       exec nix shell "''${paths[@]}" "''${run[@]}"
@@ -128,17 +141,17 @@ in {
       # key passphrase first and locally, before any network wait: only if a target has no live ssh master and the agent is empty
       set -l cold
       set -l bhs${lib.optionalString remote " ${buildHost}"} # remote build host: its master opened up front too
-      for h in $others $bhs; ssh ${mux} -O check ${user}@$h 2>/dev/null; or set -a cold $h; end
+      for h in $others $bhs; ssh -O check ${user}@$h 2>/dev/null; or set -a cold $h; end
       if set -q cold[1]
         ssh-add -l >/dev/null 2>&1
         if test $status -eq 1; ssh-add -q; or return; end
       end
-      for h in $bhs; contains -- $h $others; or ssh ${mux} ${user}@$h true; or return; end
+      for h in $bhs; contains -- $h $others; or ssh ${user}@$h true; or return; end
       for h in $others
         set -l pw ""
         # one round trip: opens the master and checks sudo; 255 = ssh failed. Remote args go as one string: ssh joins
         # argv with spaces, so a bare "" arg (-p "") would vanish and sudo would take the next flag as its prompt
-        ssh ${mux} ${user}@$h 'sudo -n true 2>/dev/null'
+        ssh ${user}@$h 'sudo -n true 2>/dev/null'
         switch $status
           case 0
           case 255; return 1
@@ -147,7 +160,7 @@ in {
             printf "[sudo: authenticate] Password for ${user}@$h: " >/dev/tty; set pw (head -n1 </dev/tty)
             set -l st $status; stty echo </dev/tty; echo
             test $st -eq 0; or return
-            printf '%s\n' $pw | ssh ${mux} ${user}@$h "sudo -S -p ''' -v"; or return
+            printf '%s\n' $pw | ssh ${user}@$h "sudo -S -p ''' -v"; or return
         end
         set -a pws "$pw"
       end
@@ -188,7 +201,7 @@ in {
             test $h = ${host}; and continue
             set j (math $j + 1)
             test -e $fail/$h; and continue
-            printf '%s\n' $pws[$j] | ${job} ssh ${mux} ${user}@$h "sudo -S -p ''' sh -c '${activate "$sys"}'" >&2 &
+            printf '%s\n' $pws[$j] | ${job} ssh ${user}@$h "sudo -S -p ''' sh -c '${activate "$sys"}'" >&2 &
           end
           wait
           set -q self[1]; and not test -e $fail/${host}; and echo $syss[$self]

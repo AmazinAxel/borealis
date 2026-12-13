@@ -1,12 +1,17 @@
-{ config, pkgs, ... }: let
+{ config, lib, pkgs, ... }: let
   nord = (import ../nord.nix).hex;
+  hosts = config.borealis.yaziHosts;
 in {
-  programs.yazi = {
+  # remote file management over ssh: yazi's own sftp (no FUSE mount, no daemon), keys from the ssh agent
+  options.borealis.yaziHosts = lib.mkOption {
+    type = lib.types.attrsOf lib.types.str; # key -> ssh host reachable by name (tailnet), logged into as borealis.user
+    example = { p = "permabox"; };
+    default = { };
+  };
+  config.programs.yazi = {
     enable = true;
-    package = pkgs.yazi.override { extraPackages = [ pkgs.sshfs pkgs.ouch ]; };
-    initLua = pkgs.writeText "init.lua" ''require("sshfs"):setup()''; # HM plugin setup = true
+    package = pkgs.yazi.override { extraPackages = [ pkgs.ouch ]; };
     plugins = {
-      sshfs = pkgs.yaziPlugins.sshfs;
       ouch = pkgs.yaziPlugins.ouch;
     };
     settings.yazi = {
@@ -18,9 +23,10 @@ in {
       opener.extract = [{ run = ''ouch d -y "$@"''; desc = "Extract here"; }];
       plugin.prepend_previewers = [{ mime = "application/{*zip,tar,bzip2,7z*,rar,xz,zstd,java-archive}"; run = "ouch"; }];
     };
-    settings.keymap.mgr.prepend_keymap = [
+    # one sftp service per host; g + its key opens its home (keep keys clear of yazi's g h/c/d/g/space)
+    settings.vfs.sftp = lib.genAttrs (lib.attrValues hosts) (host: { kind = "sftp"; inherit host; user = config.borealis.user; port = 22; });
+    settings.keymap.mgr.prepend_keymap = lib.mapAttrsToList (key: host: { on = [ "g" key ]; run = "cd sftp://${host}/home/${config.borealis.user}"; desc = host; }) hosts ++ [
       { on = "C"; run = "plugin ouch"; desc = "Compress"; }
-      { on = [ "M" "s" ]; run = "plugin sshfs -- menu"; desc = "SSHFS"; }
     ];
     settings.theme = with nord; {
       mgr = {

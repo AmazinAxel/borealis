@@ -98,13 +98,7 @@ in {
     services.systemd-boot-random-seed.enable = false; # faster boot
     services.greetd.serviceConfig.Type = lib.mkForce "simple"; # faster boot
 
-    # we don't want these running
-    user.services = lib.genAttrs [
-      "gvfs-afc-volume-monitor"
-      "gvfs-goa-volume-monitor"
-      "gvfs-gphoto2-volume-monitor"
-      "gvfs-mtp-volume-monitor"
-    ] (_: { enable = false; }) // {
+    user.services = {
       # Speakers start at volume 0; headphone/bluetooth route volumes persist
       wireplumber.serviceConfig.ExecStartPre = "-${pkgs.gnused}/bin/sed -Ei '/:output:.*[Ss]peaker=/s/[0-9]+[.][0-9]+([],])/0.0\\\\1/g' %S/wireplumber/default-routes"; # \\\\ = systemd unescapes once
       # pinentry-bemenu reads BEMENU_OPTS from gpg-agent's env: nord colors, no wrapper process
@@ -166,7 +160,10 @@ in {
   ];
 
   services = {
-    gvfs.enable = true; # Samba shares in nemo
+    # no daemons nothing here uses: color profiles (only printing pulls colord), removable-drive automount (no gvfs:
+    # remote files are yazi's sftp, drives mount by hand)
+    colord.enable = false;
+    udisks2.enable = false;
     logind.settings.Login.HandlePowerKey = "ignore"; # Don't turn off computer on power key press
 
     # Prevent crashes
