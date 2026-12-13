@@ -1,9 +1,13 @@
 btop tweaks (applied with -p1; text above the first diff is ignored by patch):
-- boxes: on resize (refit on every size change), hide proc, net, then mem until the rest fits (stats over the process list on small screens);
+- boxes: on resize (refit on every size change), hide proc, net, gpus, then mem until the rest fits; the box last toggled on goes last,
+  so 1-5 on a small terminal makes room instead of an error popup (stats over the process list on small screens);
   cpu shrinks to its cores box and mem without graphs to its rows, the freed rows go below
 - cpu grid: when the big graph would be under 24 cells or cores would be cut off, no graphs, no inner box and no cpu name: the cpu box holds
   the CPU row and the cores (equal columns ending on the border, as many as fit), uptime and clock on its bottom border;
   the CPU row drops the temp graph, then shrinks the meter
+- gpu: same as cpu when its graph would be under 30 cells or rows are short: no graph, inner box or name, stats fill the gpu box, clock on its
+  top border; boxes take only their rows; long names lose the pci id before the clock; absolute moves where the box touches the right edge
+- empty and too-small screens: a centered hint (no banner) / "Too small" + "WxH < WxH", each line only when it fits
 - glyphs: no ■ when battery full, blank title corners, ascii </> arrows, ↑/↓ instead of ▲/▼, one-cell ↕ for disk read+write, io centered by width not bytes
 - cpu: no load average, no "up " label, no menu/preset buttons, uptime centered on the cores box bottom border; battery drops watts, time, then itself before it hits "cpu"
 - mem: one-row-per-item bars stretch to the column width; narrow columns use short sizes ("5.9G") instead of cut ones; disk names use the room left by the size
@@ -13,10 +17,10 @@ btop tweaks (applied with -p1; text above the first diff is ignored by patch):
 - keys: no esc/m main menu, f2/o options (read-only HM config), y/a/z net toggles; help lists only remaining keys
 
 diff --git a/src/btop.cpp b/src/btop.cpp
-index 01e20d9..ee92fd6 100644
+index 01e20d9..6fad85e 100644
 --- a/src/btop.cpp
 +++ b/src/btop.cpp
-@@ -151,9 +151,30 @@ void term_resize(bool force) {
+@@ -151,31 +151,53 @@ void term_resize(bool force) {
  	Term::refresh();
  	Config::unlock();
  
@@ -25,7 +29,7 @@ index 01e20d9..ee92fd6 100644
 -	auto minWidth = min_size.at(0), minHeight = min_size.at(1);
 +	string boxes;
 +	int minWidth, minHeight;
-+	//? Fit to the terminal: start from the configured boxes and drop proc, net, then mem until the
++	//? Fit to the terminal: start from the configured boxes and drop proc, net, gpus, then mem until the
 +	//? rest fits; they come back once there's room (proc goes first). Rerun on every size change below,
 +	//? or a drag that ends larger keeps the boxes fitted to an intermediate size
 +	auto fit = [&] {
@@ -33,7 +37,12 @@ index 01e20d9..ee92fd6 100644
 +		const string shown = Config::getS("shown_boxes");
 +		if (shown != fitted) configured = shown; // first run, or toggled with 1-4
 +		boxes = configured;
-+		for (const string drop : {"proc", "net", "mem"}) {
++		//? the box last toggled on goes last
++		vector<string> order;
++		for (const string drop : {"proc", "net", "gpu5", "gpu4", "gpu3", "gpu2", "gpu1", "gpu0", "mem"})
++			if (drop != Config::priority_box) order.push_back(drop);
++		if (not Config::priority_box.empty()) order.push_back(Config::priority_box);
++		for (const auto& drop : order) {
 +			const auto need = Term::get_min_size(boxes);
 +			if (Term::width >= need.at(0) and Term::height >= need.at(1)) break;
 +			string kept;
@@ -50,7 +59,43 @@ index 01e20d9..ee92fd6 100644
  
  	while (not force or (Term::width < minWidth or Term::height < minHeight)) {
  		sleep_ms(100);
-@@ -193,15 +214,13 @@ void term_resize(bool force) {
+ 		if (Term::width < minWidth or Term::height < minHeight) {
+-			int width = Term::width, height = Term::height;
+-			cout << fmt::format("{clear}{fg_white}"
+-					"{mv1}Terminal size too small:"
+-					"{mv2} Width = {fg_width}{width} {fg_white}Height = {fg_height}{height}"
+-					"{mv3}{fg_white}Needed for current config:"
+-					"{mv4}Width = {minWidth} Height = {minHeight}",
+-					"clear"_a = Term::clear, "fg_white"_a = Global::fg_white,
+-					"mv1"_a = Mv::to((height / 2) - 2, (width / 2) - 11),
+-					"mv2"_a = Mv::to((height / 2) - 1, (width / 2) - 10),
+-						"fg_width"_a = (width < minWidth ? Global::fg_red : Global::fg_green),
+-						"width"_a = width,
+-						"fg_height"_a = (height < minHeight ? Global::fg_red : Global::fg_green),
+-						"height"_a = height,
+-					"mv3"_a = Mv::to((height / 2) + 1, (width / 2) - 12),
+-					"mv4"_a = Mv::to((height / 2) + 2, (width / 2) - 10),
+-						"minWidth"_a = minWidth,
+-						"minHeight"_a = minHeight
+-			) << std::flush;
++			//? Centered, each line only when it fits (the stock message wrapped and scrolled on tiny terminals)
++			const int width = Term::width, height = Term::height;
++			const string size = fmt::format("{}x{}", width, height), need = fmt::format("{}x{}", minWidth, minHeight);
++			const vector<std::pair<string, int>> lines = {
++				{Global::fg_white + "Too small", 9},
++				{(width < minWidth or height < minHeight ? Global::fg_red : Global::fg_green) + size + Global::fg_white + " < " + need, (int)(size.size() + 3 + need.size())},
++			};
++			string msg = Term::clear;
++			const int top = (height - (int)lines.size()) / 2 + 1;
++			for (int i = 0; const auto& [text, len] : lines) {
++				const int row = top + i++;
++				if (len <= width and row >= 1 and row <= height) msg += Mv::to(row, (width - len) / 2 + 1) + text;
++			}
++			cout << msg << std::flush;
+ 
+ 			bool got_key = false;
+ 			for (; not Term::refresh() and not got_key; got_key = Input::poll(10));
+@@ -193,15 +215,13 @@ void term_resize(bool force) {
  						const auto& box = all_boxes.at(intKey);
  						Config::current_preset.reset();
  						Config::toggle_box(box);
@@ -69,8 +114,105 @@ index 01e20d9..ee92fd6 100644
  	}
  
  	Input::interrupt();
+@@ -664,29 +684,15 @@ namespace Runner {
+ 			if (not conf.overlay.empty() and not conf.background_update) pause_output = true;
+ 			if (output.empty() and not pause_output) {
+ 				if (empty_bg.empty()) {
+-					const int x = Term::width / 2 - 10, y = Term::height / 2 - 10;
++					//? No banner: a centered hint, each line only when it fits (the stock banner+list drew off-screen on small terminals)
+ 					output += Term::clear;
+-					empty_bg = fmt::format(
+-						"{banner}"
+-						"{mv1}{titleFg}{b}No boxes shown!"
+-						"{mv2}{hiFg}1 {mainFg}| Show CPU box"
+-						"{mv3}{hiFg}2 {mainFg}| Show MEM box"
+-						"{mv4}{hiFg}3 {mainFg}| Show NET box"
+-						"{mv5}{hiFg}4 {mainFg}| Show PROC box"
+-						"{mv6}{hiFg}5-0 {mainFg}| Show GPU boxes"
+-						"{mv7}{hiFg}esc {mainFg}| Show menu"
+-						"{mv8}{hiFg}q {mainFg}| Quit",
+-						"banner"_a = Draw::banner_gen(y, 0, true),
+-						"titleFg"_a = Theme::c("title"), "b"_a = Fx::b, "hiFg"_a = Theme::c("hi_fg"), "mainFg"_a = Theme::c("main_fg"),
+-						"mv1"_a = Mv::to(y+6, x),
+-						"mv2"_a = Mv::to(y+8, x),
+-						"mv3"_a = Mv::to(y+9, x),
+-						"mv4"_a = Mv::to(y+10, x),
+-						"mv5"_a = Mv::to(y+11, x),
+-						"mv6"_a = Mv::to(y+12, x-2),
+-						"mv7"_a = Mv::to(y+13, x-2),
+-						"mv8"_a = Mv::to(y+14, x)
+-					);
++					const vector<std::pair<string, string>> lines = {{"", "No boxes shown"}, {"1-5", " show a box"}, {"q", " quit"}};
++					const int top = (Term::height - (int)lines.size()) / 2 + 1;
++					for (int i = 0; const auto& [key, text] : lines) {
++						const int len = key.size() + text.size(), row = top + i++;
++						if (len > Term::width or row < 1 or row > Term::height) continue;
++						empty_bg += Mv::to(row, (Term::width - len) / 2 + 1) + (key.empty() ? Theme::c("title") + Fx::b : Theme::c("hi_fg") + key + Theme::c("main_fg")) + text + Fx::ub;
++					}
+ 				}
+ 				output += empty_bg;
+ 			}
+diff --git a/src/btop_config.cpp b/src/btop_config.cpp
+index 3f0b0b0..53bb337 100644
+--- a/src/btop_config.cpp
++++ b/src/btop_config.cpp
+@@ -736,13 +736,19 @@ namespace Config {
+ 		return true;
+ 	}
+ 
++	string priority_box;
++
+ 	bool toggle_box(const string& box) {
+ 		auto old_boxes = current_boxes;
+ 		auto box_pos = rng::find(current_boxes, box);
+-		if (box_pos == current_boxes.end())
++		if (box_pos == current_boxes.end()) {
+ 			current_boxes.push_back(box);
+-		else
++			priority_box = box;
++		}
++		else {
+ 			current_boxes.erase(box_pos);
++			if (priority_box == box) priority_box.clear();
++		}
+ 
+ 		string new_boxes;
+ 		if (not current_boxes.empty()) {
+@@ -750,15 +756,11 @@ namespace Config {
+ 			new_boxes.pop_back();
+ 		}
+ 
+-		auto min_size = Term::get_min_size(new_boxes);
+-
+-		if (Term::width < min_size.at(0) or Term::height < min_size.at(1)) {
+-			current_boxes = old_boxes;
+-			return false;
+-		}
+-
++		//? false when it does not fit as is: the caller refits (dropping other boxes) instead of refusing
++		(void)old_boxes;
+ 		Config::set("shown_boxes", new_boxes);
+-		return true;
++		auto min_size = Term::get_min_size(new_boxes);
++		return Term::width >= min_size.at(0) and Term::height >= min_size.at(1);
+ 	}
+ 
+ 	void load(const fs::path& conf_file, vector<string>& load_warnings) {
+diff --git a/src/btop_config.hpp b/src/btop_config.hpp
+index 24e9ff2..0b2f2ee 100644
+--- a/src/btop_config.hpp
++++ b/src/btop_config.hpp
+@@ -72,6 +72,8 @@ namespace Config {
+ 
+ 	//* Toggle box and update config string shown_boxes
+ 	bool toggle_box(const string& box);
++	//? last box toggled on: resize fitting drops it last, so a box asked for on a small terminal shows instead of an error
++	extern string priority_box;
+ 
+ 	//* Parse and setup config value presets
+ 	bool presetsValid(const string& presets);
 diff --git a/src/btop_draw.cpp b/src/btop_draw.cpp
-index 1c3b1bc..5005dca 100644
+index 1c3b1bc..df3a098 100644
 --- a/src/btop_draw.cpp
 +++ b/src/btop_draw.cpp
 @@ -25,6 +25,7 @@ tab-size = 4
@@ -326,10 +468,9 @@ index 1c3b1bc..5005dca 100644
  			if ((++cy > ceil((double)Shared::coreCount / b_columns) or cy == max_row) and n != Shared::coreCount - 1) {
  				if (++cc >= b_columns) break;
 -				cy = 1; cx = (b_width / b_columns) * cc;
-+				cy = 1; cx = core_graph_w >= 0 ? (b_width - 1) / b_columns * cc + min(cc, core_extra) : (b_width / b_columns) * cc;
- 			}
- 		}
- 
+-			}
+-		}
+-
 -		//? Load average
 -		if (cy < b_height - 1 and cc <= b_columns) {
 -			cy = b_height - 2 - n_gpus_to_show;
@@ -339,19 +480,93 @@ index 1c3b1bc..5005dca 100644
 -
 -			for (const auto& val : cpu.load_avg) {
 -				load_avg += fmt::format(" {:.2f}", val);
--			}
++				cy = 1; cx = core_graph_w >= 0 ? (b_width - 1) / b_columns * cc + min(cc, core_extra) : (b_width / b_columns) * cc;
+ 			}
 -
 -			int len = load_avg_pre.size() + load_avg.size();
 -			out += Mv::to(b_y + cy, b_x + 1) + string(max(b_width - len - 2, 0), ' ') + Theme::c("main_fg") + Fx::b + load_avg_pre + Fx::ub + load_avg;
--		}
--
+ 		}
+ 
  	#ifdef GPU_SUPPORT
  		//? Gpu brief info
 +		cy = b_height - 2 - n_gpus_to_show;
  		if (show_gpu) {
  			for (unsigned long i = 0; i < gpus.size(); ++i) {
  				if (gpu_auto and v_contains(Gpu::shown_panels, i))
-@@ -1220,6 +1215,15 @@ namespace Gpu {
+@@ -1029,8 +1024,9 @@ namespace Cpu {
+ #ifdef GPU_SUPPORT
+ namespace Gpu {
+ 	int width_p = 100, height_p = 32;
+-	int min_width = 41, min_height = 8;
++	int min_width = 34, min_height = 8;
+ 	int width = 41, total_height;
++	bool compact = false; //? no graph on the left: the gpu box is the stats box (no inner box or name)
+ 	vector<int> x_vec = {}, y_vec = {}, b_height_vec = {};
+ 	int b_width;
+ 	vector<int> b_x_vec = {}, b_y_vec = {};
+@@ -1082,7 +1078,7 @@ namespace Gpu {
+ 			graph_up_height = single_graph ? b_height_vec[index] : (b_height_vec[index] + 1) / 2;
+ 			int graph_low_height = single_graph ? 0 : b_height_vec[index] - graph_up_height;
+ 
+-			if (gpu.supported_functions.gpu_utilization) {
++			if (gpu.supported_functions.gpu_utilization and not compact) {
+ 				graph_upper = Draw::Graph{x + width - b_width - 3, graph_up_height, "cpu", safeVal(gpu.gpu_percent, "gpu-totals"s), graph_symbol, false, true}; // TODO cpu -> gpu
+             	if (not single_graph) {
+                 	graph_lower = Draw::Graph{
+@@ -1093,8 +1089,9 @@ namespace Gpu {
+                     	Config::getB("cpu_invert_lower"), true
+                 	};
+             	}
+-				gpu_meter = Draw::Meter{b_width - (show_temps ? 25 : 12), "cpu"};
+ 			}
++			if (gpu.supported_functions.gpu_utilization)
++				gpu_meter = Draw::Meter{max(0, b_width - (show_temps ? 25 : 12)), "cpu"};
+ 			if (gpu.supported_functions.temp_info)
+ 				temp_graph = Draw::Graph{6, 1, "temp", gpu.temp, graph_symbol, false, false, gpu.temp_max, -23};
+ 			if (gpu.supported_functions.pwr_usage)
+@@ -1112,8 +1109,8 @@ namespace Gpu {
+ 		int rows_used = 1;
+ 		//? Gpu graph, meter & clock speed
+ 		if (gpu.supported_functions.gpu_utilization) {
+-			out += Fx::ub + Mv::to(y + rows_used, x + 1) + graph_upper(safeVal(gpu.gpu_percent, "gpu-totals"s), (data_same or redraw[index]));
+-			if (not single_graph)
++			if (not compact) out += Fx::ub + Mv::to(y + rows_used, x + 1) + graph_upper(safeVal(gpu.gpu_percent, "gpu-totals"s), (data_same or redraw[index]));
++			if (not single_graph and not compact)
+ 				out += Mv::to(y + rows_used + graph_up_height, x + 1) + graph_lower(safeVal(gpu.gpu_percent, "gpu-totals"s), (data_same or redraw[index]));
+ 
+ 			out += Mv::to(b_y + rows_used, b_x + 1) + Theme::c("main_fg") + Fx::b + "GPU " + gpu_meter(safeVal(gpu.gpu_percent, "gpu-totals"s).back())
+@@ -1169,14 +1166,14 @@ namespace Gpu {
+ 					+  Symbols::h_line*(b_width/2-8) + Symbols::div_up + Mv::d(offset)+Mv::l(1) + Symbols::div_down + Mv::l(1)+Mv::u(1) + (Symbols::v_line + Mv::l(1)+Mv::u(1))*(offset-1) + Symbols::div_up
+ 					+  Symbols::h_line + Theme::c("title") + "Used:" + Theme::c("div_line")
+ 					+  Symbols::h_line*(b_width/2+b_width%2-9-used_memory_string.size()) + Theme::c("title") + used_memory_string + Theme::c("div_line") + Symbols::h_line + Symbols::div_right
+-					+  Mv::d(1) + Mv::l(b_width/2-1) + mem_used_graph(safeVal(gpu.gpu_percent, "gpu-vram-totals"s), (data_same or redraw[index]))
++					+  Mv::to(b_y + rows_used + 1, b_x + b_width - b_width/2 + 1) + mem_used_graph(safeVal(gpu.gpu_percent, "gpu-vram-totals"s), (data_same or redraw[index]))
+ 					+  Mv::l(b_width-3) + Mv::u(1+2*gpu.supported_functions.mem_utilization) + Theme::c("main_fg") + Fx::b + "Total:" + rjust(floating_humanizer(gpu.mem_total), b_width/2-9) + Fx::ub
+ 					+  Mv::r(3) + rjust(to_string(safeVal(gpu.gpu_percent, "gpu-vram-totals"s).back()), 3) + '%';
+ 
+ 				//? Memory utilization
+ 				if (gpu.supported_functions.mem_utilization)
+ 					out += Mv::l(b_width/2+6) + Mv::d(1) + Theme::c("div_line") + Symbols::div_left+Symbols::h_line + Theme::c("title") + "Utilization:" + Theme::c("div_line") + Symbols::h_line*(b_width/2-14) + Symbols::div_right
+-						+  Mv::l(b_width/2)   + Mv::d(1) + mem_util_graph(gpu.mem_utilization_percent, (data_same or redraw[index]))
++						+  Mv::to(b_y + rows_used + 3, b_x + b_width - b_width/2) + mem_util_graph(gpu.mem_utilization_percent, (data_same or redraw[index]))
+ 						+  Mv::l(b_width/2-1) + Mv::u(1) + rjust(to_string(gpu.mem_utilization_percent.back()), 3) + '%';
+ 
+ 				//? Memory clock speed
+@@ -1205,11 +1202,11 @@ namespace Gpu {
+ 		if (gpu.supported_functions.pcie_txrx and not (gpu.pcie_rx < 0 or gpu.pcie_tx < 0)) {
+ 			string tx_string = floating_humanizer(gpu.pcie_tx, 0, 1, 0, 1);
+ 			string rx_string = floating_humanizer(gpu.pcie_rx, 0, 1, 0, 1);
+-			out += Mv::to(b_y + height - 3, b_x+2) + Theme::c("div_line")
++			out += Mv::to(b_y + gpu_b_height_offsets[index] + 1, b_x+2) + Theme::c("div_line")
+ 				+ Symbols::title_left_down + Theme::c("title") + Fx::b + "TX:" + Fx::ub + Theme::c("div_line") + Symbols::title_right_down + Symbols::h_line*(b_width/2-9-tx_string.size())
+ 				+ Symbols::title_left_down + Theme::c("title") + Fx::b + tx_string + Fx::ub + Theme::c("div_line") + Symbols::title_right_down + (gpu.supported_functions.mem_total and gpu.supported_functions.mem_used ? Symbols::div_down : Symbols::h_line)
+ 				+ Symbols::title_left_down + Theme::c("title") + Fx::b + "RX:" + Fx::ub + Theme::c("div_line") + Symbols::title_right_down + Symbols::h_line*(b_width/2+b_width%2-9-rx_string.size())
+-				+ Symbols::title_left_down + Theme::c("title") + Fx::b + rx_string + Fx::ub + Theme::c("div_line") + Symbols::title_right_down + Symbols::round_right_down;
++				+ Symbols::title_left_down + Theme::c("title") + Fx::b + rx_string + Fx::ub + Theme::c("div_line") + Symbols::title_right_down + Theme::c(compact ? "cpu_box" : "div_line") + Symbols::right_down;
+ 		}
+ 
+ 		redraw[index] = false;
+@@ -1220,6 +1217,15 @@ namespace Gpu {
  #endif
  
  namespace Mem {
@@ -367,7 +582,7 @@ index 1c3b1bc..5005dca 100644
  	int width_p = 45, height_p = 40;
  	int min_width = 36, min_height = 10;
  	int x = 1, y, width = 20, height;
-@@ -1349,19 +1353,19 @@ namespace Mem {
+@@ -1349,19 +1355,19 @@ namespace Mem {
  		string up = (graph_height >= 2 ? Mv::l(mem_width - 2) + Mv::u(graph_height - 1) : "");
  		bool big_mem = mem_width > 21;
  
@@ -391,7 +606,7 @@ index 1c3b1bc..5005dca 100644
  					+ Theme::c("main_fg") + Fx::ub;
  				cy += 1;
  				title = "Used";
-@@ -1384,7 +1388,7 @@ namespace Mem {
+@@ -1384,7 +1390,7 @@ namespace Mem {
  			}
  			else {
  				out += Mv::to(y+1+cy, x+1+cx) + ljust(title, (mem_size > 1 ? 5 : 1)) + (graph_height >= 2 ? "" : " ")
@@ -400,7 +615,7 @@ index 1c3b1bc..5005dca 100644
  				cy += (graph_height == 0 ? 1 : graph_height);
  			}
  		}
-@@ -1405,7 +1409,7 @@ namespace Mem {
+@@ -1405,7 +1411,7 @@ namespace Mem {
  					const auto disk = safeVal(disks, mount);
  					if (disk.io_read.empty()) continue;
  					const string total = floating_humanizer(disk.total, not big_disk);
@@ -409,7 +624,7 @@ index 1c3b1bc..5005dca 100644
  						+ trans(total) + Fx::ub;
  					if (big_disk) {
  						const string used_percent = to_string(disk.used_percent);
-@@ -1419,7 +1423,7 @@ namespace Mem {
+@@ -1419,7 +1425,7 @@ namespace Mem {
  					if (io_graph_combined) {
  						if (not io_graphs.contains(mount)) continue;
  						auto comb_val = disk.io_read.back() + disk.io_write.back();
@@ -418,7 +633,7 @@ index 1c3b1bc..5005dca 100644
  												+ (comb_val > 0 ? Mv::r(1) + floating_humanizer(comb_val, true) : "RW");
  						if (disks_io_h == 1) out += Mv::to(y+1+cy, x+1+cx) + string(5, ' ');
  						out += Mv::to(y+1+cy, x+1+cx) + io_graphs.at(mount)({comb_val}, redraw or data_same)
-@@ -1428,8 +1432,8 @@ namespace Mem {
+@@ -1428,8 +1434,8 @@ namespace Mem {
  					}
  					else {
  						if (not io_graphs.contains(mount + "_read") or not io_graphs.contains(mount + "_write")) continue;
@@ -429,7 +644,7 @@ index 1c3b1bc..5005dca 100644
  						if (disks_io_h <= 3) out += Mv::to(y+1+cy, x+1+cx) + string(5, ' ') + Mv::to(y+cy + disks_io_h, x+1+cx) + string(5, ' ');
  						out += Mv::to(y+1+cy, x+1+cx) + io_graphs.at(mount + "_read")(disk.io_read, redraw or data_same) + Mv::l(disks_width)
  							+ Mv::d(1) + io_graphs.at(mount + "_write")(disk.io_write, redraw or data_same)
-@@ -1445,16 +1449,16 @@ namespace Mem {
+@@ -1445,16 +1451,16 @@ namespace Mem {
  					const auto disk = safeVal(disks, mount);
  					if (disk.name.empty() or not disk_meters_used.contains(mount)) continue;
  					auto comb_val = (not disk.io_read.empty() ? disk.io_read.back() + disk.io_write.back() : 0ll);
@@ -449,7 +664,7 @@ index 1c3b1bc..5005dca 100644
  					if (++cy > height - 3) break;
  					if (show_io_stat and io_graphs.contains(mount + "_activity")) {
  						out += Mv::to(y+1+cy, x+1+cx) + (big_disk ? " IO% " : " IO   " + Mv::l(2)) + Theme::c("inactive_fg") + graph_bg * (disks_width - 6) + Theme::g("available").at(clamp(disk.io_activity.back(), 50ll, 100ll))
-@@ -1499,7 +1503,6 @@ namespace Net {
+@@ -1499,7 +1505,6 @@ namespace Net {
  	string draw(const net_info& net, bool force_redraw, bool data_same) {
  		if (Runner::stopping) return "";
  		if (force_redraw) redraw = true;
@@ -457,7 +672,7 @@ index 1c3b1bc..5005dca 100644
  		auto net_auto = Config::getB("net_auto");
  		auto tty_mode = Config::getB("tty_mode");
  		auto swap_upload_download = Config::getB("swap_upload_download");
-@@ -1536,26 +1539,9 @@ namespace Net {
+@@ -1536,26 +1541,9 @@ namespace Net {
  			//? Interface selector and buttons
  
  			out += Mv::to(y, x+width - i_size - 9) + title_left + Fx::b + Theme::c("hi_fg") + Symbols::left + "b " + Theme::c("title")
@@ -485,7 +700,7 @@ index 1c3b1bc..5005dca 100644
  		}
  
  		//? Graphs and stats
-@@ -1576,7 +1562,7 @@ namespace Net {
+@@ -1576,7 +1564,7 @@ namespace Net {
  			const string speed_bits = (b_width >= 20 ? floating_humanizer(safeVal(net.stat, dir).speed, false, 0, true, true) : "");
  			const string top = floating_humanizer(safeVal(net.stat, dir).top, false, 0, true, true);
  			const string total = floating_humanizer(safeVal(net.stat, dir).total);
@@ -494,7 +709,7 @@ index 1c3b1bc..5005dca 100644
  			if ((swap_upload_download and dir == "upload") or (not swap_upload_download and dir == "download")) {
  				// Top graph
  				out += Mv::to(b_y+1, b_x+1) + Fx::ub + Theme::c("main_fg") + symbol + ' ' + ljust(speed, 10) + (b_width >= 20 ? rjust('(' + speed_bits + ')', 13) : "");
-@@ -1617,7 +1603,16 @@ namespace Proc {
+@@ -1617,7 +1605,16 @@ namespace Proc {
  	Draw::TextEdit filter;
  	Draw::Graph detailed_cpu_graph;
  	Draw::Graph detailed_mem_graph;
@@ -512,7 +727,7 @@ index 1c3b1bc..5005dca 100644
  	int dgraph_x, dgraph_width, d_width, d_x, d_y;
  	bool previous_proc_banner_state = false;
  	atomic<bool> resized (false);
-@@ -1804,13 +1799,12 @@ namespace Proc {
+@@ -1804,13 +1801,12 @@ namespace Proc {
  				if (Input::mouse_mappings.contains(key)) Input::mouse_mappings.erase(key);
  
  			//? Adapt sizes of text fields
@@ -531,7 +746,7 @@ index 1c3b1bc..5005dca 100644
  				tree_size += 5;
  			}
  
-@@ -1896,53 +1890,67 @@ namespace Proc {
+@@ -1896,53 +1892,67 @@ namespace Proc {
  
  			}
  
@@ -622,7 +837,7 @@ index 1c3b1bc..5005dca 100644
  
  			//? select, info, signal, and follow buttons
  			const string down_button = (is_last_process_in_list ? Theme::c("inactive_fg") : Theme::c("hi_fg")) + Symbols::down;
-@@ -1950,28 +1958,40 @@ namespace Proc {
+@@ -1950,28 +1960,40 @@ namespace Proc {
  			const string up_button = (is_up_button_highlighted ? Theme::c("hi_fg") : Theme::c("inactive_fg")) + Symbols::up;
  			const string t_color = (selected == 0 ? Theme::c("inactive_fg") : Theme::c("title"));
  			const string hi_color = (selected == 0 ? Theme::c("inactive_fg") : Theme::c("hi_fg"));
@@ -674,7 +889,7 @@ index 1c3b1bc..5005dca 100644
  			    fmt::format_to(std::back_inserter(out), "{}{}{}{}{}{}{}{}",
  			    	title_left_down, follow_process ? Fx::b : "",
  			    	hi_color, 'F', t_color, "ollow",
-@@ -1982,15 +2002,13 @@ namespace Proc {
+@@ -1982,15 +2004,13 @@ namespace Proc {
  			//? Labels for fields in list
  			if (not proc_tree)
  				out += Mv::to(y+1, x+1) + Theme::c("title") + Fx::b
@@ -693,7 +908,7 @@ index 1c3b1bc..5005dca 100644
  					+ rjust((mem_bytes ? "MemB" : "Mem%"), 5) + ' '
  					+ rjust("Cpu%", (show_graphs ? 10 : 5)) + Fx::ub;
  		}
-@@ -2112,9 +2130,7 @@ namespace Proc {
+@@ -2112,9 +2132,7 @@ namespace Proc {
  			//? Normal view line
  			if (not proc_tree) {
  				out += Mv::to(y+2+lc, x+1)
@@ -704,7 +919,7 @@ index 1c3b1bc..5005dca 100644
  			}
  			//? Tree view line
  			else {
-@@ -2163,7 +2179,8 @@ namespace Proc {
+@@ -2163,7 +2181,8 @@ namespace Proc {
  			}();
  
  			out += (thread_size > 0 ? t_color + rjust(proc_threads_string, thread_size) + ' ' + end : "" )
@@ -714,7 +929,16 @@ index 1c3b1bc..5005dca 100644
  				+ m_color + rjust(mem_str, 5) + end + ' '
  				+ (is_selected or is_followed ? "" : Theme::c("inactive_fg")) + (show_graphs ? graph_bg * 5: "")
  				+ (p_graphs.contains(p.pid) ? Mv::l(5) + c_color + p_graphs.at(p.pid)({(p.cpu_p >= 0.1 and p.cpu_p < 5 ? 5ll : (long long)round(p.cpu_p))}, data_same) : "") + end + ' '
-@@ -2352,13 +2369,50 @@ namespace Draw {
+@@ -2296,7 +2315,7 @@ namespace Draw {
+ 		Gpu::total_height = 0;
+ 		for (int i = 0; i < Gpu::shown; i++) {
+ 			using namespace Gpu;
+-			total_height += 4 + gpu_b_height_offsets[shown_panels[i]];
++			total_height += 2 + gpu_b_height_offsets[shown_panels[i]]; // compact minimum
+ 		}
+ 	#endif
+ 		Mem::shown = boxes.contains("mem");
+@@ -2352,13 +2371,57 @@ namespace Draw {
  			if (b_column_size == 0) b_width = (8 + 6 * show_temp) * b_columns + 1;
  		#ifdef GPU_SUPPORT
  			//gpus_extra_height = max(0, gpus_extra_height - 1);
@@ -747,7 +971,14 @@ index 1c3b1bc..5005dca 100644
 +				const int cores = max(1, (int)Shared::coreCount);
 +				core_name_w = (int)to_string(cores - 1).size() + 1;
 +				const int fixed = 1 + core_name_w + 4 + 1 + (show_temp and Config::getB("show_coretemp") ? 6 : 0);
-+				const int max_rows = max(1, (compact ? max(5, Term::height / 2) : height) - 3), max_cols = max(1, (b_width - 1) / fixed);
++				//? compact: at most half the terminal, and never more than what the gpu boxes and one more box leave
++			#ifdef GPU_SUPPORT
++				const int gpu_rows = Gpu::total_height;
++			#else
++				const int gpu_rows = 0;
++			#endif
++				const int room = Term::height - gpu_rows - (Mem::shown or Net::shown or Proc::shown ? 5 : 0);
++				const int max_rows = max(1, (compact ? min(max(5, Term::height / 2), room) : height) - 3), max_cols = max(1, (b_width - 1) / fixed);
 +				//? alone: fewest columns that fit the rows, so graphs get the width
 +				const int need_cols = ceil((double)cores / max_rows);
 +				b_columns = clamp(compact ? max((b_width - 1) / (fixed + 3), need_cols) : need_cols, 1, min(cores, max_cols));
@@ -759,7 +990,7 @@ index 1c3b1bc..5005dca 100644
 +				b_height = compact ? min(rows, max_rows) + 3 : height;
 +			}
 +			//? Shrink to the cores box; the boxes below size from Cpu::height and take the freed rows
-+			if (Mem::shown or Net::shown or Proc::shown) {
++			if (Mem::shown or Net::shown or Proc::shown or compact) {
 +				height = b_height + (cores_only ? 0 : 2);
 +				y = cpu_bottom ? Term::height - height + 1 : 1;
 +			}
@@ -768,7 +999,7 @@ index 1c3b1bc..5005dca 100644
  
  			box = createBox(x, y, width, height, Theme::c("cpu_box"), true, (cpu_bottom ? "" : "cpu"), (cpu_bottom ? "cpu" : ""), 1);
  
-@@ -2373,7 +2427,7 @@ namespace Draw {
+@@ -2373,7 +2436,7 @@ namespace Draw {
  					(custom.empty() ? Cpu::cpuName : custom),
  					b_width - (Config::getB("show_cpu_freq") and hasCpuHz ? (freq_range ? 24 : 14) : 5)
  			);
@@ -777,7 +1008,56 @@ index 1c3b1bc..5005dca 100644
  		}
  
  	#ifdef GPU_SUPPORT
-@@ -2440,6 +2494,9 @@ namespace Draw {
+@@ -2407,21 +2470,40 @@ namespace Draw {
+ 						height = max(min_height, (int)ceil((double)Term::height * height_p/Gpu::shown / 100));
+ 
+ 				b_height_vec[i] = gpu_b_height_offsets[shown_panels[i]] + 2;
+-				height += (height+Cpu::height == Term::height-1);
+-				height = max(height, b_height_vec[i] + 2);
++				b_width = clamp(width/2, min_width, 65);
++				//? Compact when the graph left of the stats box would be a sliver, or the rows for the inner box are not there:
++				//? the gpu box is the stats box (no graph, inner box or name), its rows only
++				{
++					auto min_size = Term::get_min_size(boxes);
++					compact = width - b_width - 2 < 30 or Term::height < min_size.at(1) + 2 * Gpu::shown;
++				}
++				if (compact) height = b_height_vec[i];
++				else {
++					height += (height+Cpu::height == Term::height-1);
++					height = max(height, b_height_vec[i] + 2);
++					if (Mem::shown or Net::shown or Proc::shown) height = b_height_vec[i] + 2; //? the freed rows go below
++				}
+ 				x_vec[i] = 1; y_vec[i] = 1 + total_height + (not Config::getB("cpu_bottom"))*Cpu::shown*Cpu::height;
+ 				box[i] = createBox(x_vec[i], y_vec[i], width, height, Theme::c("cpu_box"), true, std::string("gpu") + (char)(shown_panels[i]+'0'), "", (shown_panels[i]+5)%10); // TODO gpu_box
+-				b_width = clamp(width/2, min_width, 65);
+ 				total_height += height;
+ 
+ 				//? Main statistics box
+-				b_x_vec[i] = x_vec[i] + width - b_width - 1;
+-				b_y_vec[i] = y_vec[i] + ceil((double)(height - 2 - b_height_vec[i]) / 2) + 1;
++				if (compact) {
++					b_width = width;
++					b_x_vec[i] = x_vec[i];
++					b_y_vec[i] = y_vec[i];
++				}
++				else {
++					b_x_vec[i] = x_vec[i] + width - b_width - 1;
++					b_y_vec[i] = y_vec[i] + ceil((double)(height - 2 - b_height_vec[i]) / 2) + 1;
+ 
+-				string name = Config::getS(std::string("custom_gpu_name") + (char)(shown_panels[i]+'0'));
+-				if (name.empty()) name = gpu_names[shown_panels[i]];
++					string name = Config::getS(std::string("custom_gpu_name") + (char)(shown_panels[i]+'0'));
++					if (name.empty()) name = gpu_names[shown_panels[i]];
++					//? too long: drop a trailing " (1002:1681)" pci id before cutting
++					if (const auto p = name.rfind(" ("); (int)ulen(name) > b_width - 18 and p != string::npos and name.back() == ')') name.resize(p);
+ 
+-				box[i] += createBox(b_x_vec[i], b_y_vec[i], b_width, b_height_vec[i], "", false, name.substr(0, b_width-5));
++					box[i] += createBox(b_x_vec[i], b_y_vec[i], b_width, b_height_vec[i], "", false, uresize(name, max(0, b_width - 18))); // room for the clock
++				}
+ 				b_height_vec[i] = height - 2;
+ 			}
+ 		}
+@@ -2440,6 +2522,9 @@ namespace Draw {
  		#else
  			height = floor(static_cast<double>(Term::height) * (100 - Cpu::height_p * Cpu::shown - Net::height_p * Net::shown) / 100);
  		#endif
@@ -787,7 +1067,7 @@ index 1c3b1bc..5005dca 100644
  			x = (proc_left and Proc::shown) ? Term::width - width + 1: 1;
  			if (mem_below_net and Net::shown)
  		#ifdef GPU_SUPPORT
-@@ -2470,7 +2527,7 @@ namespace Draw {
+@@ -2470,7 +2555,7 @@ namespace Draw {
  				mem_size = 1;
  
  			mem_meter = max(0, mem_width - (mem_size > 2 ? 7 : 17));
@@ -797,7 +1077,7 @@ index 1c3b1bc..5005dca 100644
  			if (mem_graphs) {
  				graph_height = max(1, (int)round((double)((height - (has_swap and not swap_disk ? 2 : 1)) - (mem_size == 3 ? 2 : 1) * item_height) / item_height));
 diff --git a/src/btop_input.cpp b/src/btop_input.cpp
-index 4c77b71..04348d7 100644
+index 4c77b71..0325e57 100644
 --- a/src/btop_input.cpp
 +++ b/src/btop_input.cpp
 @@ -224,18 +224,10 @@ namespace Input {
@@ -819,6 +1099,15 @@ index 4c77b71..04348d7 100644
  				else if (key.size() == 1 and isint(key)) {
  					auto intKey = std::atoi(key.data());
  				#ifdef GPU_SUPPORT
+@@ -250,7 +242,7 @@ namespace Input {
+ 					atomic_wait(Runner::active);
+ 
+ 					if (not Config::toggle_box(boxes.at(intKey))) {
+-						Menu::show(Menu::Menus::SizeError);
++						Global::resized = true; //? main loop refits: other boxes make room for this one
+ 						return;
+ 					}
+ 					Config::current_preset.reset();
 @@ -611,27 +603,6 @@ namespace Input {
  						Net::rescale = true;
  					}
@@ -878,3 +1167,16 @@ index bcb64bf..b920740 100644
  		{"f, /", "To enter a process filter. Start with ! for regex."},
  		{"F", "Follow selected process."},
  		{"u", "Pause process list."},
+diff --git a/src/btop_tools.cpp b/src/btop_tools.cpp
+index f0e0de6..c5ce3e9 100644
+--- a/src/btop_tools.cpp
++++ b/src/btop_tools.cpp
+@@ -141,7 +141,7 @@ namespace Term {
+ 		else height += (mem ? Mem::min_height : 0) + (net ? Net::min_height : 0);
+ 	#ifdef GPU_SUPPORT
+ 		for (int i = 0; i < gpu; i++)
+-			height += Gpu::gpu_b_height_offsets[i] + 4;
++			height += Gpu::gpu_b_height_offsets[i] + 2; // compact gpu box (stats only); calcSizes adds the inner box when rows allow
+ 	#endif
+ 
+ 		return { width, height };
