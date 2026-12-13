@@ -10,7 +10,7 @@
           --replace-fail "int min_width = 60, min_height = 8;" "int min_width = 34, min_height = 6;" \
           --replace-fail "int min_width = 36, min_height = 10;" "int min_width = 26, min_height = 7;" \
           --replace-fail "int min_width = 36, min_height = 6;" "int min_width = 26, min_height = 5;" \
-          --replace-fail "int min_width = 44, min_height = 16;" "int min_width = 30, min_height = 8;"
+          --replace-fail "int min_width = 44, min_height = 16;" "int min_width = 30, min_height = 12;"
       '';
     });
     settings = {
