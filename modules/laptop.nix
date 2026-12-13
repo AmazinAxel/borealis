@@ -25,7 +25,6 @@ in {
   };
 
   environment.persistence."/persist".directories = [
-    "/var/lib/upower"
     "/var/lib/bluetooth" # bt paired devices
   ];
 
@@ -67,7 +66,7 @@ in {
       ACTION=="change", SUBSYSTEM=="power_supply", KERNEL=="BAT*", RUN+="${tlpMode}"
     '';
 
-    upower.enable = true; # battery level for the flurry shell
+    # no upower: flurry reads the battery from sysfs and warns at low levels itself (no batsignal)
 
     tlp = { # Better battery life
       enable = true;

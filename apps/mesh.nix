@@ -15,6 +15,7 @@
   keyed = lib.filterAttrs (_: p: p.pubkey != null) cfg.peers;
   others = lib.filterAttrs (n: _: n != name) keyed;
   hosts = lib.filterAttrs (_: p: !p.mobile) keyed;
+  lanSide = !isHub || hub.endpoints.mesh == null; # on a LAN: every host but a datacenter hub
   ip4 = net: p: "10.77.${toString net}.${toString p.id}";
   ip6 = net: p: "fd77:${toString net}::${toString p.id}";
   key = "/var/lib/wireguard/key";
@@ -22,31 +23,37 @@
   port = { mesh = 51820; hub = 51821; exit = 51822; };
   netdev = n: extra: { netdevConfig = { Name = n; Kind = "wireguard"; }; wireguardConfig = { PrivateKeyFile = key; FirewallMark = mark; } // extra; };
   # keepalive holds the NAT open so the hub reaches back in (relay, phones); the exit only carries replies
-  toHub = p: keepalive: { PublicKey = hub.pubkey; Endpoint = "${hub.endpoint}:${toString p}"; AllowedIPs = [ "0.0.0.0/0" "::/0" ]; } // lib.optionalAttrs keepalive { PersistentKeepalive = 25; };
+  toHub = ep: keepalive: { PublicKey = hub.pubkey; Endpoint = ep; AllowedIPs = [ "0.0.0.0/0" "::/0" ]; } // lib.optionalAttrs keepalive { PersistentKeepalive = 25; };
   fromHub = net: peers: lib.mapAttrsToList (_: p: { PublicKey = p.pubkey; AllowedIPs = [ "${ip4 net p}/32" "${ip6 net p}/128" ]; }) peers;
   link = extra: { linkConfig.RequiredForOnline = "no"; } // extra;
   # the bare wg binary: wireguard-tools wraps both tools in a PATH of iptables, iproute2, openresolv and procps (110 MiB)
   wgBin = pkgs.runCommand "wg-${pkgs.wireguard-tools.version}" { disallowedReferences = [ pkgs.wireguard-tools ]; } "install -Dm555 ${pkgs.wireguard-tools}/bin/.wg-wrapped $out/bin/wg";
+  meshConnect = pkgs.writeCBin "mesh-connect" (builtins.readFile ./mesh-connect.c);
 in {
   options.borealis.mesh = with lib; {
-    hub = mkOption { type = types.str; }; # peer with a public address: relay, exit node, endpoint bootstrap
+    hub = mkOption { type = types.str; }; # peer reachable from anywhere (public address or UDP tunnel): relay, exit node
     externalInterface = mkOption { type = types.nullOr types.str; default = null; }; # hub's uplink for exit NAT
     peers = mkOption {
-      type = types.attrsOf (types.submodule {
+      type = types.attrsOf (types.submodule ({ config, ... }: {
         options = {
           id = mkOption { type = types.ints.between 1 254; }; # 10.77.{0,1,2}.id, fd77:{1,2}::id
           pubkey = mkOption { type = types.nullOr types.str; default = null; }; # null until the host generated its key
           endpoint = mkOption { type = types.nullOr types.str; default = null; }; # hub only: public host or ip ([v6])
           mobile = mkOption { type = types.bool; default = false; }; # phone: stock wireguard app, hub only
+          # hub only: "host:port" per interface, default endpoint + the listen port. Behind NAT, a UDP tunnel (playit)
+          # maps its own address per port: set hub and exit to it, mesh = null (tunnelled wg0 would gossip the tunnel's
+          # local source as everyone's endpoint), and the hub finds LAN peers like any other host
+          endpoints = genAttrs [ "mesh" "hub" "exit" ] (n: mkOption { type = types.nullOr types.str; default = null; });
         };
-      });
+        config.endpoints = mkIf (config.endpoint != null) (mapAttrs (_: p: mkDefault "${config.endpoint}:${toString p}") port);
+      }));
     };
   };
 
   config = {
     assertions = [
       { assertion = cfg.peers ? ${name} && !me.mobile; message = "borealis.mesh.peers.${name} missing or mobile"; }
-      { assertion = hub.endpoint != null; message = "borealis.mesh.peers.${cfg.hub}.endpoint unset"; }
+      { assertion = hub.pubkey != null -> hub.endpoints.hub != null; message = "borealis.mesh.peers.${cfg.hub}: endpoint or endpoints.hub unset"; } # keyless hub: nobody peers with it yet
       { assertion = isHub -> cfg.externalInterface != null; message = "borealis.mesh.externalInterface unset on the hub"; }
     ];
 
@@ -78,10 +85,10 @@ in {
       netdevs = {
         "50-wg0" = netdev "wg0" { ListenPort = port.mesh; }; # peers come from wgautomesh
         "50-wg1" = netdev "wg1" ({ RouteTable = "off"; } // lib.optionalAttrs isHub { ListenPort = port.hub; }) // {
-          wireguardPeers = if isHub then fromHub 1 others else lib.optional (hub.pubkey != null) (toHub port.hub true);
+          wireguardPeers = if isHub then fromHub 1 others else lib.optional (hub.pubkey != null && hub.endpoints.hub != null) (toHub hub.endpoints.hub true);
         };
         "50-wgx" = netdev "wgx" (if isHub then { ListenPort = port.exit; } else { RouteTable = mark; }) // {
-          wireguardPeers = if isHub then fromHub 2 (lib.filterAttrs (_: p: !p.mobile) others) else lib.optional (hub.pubkey != null) (toHub port.exit false);
+          wireguardPeers = if isHub then fromHub 2 (lib.filterAttrs (_: p: !p.mobile) others) else lib.optional (hub.pubkey != null && hub.endpoints.exit != null) (toHub hub.endpoints.exit false);
         };
       };
       networks = {
@@ -128,15 +135,15 @@ in {
       logLevel = "warn"; # info logs every endpoint attempt
       # the secret goes in as a credential at its fixed path: no envsubst pass over the config each start
       enableGossipEncryption = false;
-      openFirewall = !isHub; # LAN discovery broadcasts; the hub gossips over wg0 only
+      openFirewall = lanSide; # LAN discovery broadcasts; a datacenter hub gossips over wg0 only
       settings = {
         interface = "wg0";
         gossip_secret_file = "/run/credentials/wgautomesh.service/gossip_secret";
-        lan_discovery = !isHub; # no LAN peers in a datacenter
+        lan_discovery = lanSide; # no LAN peers in a datacenter
         peers = lib.mapAttrsToList (n: p: {
           inherit (p) pubkey;
           address = ip4 0 p;
-          endpoint = if n == cfg.hub then "${hub.endpoint}:${toString port.mesh}" else null;
+          endpoint = if n == cfg.hub then hub.endpoints.mesh else null;
         }) hosts;
       };
     };
@@ -165,6 +172,14 @@ in {
     networking.hosts = lib.zipAttrs (lib.flatten (lib.mapAttrsToList (n: p:
       if p.mobile then [{ ${ip4 1 p} = n; }] else [{ ${ip4 0 p} = n; } { ${ip4 1 p} = "${n}-relay"; }]
     ) others));
+
+    # `ssh <host>`: direct and relay raced, first to connect wins (mesh-connect.c); a master (fish.nix) then reuses it.
+    # x86_64 only: compiled on the build host, never under emulation for the Pis (they keep plain direct names)
+    programs.ssh.extraConfig = lib.mkIf pkgs.stdenv.hostPlatform.isx86_64 (lib.concatStrings (lib.mapAttrsToList (n: p: ''
+      Match host ${n}
+        ProxyCommand ${meshConnect}/bin/mesh-connect %p 10000 ${ip4 0 p} ${ip4 1 p}
+        ProxyUseFdpass yes
+    '') (lib.filterAttrs (_: p: !p.mobile) others)) + "Match all\n");
 
     borealis.tailnet = [ "wg0" "wg1" ];
     services.openssh = {
