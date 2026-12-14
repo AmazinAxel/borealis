@@ -163,11 +163,12 @@ in {
       end
     '';
 
-    programs.tmux.extraConfig = lib.mkAfter (''
+    programs.tmux.extraConfig = let
+      onWait = hook: cmd: "set-hook -ga ${hook} \"if -F '#{@caps_wait}' \\\"run -b '${exe} ${cmd}'\\\"\"\n"; # runs only while something waits
+    in lib.mkAfter (''
       set -g set-titles on
       set -g set-titles-string "#{client_tty}"
-      set-hook -ga pane-focus-in "if -F '#{@caps_wait}' \"run -b '${exe} seen #{pane_id}'\""
-    '' + lib.concatMapStrings (h: "set-hook -ga ${h} \"if -F '#{@caps_wait}' \\\"run -b '${exe} sync'\\\"\"\n") [ "client-attached" "client-detached" "session-closed" ]);
+    '' + onWait "pane-focus-in" "seen #{pane_id}" + lib.concatMapStrings (h: onWait h "sync") [ "client-attached" "client-detached" "session-closed" ]);
 
     home-manager.users.${user} = {
       systemd.user.sockets.claude-caps = {
