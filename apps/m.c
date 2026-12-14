@@ -171,6 +171,7 @@ static void rw_s(char *s, u64 r, u64 w) { // "↓read ↑write" per second, 11 c
 static int openr(const char *p) { return open(p, O_RDONLY | O_CLOEXEC); }
 static int rd(int fd, char *b, int n) { ssize_t r = fd < 0 ? -1 : pread(fd, b, n - 1, 0); r = r < 0 ? 0 : r; b[r] = 0; return r; }
 static long long rnum(int fd) { char b[32]; return rd(fd, b, sizeof b) ? strtoll(b, 0, 10) : -1; }
+static u64 dec(const char *s) { u64 v = 0; while ((unsigned)(*s - '0') < 10) v = v * 10 + (*s++ - '0'); return v; } // unsigned field: strtoull minus its locale and sign handling
 
 static int ns; // ns: samples taken; ring slot of the newest is (ns-1)&HM
 static long hz, pagesz;
@@ -411,7 +412,7 @@ static void s_proc(void) {
 	double life = upt * hz; int j0 = 0, det_seen = 0;
 	while ((e = readdir(d))) {
 		if (!isdigit((unsigned char)e->d_name[0])) continue;
-		int pid = atoi(e->d_name), j = -1;
+		int pid = (int)dec(e->d_name), j = -1;
 		while (k0 < nkp && kp[k0] < pid) k0++;
 		if (nkn == kcap) kcap = kcap ? kcap * 2 : 512, kn = realloc(kn, kcap * sizeof *kn), kp = realloc(kp, kcap * sizeof *kp);
 		if (k0 < nkp && kp[k0] == pid) { kn[nkn++] = pid; continue; }
@@ -428,14 +429,14 @@ static void s_proc(void) {
 		b[n] = 0;
 		char *l = strchr(b, '('), *r = strrchr(b, ')'), *f[24]; int k = 0;
 		if (!l || !r) { close(fd); if (iofd >= 0) close(iofd); continue; }
-		for (char *s = r + 2; k < 24 && s && *s; s = strchr(s, ' '), s = s ? s + 1 : 0) f[k++] = s;
-		if (k < 22 || strtoul(f[6], 0, 10) & 0x00200000) { close(fd); if (iofd >= 0) close(iofd); if (k >= 22) kn[nkn++] = pid; continue; } // PF_KTHREAD: hidden
+		for (char *s = r + 2; k < 24 && *s; s++) if (s == r + 2 || s[-1] == ' ') f[k++] = s; // field starts
+		if (k < 22 || dec(f[6]) & 0x00200000) { close(fd); if (iofd >= 0) close(iofd); if (k >= 22) kn[nkn++] = pid; continue; } // PF_KTHREAD: hidden
 		if (np == pcap) { pcap = pcap ? pcap * 2 : 1024; ps = realloc(ps, pcap * sizeof *ps); pp = realloc(pp, pcap * sizeof *pp); }
 		P *p = &ps[np++];
-		p->pid = pid; p->fd = fd; p->iofd = iofd; p->ppid = atoi(f[1]); p->st = *f[0];
+		p->pid = pid; p->fd = fd; p->iofd = iofd; p->ppid = (int)dec(f[1]); p->st = *f[0];
 		char comm[16]; int nl = MIN((int)(r - l - 1), 15); memcpy(comm, l + 1, nl); comm[nl] = 0;
-		p->ticks = strtoull(f[11], 0, 10) + strtoull(f[12], 0, 10); p->thr = atoi(f[17]);
-		p->start = strtoull(f[19], 0, 10); p->rss = strtoull(f[21], 0, 10) * pagesz;
+		p->ticks = dec(f[11]) + dec(f[12]); p->thr = (int)dec(f[17]);
+		p->start = dec(f[19]); p->rss = dec(f[21]) * pagesz;
 		int same = j >= 0 && pp[j].start == p->start;
 		if (same && !strcmp(pp[j].comm, comm)) memcpy(p->name, pp[j].name, sizeof p->name); else proc_name(df, e->d_name, comm, p->name);
 		memcpy(p->comm, comm, sizeof comm);
