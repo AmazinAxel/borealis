@@ -31,10 +31,11 @@
   # no local desktop: only reached over ssh, so the status line says where
   host = lib.optionalString (!config.services.greetd.enable) "(#h) ";
   # Sessions survive reboot: save on structural change (and fish cd), never on a timer; restore on server start.
-  # Skipped while restoring (partial state) and during shutdown (dying panes would save a shrinking layout).
+  # Skipped while restoring (partial state: checked by tmux itself, no client per save) and during shutdown
+  # (dying panes would save a shrinking layout).
   state = "$HOME/.local/share/tmux/sessions";
   save = pkgs.writeShellScript "tmux-save" ''
-    [ "$(${config.systemd.package}/bin/systemctl is-system-running)" = stopping ] || [ -n "$(tmux show -gqv @restoring)" ] && exit
+    [ "$(${config.systemd.package}/bin/systemctl is-system-running)" = stopping ] && exit
     exec 9>/tmp/tmux-save-$UID; ${pkgs.util-linux}/bin/flock 9 # serialize: a slow older snapshot must not land last
     out=$(tmux lsp -a -F $'#S\t#I\t#P\t#{window_layout}\t#{pane_current_path}\t#{pane_pid}' | while IFS=$'\t' read -r s w p layout dir pid; do
       read -ra st < /proc/$pid/stat; fg=''${st[7]} cmd= # foreground process group of the pane's tty
@@ -65,7 +66,8 @@
     done < ${state}
     tmux set -gu @restoring
   '';
-  saveHooks = lib.concatMapStrings (h: "set-hook -g ${h} \"run -b ${save}\"\n") [
+  runSave = "if -F '#{@restoring}' '' 'run -b ${save}'";
+  saveHooks = lib.concatMapStrings (h: "set-hook -g ${h} \"${runSave}\"\n") [
     "window-layout-changed" "window-renamed" "session-created" "session-closed" "session-renamed" "client-detached"
   ];
 in {
@@ -77,7 +79,7 @@ in {
   };
   programs.fish.interactiveShellInit = ''
     complete -c t -c tk -f -a "(tmux ls -F '#S' 2>/dev/null)"
-    function __tmux_save --on-variable PWD; set -q TMUX; and tmux run -b ${save}; end
+    function __tmux_save --on-variable PWD; set -q TMUX; and tmux ${runSave}; end
   '';
 
   programs.tmux = {
