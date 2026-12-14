@@ -61,16 +61,44 @@ in {
   # autoloaded from /etc/fish/functions, only parsed when the prompt first draws
   environment.etc."fish/functions/fish_prompt.fish".text = ''
     function fish_prompt
-      set -l root $PWD
-      while test -n "$root"; and not test -f $root/.git/HEAD
-        set root (string replace -r '/[^/]*$' "" $root)
+      # one pass over $PWD's dirs, no command substitution per level (each is a pipe round trip): the deepest repo (a .git
+      # dir, or a worktree's or submodule's .git file) with the path inside it, and $PWD as prompt_pwd -D 4 shows it
+      set -l p ""
+      set -l root
+      set -l rel
+      set -l dir ""
+      for c in (string match -ra '[^/]+' -- $PWD)
+        set p $p/$c
+        if test -f $p/.git/HEAD; or test -f $p/.git
+          set root $p
+          set rel $c
+        else
+          set -a rel $c
+        end
+        if test "$p" = "$HOME"
+          set dir '~'
+        else
+          set -a dir $c
+        end
       end
-      set -l dir (prompt_pwd -D 4)
       set -l branch
-      if test -n "$root"
-        read -l head < $root/.git/HEAD
-        set branch (string replace -f 'ref: refs/heads/' "" $head)
-        set dir (string replace -r '.*/' "" $root)(string replace $root "" $PWD)
+      if set -q root[1]
+        set dir (string join / -- $rel)
+        set -l git $root/.git
+        if test -f $git # "gitdir: <path>", absolute or relative to the checkout
+          read -d ' ' git git < $git
+          string match -q '/*' -- $git; or set git $root/$git
+        end
+        set -l ref
+        test -f $git/HEAD; and read -d / ref ref branch < $git/HEAD # ref: refs/heads/<branch>; detached: a bare hash
+      else if set -q fish_prompt_pwd_dir_length
+        set dir (prompt_pwd -D 4)
+      else # prompt_pwd -D 4, from the dirs above: ~ for $HOME, no control characters, all but the last 4 dirs cut to 1 char
+        test "$PWD" = "$HOME"; and set dir '~'
+        string match -qr '[[:cntrl:]]' -- $PWD; and set dir (string replace -ra '[[:cntrl:]]' "" -- $dir)
+        set -q dir[5]; and set dir (string replace -r '^(\.?[^/])[^/]*$' '$1' -- $dir[1..-5]) $dir[-4..-1]
+        set dir (string join / -- $dir)
+        test -n "$dir"; or set dir /
       end
       test -n "$branch"; and set branch "($branch)"
 
