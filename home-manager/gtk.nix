@@ -7,11 +7,7 @@
 
     font = {
       name = "UbuntuSans Nerd Font Propo Medium"; # the family's real name ("Ubuntu Nerd Font Propo" fell back to DejaVu Sans)
-      # only the styles GTK draws with (the package is 97M of variants)
-      package = pkgs.runCommand "ubuntu-sans-nerd-font-propo" {} ''
-        mkdir -p $out/share/fonts/truetype
-        cp ${pkgs.nerd-fonts.ubuntu-sans}/share/fonts/truetype/NerdFonts/UbuntuSans/UbuntuSansNerdFontPropo-{Regular,Medium,Bold,Italic,MediumItalic,BoldItalic}.ttf $out/share/fonts/truetype/
-      '';
+      package = (import ./fonts.nix pkgs).ubuntu-sans-propo;
       size = 11;
     };
     iconTheme = {
