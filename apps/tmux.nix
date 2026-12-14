@@ -59,7 +59,7 @@
       tmux selectl -t "=$s:$w" "$layout" 2>/dev/null # applies once the window has all its panes
       case ''${cmd%% *} in # preapproved apps rerun; anything else is only typed, since rerunning could repeat side effects
         "'claude'") tmux send -t "$id" "claude --dangerously-skip-permissions --continue" Enter ;;
-        "'yazi'" | "'btop'" | "'nvim'") tmux send -t "$id" -l "$cmd"; tmux send -t "$id" Enter ;;
+        "'yazi'" | "'m'" | "'nvim'") tmux send -t "$id" -l "$cmd"; tmux send -t "$id" Enter ;;
         ?*) tmux send -t "$id" -l "$cmd" ;;
       esac
     done < ${state}

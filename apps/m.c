@@ -1,0 +1,799 @@
+// m: system monitor, the btop subset actually used, everything hardcoded (nord, °F, base-10 sizes, 1 s ticks).
+// Boxes ¹cpu ²mem+disks ³net ⁴proc ⁵gpu fit the terminal: when it's too small they drop proc, net, gpu, mem
+// (the box last toggled on goes last). cpu/gpu stats sit above their graph (─) with rows to spare, else right of it (│).
+// Keys: q ^C quit · 1-5 toggle box · j/k ↑/↓ PgUp/PgDn g/G Home/End select · h/l ←/→ sort column · r reverse
+//       e tree · / filter (Enter keeps, Esc clears) · t SIGTERM K SIGKILL (y confirms) · Esc deselect
+// Event-driven: one poll on tty, signalfd (resize/exit), timerfd (tick), /proc/self/mounts (disk list changes).
+#define _GNU_SOURCE
+#include <ctype.h>
+#include <dirent.h>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/ioctl.h>
+#include <sys/resource.h>
+#include <sys/signalfd.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/timerfd.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+
+typedef uint64_t u64;
+#define HN 512 // history ring, ≥ widest graph
+#define HM (HN - 1)
+#define MAXDISK 16
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+static const char *const disk_exclude[] = {"/nix", "/nix/var/nix/builds", "/boot"};
+
+// ── output: draw into a cell grid, send only cells that changed since the last frame ───────────────────
+static char ob[1 << 18];
+static size_t on;
+static void flush(void) {
+	for (size_t o = 0; o < on;) { ssize_t n = write(1, ob + o, on - o); if (n <= 0) break; o += n; }
+	on = 0;
+}
+static void raw(const char *s, size_t n) { if (on + n > sizeof ob) flush(); memcpy(ob + on, s, n); on += n; }
+static void rawn(unsigned v) { char b[12]; int i = 12; do b[--i] = '0' + v % 10; while (v /= 10); raw(b + i, 12 - i); }
+enum { N1 = 0x3b4252, N2 = 0x434c5e, N3 = 0x4c566a, N4 = 0xd8dee9, N6 = 0xeceff4, N7 = 0x8fbcbb,
+	N8 = 0x88c0d0, N9 = 0x81a1c1, N10 = 0x5e81ac, N11 = 0xbf616a, N13 = 0xebcb8b, N14 = 0xa3be8c, N15 = 0xb48ead };
+#define DEF 0xff000000u // terminal default color
+typedef struct { uint32_t fg, bg; char g[4]; uint8_t n, bold; } Cell; // n: glyph bytes, 0 = never sent
+static Cell *back, *front;
+static int W, H, cx, cy, gw, gh; // gw x gh: grid size the buffers were made for
+static uint32_t cur_fg = DEF, cur_bg = DEF;
+static uint8_t cur_bold;
+static void fg(uint32_t c) { cur_fg = c; }
+static void bg(uint32_t c) { cur_bg = c; }
+static void mv(int y, int x) { cy = y - 1; cx = x - 1; }
+static void out(const char *s, size_t n) { // utf-8 glyphs at the cursor, clipped to the grid
+	for (size_t i = 0; i < n;) {
+		unsigned char c = s[i]; int l = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+		if (i + l > n) break;
+		if (cx >= 0 && cx < W && cy >= 0 && cy < H) { Cell *e = &back[cy * W + cx]; e->fg = cur_fg; e->bg = cur_bg; e->bold = cur_bold; e->n = l; memcpy(e->g, s + i, l); }
+		cx++; i += l;
+	}
+}
+static void outs(const char *s) { out(s, strlen(s)); }
+static void outf(const char *f, ...) {
+	char b[256]; va_list a; va_start(a, f); int n = vsnprintf(b, sizeof b, f, a); va_end(a);
+	if (n > 0) out(b, MIN(n, (int)sizeof b - 1));
+}
+static void erase(int n) { while (n-- > 0) out(" ", 1); }
+static void sgr(int bgnd, uint32_t c) {
+	if (c == DEF) { raw(bgnd ? "\x1b[49m" : "\x1b[39m", 5); return; }
+	raw(bgnd ? "\x1b[48;2;" : "\x1b[38;2;", 7); rawn(c >> 16); raw(";", 1); rawn(c >> 8 & 255); raw(";", 1); rawn(c & 255); raw("m", 1);
+}
+static void frame_begin(void) {
+	if (gw != W || gh != H) { // resized: fresh buffers, front all unsent so every cell repaints
+		gw = W; gh = H; free(back); free(front);
+		back = malloc(sizeof *back * (W * H + 1)); front = calloc(W * H + 1, sizeof *front);
+	}
+	for (int i = 0; i < W * H; i++) back[i] = (Cell){DEF, DEF, " ", 1, 0};
+	cur_fg = cur_bg = DEF; cur_bold = 0;
+}
+static void frame_end(void) {
+	static uint32_t tf, tb; static uint8_t tbold; int ty = -1, tx = -1; // terminal state
+	raw("\x1b[?2026h\x1b[0m", 12); tf = tb = DEF; tbold = 0;
+	for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+		Cell *b = &back[y * W + x], *f = &front[y * W + x];
+		int blank = b->n == 1 && b->g[0] == ' ' && b->bg == DEF; // fg of a default blank is invisible
+		if (f->n == b->n && !memcmp(f->g, b->g, b->n) && f->bg == b->bg && (blank || (f->fg == b->fg && f->bold == b->bold))) continue;
+		if (ty != y || tx != x) { raw("\x1b[", 2); rawn(y + 1); raw(";", 1); rawn(x + 1); raw("H", 1); }
+		if (!blank && b->bold != tbold) { raw(b->bold ? "\x1b[1m" : "\x1b[22m", b->bold ? 4 : 5); tbold = b->bold; }
+		if (!blank && b->fg != tf) { sgr(0, b->fg); tf = b->fg; }
+		if (b->bg != tb) { sgr(1, b->bg); tb = b->bg; }
+		raw(b->g, b->n); *f = *b; ty = y; tx = x + 1;
+	}
+	raw("\x1b[?2026l", 8); flush();
+}
+enum { G_USE, G_TEMP, G_UP, G_DN, NG };
+static uint32_t gt[NG][101];
+static void grad_init(void) {
+	static const uint32_t st[NG][3] = {{N10, N8, N6}, {N14, N13, N11}, {N10, N9, N15}, {N7, N8, N6}};
+	for (int g = 0; g < NG; g++) for (int i = 0; i <= 100; i++) {
+		uint32_t a = st[g][i > 50], b = st[g][1 + (i > 50)], c = 0; int t = i > 50 ? i - 50 : i;
+		for (int s = 0; s < 24; s += 8) c |= (uint32_t)(((a >> s & 255) * (50 - t) + (b >> s & 255) * t) / 50) << s;
+		gt[g][i] = c;
+	}
+}
+
+// text clipped to w cells (utf-8 aware), returns cells written
+static int cells(const char *s) { int c = 0; for (; *s; s++) c += (*s & 0xC0) != 0x80; return c; }
+static int text(int y, int x, int w, const char *s) {
+	if (w <= 0) return 0;
+	const char *p = s; int c = 0;
+	for (; *p; p++) if ((*p & 0xC0) != 0x80 && c++ == w) break;
+	if (c > w) c = w;
+	mv(y, x); out(s, p - s); return c;
+}
+static void rtext(int y, int xe, int w, const char *s) { int n = MIN(cells(s), w); text(y, xe - n + 1, n, s); } // ends at column xe
+
+static const char *const blk[9] = {" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"};
+static void meter(int y, int x, int w, int pct, int g) {
+	if (w <= 0) return;
+	int f = (pct * w + 50) / 100; mv(y, x);
+	for (int i = 0; i < w; i++) { fg(i < f ? gt[g][w > 1 ? i * 100 / (w - 1) : 100] : N2); out("■", 3); }
+}
+static void graph(int y, int x, int w, int h, const uint8_t *v, int g) { // v: w values 0..100, oldest first
+	for (int r = 0; r < h; r++) {
+		int base = (h - 1 - r) * 8; mv(y + r, x); fg(gt[g][h > 1 ? (h - 1 - r) * 100 / (h - 1) : 60]);
+		for (int i = 0; i < w; i++) { int l = (v[i] * h * 8 + 99) / 100 - base; l = l < 0 ? 0 : l > 8 ? 8 : l; outs(blk[l]); }
+	}
+}
+static void spark(int y, int x, int w, const uint8_t *v, int g) {
+	mv(y, x);
+	for (int i = 0; i < w; i++) { int l = MIN((v[i] * 8 + 99) / 100, 8); fg(gt[g][v[i]]); outs(blk[l]); }
+}
+
+static void size_s(char *b, u64 v) { // base 10, 4 cells: 812B 5.9G 512M
+	static const char u[] = "BKMGTP"; double d = v; int i = 0;
+	while (d >= 999.5 && i < 5) d /= 1000, i++;
+	if (!i) sprintf(b, "%uB", (unsigned)v); else sprintf(b, d < 9.95 ? "%.1f%c" : "%.0f%c", d, u[i]);
+}
+
+// ── sources ─────────────────────────────────────────────────────────────────────────────────────────
+static int openr(const char *p) { return open(p, O_RDONLY | O_CLOEXEC); }
+static int rd(int fd, char *b, int n) { ssize_t r = fd < 0 ? -1 : pread(fd, b, n - 1, 0); r = r < 0 ? 0 : r; b[r] = 0; return r; }
+static long long rnum(int fd) { char b[32]; return rd(fd, b, sizeof b) ? strtoll(b, 0, 10) : -1; }
+
+static int ns; // ns: samples taken; ring slot of the newest is (ns-1)&HM
+static long hz, pagesz;
+static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+static double dt, last_t; // seconds since previous sample
+
+// cpu
+static int ncpu, fd_stat, fd_up, fd_freq = -1, fd_temp = -1, fd_bcap = -1, fd_bst = -1;
+static u64 *ct, *ci, dtot; // previous total/idle jiffies per line ([0] = all), aggregate delta
+static uint8_t *cpct, *chist; // percent per line, history per line
+static int temp_c = -1, freq_mhz, bat = -1, bat_st; // bat_st: '+' charging, '-' discharging, 0 full/unknown
+static double upt;
+static void s_cpu(void) {
+	static char b[1 << 15]; rd(fd_stat, b, sizeof b);
+	for (char *p = b; !strncmp(p, "cpu", 3);) {
+		p += 3; int i = *p == ' ' ? 0 : (int)strtol(p, &p, 10) + 1;
+		u64 f[8]; for (int k = 0; k < 8; k++) f[k] = strtoull(p, &p, 10);
+		u64 idle = f[3] + f[4], tot = 0; for (int k = 0; k < 8; k++) tot += f[k];
+		if (i <= ncpu) {
+			u64 d = tot - ct[i], di = idle - ci[i];
+			if (!i) dtot = d;
+			cpct[i] = d ? (d - MIN(di, d)) * 100 / d : 0; ct[i] = tot; ci[i] = idle;
+			chist[i * HN + (ns & HM)] = cpct[i];
+		}
+		if (!(p = strchr(p, '\n'))) break;
+		p++;
+	}
+	long long t = rnum(fd_temp); temp_c = t < 0 ? -1 : (int)(t / 1000);
+	t = rnum(fd_freq); freq_mhz = t < 0 ? 0 : (int)(t / 1000);
+	char u[64]; rd(fd_up, u, sizeof u); upt = strtod(u, 0);
+	bat = (int)rnum(fd_bcap); char s[32]; rd(fd_bst, s, sizeof s);
+	bat_st = !strncmp(s, "Charging", 8) ? '+' : !strncmp(s, "Discharging", 11) ? '-' : 0;
+}
+static int sysfs_name(const char *dir, char *b, int n) { // reads dir/name or dir/type
+	char p[300]; snprintf(p, sizeof p, "%s", dir); int fd = openr(p); int r = rd(fd, b, n); if (fd >= 0) close(fd);
+	if (r && b[r - 1] == '\n') b[--r] = 0;
+	return r;
+}
+static void cpu_init(void) {
+	ncpu = (int)sysconf(_SC_NPROCESSORS_CONF);
+	ct = calloc(ncpu + 1, sizeof *ct); ci = calloc(ncpu + 1, sizeof *ci);
+	cpct = calloc(ncpu + 1, 1); chist = calloc((size_t)(ncpu + 1) * HN, 1);
+	fd_stat = openr("/proc/stat"); fd_up = openr("/proc/uptime");
+	fd_freq = openr("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq");
+	char p[300], n[64]; DIR *d = opendir("/sys/class/hwmon"); struct dirent *e;
+	while (d && fd_temp < 0 && (e = readdir(d))) { // package temp: coretemp/k10temp/zenpower temp1
+		if (e->d_name[0] == '.') continue;
+		snprintf(p, sizeof p, "/sys/class/hwmon/%s/name", e->d_name);
+		if (sysfs_name(p, n, sizeof n) && (!strcmp(n, "coretemp") || !strcmp(n, "k10temp") || !strcmp(n, "zenpower") || !strcmp(n, "cpu_thermal"))) {
+			snprintf(p, sizeof p, "/sys/class/hwmon/%s/temp1_input", e->d_name); fd_temp = openr(p);
+		}
+	}
+	if (d) closedir(d);
+	if (fd_temp < 0 && (d = opendir("/sys/class/thermal"))) { // x86_pkg_temp, else the first zone (arm)
+		int first = -1;
+		while ((e = readdir(d))) {
+			if (strncmp(e->d_name, "thermal_zone", 12)) continue;
+			snprintf(p, sizeof p, "/sys/class/thermal/%s/type", e->d_name); sysfs_name(p, n, sizeof n);
+			snprintf(p, sizeof p, "/sys/class/thermal/%s/temp", e->d_name);
+			if (!strcmp(n, "x86_pkg_temp")) { if (first >= 0) close(first); first = -2; fd_temp = openr(p); break; }
+			if (first == -1) first = openr(p);
+		}
+		if (first >= 0) fd_temp = first;
+		closedir(d);
+	}
+	if ((d = opendir("/sys/class/power_supply"))) {
+		while (fd_bcap < 0 && (e = readdir(d))) {
+			snprintf(p, sizeof p, "/sys/class/power_supply/%s/type", e->d_name);
+			if (e->d_name[0] == '.' || !sysfs_name(p, n, sizeof n) || strcmp(n, "Battery")) continue;
+			snprintf(p, sizeof p, "/sys/class/power_supply/%s/capacity", e->d_name); fd_bcap = openr(p);
+			snprintf(p, sizeof p, "/sys/class/power_supply/%s/status", e->d_name); fd_bst = openr(p);
+		}
+		closedir(d);
+	}
+}
+
+// mem + disks
+static int fd_mem, fd_mounts, fd_dstat;
+static u64 m_tot, m_free, m_avail, m_cache, sw_tot, sw_free;
+typedef struct { char name[32], mnt[256], dev[32]; u64 tot, used, io, rs, ws; } Disk;
+static Disk dk[MAXDISK];
+static int nd;
+static char srcs[MAXDISK][256];
+static void s_mem(void) {
+	static char b[8192]; rd(fd_mem, b, sizeof b);
+	static const struct { const char *k; u64 *v; } f[] = {{"MemTotal:", &m_tot}, {"MemFree:", &m_free},
+		{"MemAvailable:", &m_avail}, {"Cached:", &m_cache}, {"SwapTotal:", &sw_tot}, {"SwapFree:", &sw_free}};
+	for (char *p = b; p && *p; p = strchr(p, '\n'), p = p ? p + 1 : 0)
+		for (unsigned i = 0; i < sizeof f / sizeof *f; i++)
+			if (!strncmp(p, f[i].k, strlen(f[i].k))) *f[i].v = strtoull(p + strlen(f[i].k), 0, 10) * 1024;
+}
+static void disks_scan(void) { // block-device mounts (+ "/" even on tmpfs), first mount per device, minus excludes
+	static char b[1 << 16]; rd(fd_mounts, b, sizeof b); nd = 0;
+	for (char *l = b; *l && nd < MAXDISK;) {
+		char *e = strchr(l, '\n'); if (e) *e = 0;
+		char src[256], mnt[256], type[64];
+		if (sscanf(l, "%255s %255s %63s", src, mnt, type) == 3) {
+			int ok = !strcmp(mnt, "/") || (!strncmp(src, "/dev/", 5) && strncmp(src, "/dev/loop", 9)) || !strcmp(type, "zfs") || !strcmp(type, "bcachefs");
+			for (unsigned i = 0; ok && i < sizeof disk_exclude / sizeof *disk_exclude; i++) ok = strcmp(mnt, disk_exclude[i]);
+			for (int i = 0; ok && i < nd; i++) ok = strcmp(dk[i].mnt, mnt) && (strcmp(srcs[i], src) || !strcmp(mnt, "/"));
+			if (ok) {
+				Disk *d = &dk[nd]; memset(d, 0, sizeof *d); snprintf(srcs[nd], 256, "%s", src);
+				snprintf(d->mnt, sizeof d->mnt, "%s", mnt);
+				const char *base = strrchr(mnt, '/'); snprintf(d->name, sizeof d->name, "%s", strcmp(mnt, "/") ? base + 1 : "root");
+				char real[PATH_MAX];
+				if (!strncmp(src, "/dev/", 5) && realpath(src, real)) snprintf(d->dev, sizeof d->dev, "%s", strrchr(real, '/') + 1);
+				nd++;
+			}
+		}
+		if (!e) break;
+		l = e + 1;
+	}
+}
+static void s_disks(void) {
+	static char b[1 << 16]; rd(fd_dstat, b, sizeof b);
+	for (int i = 0; i < nd; i++) {
+		Disk *d = &dk[i]; struct statvfs v;
+		if (!statvfs(d->mnt, &v)) { d->tot = (u64)v.f_blocks * v.f_frsize; d->used = d->tot - (u64)v.f_bfree * v.f_frsize; }
+		if (!d->dev[0]) continue;
+		char pat[40]; int pl = snprintf(pat, sizeof pat, " %s ", d->dev);
+		char *p = strstr(b, pat); if (!p) continue;
+		p += pl; u64 f[7]; for (int k = 0; k < 7; k++) f[k] = strtoull(p, &p, 10);
+		u64 rs = f[2], ws = f[6];
+		d->io = d->rs && dt > 0 ? (u64)(((rs - d->rs) + (ws - d->ws)) * 512 / dt) : 0; d->rs = rs; d->ws = ws;
+	}
+}
+
+// net: the busiest interface
+static int fd_net;
+static char ifname[32];
+static u64 n_rx, n_tx, n_up, n_dn, uph[HN], dnh[HN];
+static void s_net(void) {
+	static char b[1 << 14]; rd(fd_net, b, sizeof b);
+	char best[32] = ""; u64 brx = 0, btx = 0;
+	char *p = strchr(b, '\n'); p = p ? strchr(p + 1, '\n') : 0;
+	while (p && *++p) {
+		char *c = strchr(p, ':'); if (!c) break;
+		char *s = p; while (*s == ' ') s++;
+		int l = MIN((int)(c - s), 31); char nm[32]; memcpy(nm, s, l); nm[l] = 0;
+		c++; u64 f[9]; for (int k = 0; k < 9; k++) f[k] = strtoull(c, &c, 10);
+		if (strcmp(nm, "lo") && f[0] + f[8] >= brx + btx) { strcpy(best, nm); brx = f[0]; btx = f[8]; }
+		p = strchr(c, '\n');
+	}
+	if (strcmp(best, ifname) || dt <= 0) n_up = n_dn = 0;
+	else { n_dn = brx >= n_rx ? (u64)((brx - n_rx) / dt) : 0; n_up = btx >= n_tx ? (u64)((btx - n_tx) / dt) : 0; }
+	strcpy(ifname, best); n_rx = brx; n_tx = btx;
+	uph[ns & HM] = n_up; dnh[ns & HM] = n_dn;
+}
+
+// gpu: amdgpu sysfs, nvidia through nvml dlopened only when /dev/nvidiactl exists
+static int gpu, g_util, g_temp = -1, g_watt = -1, fd_gbusy = -1, fd_gvu = -1, fd_gvt = -1, fd_gtemp = -1, fd_gpwr = -1;
+static u64 g_vu, g_vt;
+static char g_name[64];
+static uint8_t ghist[HN];
+typedef struct { unsigned gpu, memory; } NvU;
+typedef struct { unsigned long long total, free, used; } NvM;
+static void *nvd;
+static int (*nv_util)(void *, NvU *), (*nv_mem)(void *, NvM *), (*nv_temp)(void *, int, unsigned *), (*nv_pwr)(void *, unsigned *);
+static void gpu_init(void) {
+	if (!access("/dev/nvidiactl", F_OK)) {
+		void *l = dlopen("libnvidia-ml.so.1", RTLD_LAZY);
+		if (!l) l = dlopen("/run/opengl-driver/lib/libnvidia-ml.so.1", RTLD_LAZY);
+		int (*init)(void) = l ? (int (*)(void))dlsym(l, "nvmlInit_v2") : 0;
+		int (*get)(unsigned, void **) = l ? (int (*)(unsigned, void **))dlsym(l, "nvmlDeviceGetHandleByIndex_v2") : 0;
+		int (*name)(void *, char *, unsigned) = l ? (int (*)(void *, char *, unsigned))dlsym(l, "nvmlDeviceGetName") : 0;
+		nv_util = l ? (int (*)(void *, NvU *))dlsym(l, "nvmlDeviceGetUtilizationRates") : 0;
+		nv_mem = l ? (int (*)(void *, NvM *))dlsym(l, "nvmlDeviceGetMemoryInfo") : 0;
+		nv_temp = l ? (int (*)(void *, int, unsigned *))dlsym(l, "nvmlDeviceGetTemperature") : 0;
+		nv_pwr = l ? (int (*)(void *, unsigned *))dlsym(l, "nvmlDeviceGetPowerUsage") : 0;
+		if (init && get && nv_util && nv_mem && nv_temp && nv_pwr && !init() && !get(0, &nvd)) {
+			gpu = 2; if (!name || name(nvd, g_name, sizeof g_name)) strcpy(g_name, "nvidia");
+			return;
+		}
+	}
+	char p[300]; long long best = 0;
+	for (int c = 0; c < 8; c++) { // amdgpu with the most vram (discrete over integrated)
+		snprintf(p, sizeof p, "/sys/class/drm/card%d/device/mem_info_vram_total", c);
+		int fd = openr(p); long long t = rnum(fd); if (fd >= 0) close(fd);
+		if (t <= best) continue;
+		snprintf(p, sizeof p, "/sys/class/drm/card%d/device/gpu_busy_percent", c);
+		int bf = openr(p); if (bf < 0) continue;
+		best = t; gpu = 1;
+		if (fd_gbusy >= 0) close(fd_gbusy), close(fd_gvu), close(fd_gvt), close(fd_gtemp), close(fd_gpwr);
+		fd_gbusy = bf; fd_gtemp = fd_gpwr = -1;
+		snprintf(p, sizeof p, "/sys/class/drm/card%d/device/mem_info_vram_used", c); fd_gvu = openr(p);
+		snprintf(p, sizeof p, "/sys/class/drm/card%d/device/mem_info_vram_total", c); fd_gvt = openr(p);
+		snprintf(p, sizeof p, "/sys/class/drm/card%d/device/hwmon", c);
+		DIR *d = opendir(p); struct dirent *e;
+		while (d && (e = readdir(d))) if (e->d_name[0] != '.') {
+			snprintf(p, sizeof p, "/sys/class/drm/card%d/device/hwmon/%s/temp1_input", c, e->d_name); fd_gtemp = openr(p);
+			snprintf(p, sizeof p, "/sys/class/drm/card%d/device/hwmon/%s/power1_average", c, e->d_name); fd_gpwr = openr(p);
+			if (fd_gpwr < 0) { snprintf(p, sizeof p, "/sys/class/drm/card%d/device/hwmon/%s/power1_input", c, e->d_name); fd_gpwr = openr(p); }
+			break;
+		}
+		if (d) closedir(d);
+		strcpy(g_name, "amdgpu");
+	}
+}
+static void s_gpu(void) {
+	if (gpu == 2) {
+		NvU u = {0}; NvM m = {0}; unsigned t = 0, w = 0;
+		nv_util(nvd, &u); nv_mem(nvd, &m);
+		g_util = u.gpu; g_vu = m.used; g_vt = m.total;
+		g_temp = nv_temp(nvd, 0, &t) ? -1 : (int)t; g_watt = nv_pwr(nvd, &w) ? -1 : (int)(w / 1000);
+	} else if (gpu == 1) {
+		g_util = (int)rnum(fd_gbusy); g_vu = rnum(fd_gvu); g_vt = rnum(fd_gvt);
+		long long t = rnum(fd_gtemp), w = rnum(fd_gpwr);
+		g_temp = t < 0 ? -1 : (int)(t / 1000); g_watt = w < 0 ? -1 : (int)(w / 1000000);
+	}
+	g_util = g_util < 0 ? 0 : MIN(g_util, 100); ghist[ns & HM] = g_util;
+}
+
+// processes (kernel threads hidden)
+typedef struct { int pid, ppid, thr, kid, sib, fd; u64 ticks, rss, start; float cpu; char st, name[16], keep; } P;
+static P *ps, *pp; // current, previous (both pid-ascending: /proc lists pids in order)
+static int np, npp, pcap;
+static int proc_on, pns = -2; // ns of the last process scan: skipped while the proc box is hidden
+// each /proc/<pid>/stat stays open and is pread every tick (open is the expensive part: a path walk per pid);
+// a reused pid makes the old fd fail with ESRCH, so it's reopened
+static void s_proc(void) {
+	static DIR *d; if (!d && !(d = opendir("/proc"))) return;
+	rewinddir(d); int df = dirfd(d); struct dirent *e;
+	P *t = pp; pp = ps; ps = t; npp = np; np = 0;
+	static int *kp, *kn, nkp, kcap; int nkn = 0, k0 = 0; // kernel thread pids seen last scan: skipped unread (a pid only returns after wrapping pid_max)
+	if (pns != ns - 1) { for (int i = 0; i < npp; i++) close(pp[i].fd); npp = 0; } // stale previous: lifetime averages
+	pns = ns;
+	double life = upt * hz; int j0 = 0;
+	while ((e = readdir(d))) {
+		if (!isdigit((unsigned char)e->d_name[0])) continue;
+		int pid = atoi(e->d_name), j = -1;
+		while (k0 < nkp && kp[k0] < pid) k0++;
+		if (nkn == kcap) kcap = kcap ? kcap * 2 : 512, kn = realloc(kn, kcap * sizeof *kn), kp = realloc(kp, kcap * sizeof *kp);
+		if (k0 < nkp && kp[k0] == pid) { kn[nkn++] = pid; continue; }
+		while (j0 < npp && pp[j0].pid < pid) close(pp[j0++].fd); // both pid-ascending: a merge, gone pids closed
+		if (j0 < npp && pp[j0].pid == pid) j = j0++;
+		char b[1024]; int fd = j >= 0 ? pp[j].fd : -1; ssize_t n = fd >= 0 ? pread(fd, b, sizeof b - 1, 0) : -1;
+		if (n <= 0) {
+			if (fd >= 0) close(fd);
+			char path[32]; snprintf(path, sizeof path, "%s/stat", e->d_name);
+			if ((fd = openat(df, path, O_RDONLY | O_CLOEXEC)) < 0 || (n = pread(fd, b, sizeof b - 1, 0)) <= 0) { if (fd >= 0) close(fd); continue; }
+			j = -1;
+		}
+		b[n] = 0;
+		char *l = strchr(b, '('), *r = strrchr(b, ')'), *f[24]; int k = 0;
+		if (!l || !r) { close(fd); continue; }
+		for (char *s = r + 2; k < 24 && s && *s; s = strchr(s, ' '), s = s ? s + 1 : 0) f[k++] = s;
+		if (k < 22 || strtoul(f[6], 0, 10) & 0x00200000) { close(fd); if (k >= 22) kn[nkn++] = pid; continue; } // PF_KTHREAD: hidden
+		if (np == pcap) { pcap = pcap ? pcap * 2 : 1024; ps = realloc(ps, pcap * sizeof *ps); pp = realloc(pp, pcap * sizeof *pp); }
+		P *p = &ps[np++];
+		p->pid = pid; p->fd = fd; p->ppid = atoi(f[1]); p->st = *f[0];
+		int nl = MIN((int)(r - l - 1), 15); memcpy(p->name, l + 1, nl); p->name[nl] = 0;
+		p->ticks = strtoull(f[11], 0, 10) + strtoull(f[12], 0, 10); p->thr = atoi(f[17]);
+		p->start = strtoull(f[19], 0, 10); p->rss = strtoull(f[21], 0, 10) * pagesz;
+		if (j >= 0 && pp[j].start == p->start && dtot) p->cpu = (p->ticks - pp[j].ticks) * 100.0f / dtot;
+		else p->cpu = life > p->start ? p->ticks * 100.0f / (float)(life - p->start) / ncpu : 0; // first sight: lifetime average
+	}
+	while (j0 < npp) close(pp[j0++].fd);
+	int *kt = kp; kp = kn; kn = kt; nkp = nkn;
+}
+
+static void sample(void) {
+	double t = now_s(); dt = ns ? t - last_t : 0; last_t = t;
+	s_cpu(); s_mem(); s_disks(); s_net(); if (gpu) s_gpu(); if (proc_on) s_proc();
+	ns++;
+}
+
+// ── process list view ───────────────────────────────────────────────────────────────────────────────
+enum { K_NAME, K_THR, K_ST, K_TIME, K_MEM, K_CPU, NK };
+static const char *const kname[NK] = {"name", "thr", "state", "time", "mem", "cpu"};
+static int skey = K_CPU, srev, tree, sel = -1, off, sel_pid, filtering, prompt;
+static char filt[64];
+static int *dl, *dmask, *ddep, ndl, dcap; // displayed rows: proc index, last-child mask, depth
+static int cmp(const void *a, const void *b) {
+	const P *x = &ps[*(const int *)a], *y = &ps[*(const int *)b]; int c = 0;
+	switch (skey) {
+	case K_NAME: c = -strcasecmp(x->name, y->name); break;
+	case K_THR: c = (x->thr > y->thr) - (x->thr < y->thr); break;
+	case K_ST: c = (x->st < y->st) - (x->st > y->st); break;
+	case K_TIME: c = (x->ticks > y->ticks) - (x->ticks < y->ticks); break;
+	case K_MEM: c = (x->rss > y->rss) - (x->rss < y->rss); break;
+	case K_CPU: c = (x->cpu > y->cpu) - (x->cpu < y->cpu); break;
+	}
+	if (srev) c = -c;
+	return c ? -c : x->pid - y->pid;
+}
+static void row(int i, int dep, int mask) { dl[ndl] = i; ddep[ndl] = dep; dmask[ndl++] = mask; }
+static void dfs(int i, int dep, int mask) {
+	row(i, dep, mask);
+	for (int c = ps[i].kid; c >= 0;) {
+		int n = ps[c].sib; while (n >= 0 && !ps[n].keep) n = ps[n].sib;
+		if (ps[c].keep) dfs(c, dep + 1, mask | (n < 0 && dep < 31 ? 1 << (dep + 1) : 0));
+		c = n;
+	}
+}
+static int find(int pid) {
+	int lo = 0, hi = np - 1;
+	while (lo <= hi) { int m = (lo + hi) / 2; if (ps[m].pid < pid) lo = m + 1; else if (ps[m].pid > pid) hi = m - 1; else return m; }
+	return -1;
+}
+static void build(void) {
+	if (dcap < np) { dcap = pcap; dl = realloc(dl, dcap * sizeof *dl); dmask = realloc(dmask, dcap * sizeof *dmask); ddep = realloc(ddep, dcap * sizeof *ddep); }
+	static int *ix, icap; if (icap < np) { icap = pcap; ix = realloc(ix, icap * sizeof *ix); }
+	for (int i = 0; i < np; i++) { ix[i] = i; ps[i].keep = !filt[0] || strcasestr(ps[i].name, filt); ps[i].kid = ps[i].sib = -1; }
+	qsort(ix, np, sizeof *ix, cmp); ndl = 0;
+	if (!tree) { for (int i = 0; i < np; i++) if (ps[ix[i]].keep) row(ix[i], 0, 0); }
+	else {
+		static int *par, *tail, tcap; if (tcap < np) { tcap = pcap; par = realloc(par, tcap * sizeof *par); tail = realloc(tail, tcap * sizeof *tail); }
+		for (int i = 0; i < np; i++) { par[i] = ps[i].ppid ? find(ps[i].ppid) : -1; tail[i] = -1; }
+		if (filt[0]) for (int i = 0; i < np; i++) if (ps[i].keep) for (int a = par[i]; a >= 0 && !ps[a].keep; a = par[a]) ps[a].keep = 2;
+		for (int k = 0; k < np; k++) { // children in sorted order
+			int i = ix[k], a = par[i]; if (a < 0) continue;
+			if (tail[a] < 0) ps[a].kid = i; else ps[tail[a]].sib = i;
+			tail[a] = i;
+		}
+		for (int k = 0; k < np; k++) if (par[ix[k]] < 0 && ps[ix[k]].keep) dfs(ix[k], 0, 0);
+	}
+	if (sel >= 0) { // follow the selected process across re-sorts
+		int j = -1; for (int k = 0; k < ndl; k++) if (ps[dl[k]].pid == sel_pid) { j = k; break; }
+		sel = j >= 0 ? j : MIN(sel, ndl - 1);
+		if (sel >= 0) sel_pid = ps[dl[sel]].pid; else prompt = 0;
+	}
+}
+
+// ── layout ──────────────────────────────────────────────────────────────────────────────────────────
+enum { B_CPU, B_MEM, B_NET, B_PROC, B_GPU, NB };
+static const char *const bname[NB] = {"cpu", "mem", "net", "proc", "gpu"}, *const sup[NB] = {"¹", "²", "³", "⁴", "⁵"};
+typedef struct { int x, y, w, h; } Rect;
+static Rect R[NB];
+static unsigned conf = 0x1f, shown, avail = 0xf;
+static int prio = -1, small, need_w, need_h;
+#define HAS(s, b) ((s) >> (b) & 1)
+static void bottom_min(unsigned s, int *w, int *h) {
+	int m = HAS(s, B_MEM), n = HAS(s, B_NET), lw = m || n ? 26 : 0, lh = (m ? 7 : 0) + (n ? 5 : 0);
+	if (HAS(s, B_PROC)) *w = lw + 30, *h = MAX(12, lh);
+	else if (m && n && W >= 52) *w = 52, *h = 7;
+	else *w = lw, *h = lh;
+}
+static int fits(unsigned s) {
+	int w, h; bottom_min(s, &w, &h);
+	if (HAS(s, B_CPU)) w = MAX(w, 34), h += 6;
+	if (HAS(s, B_GPU)) w = MAX(w, 34), h += 5;
+	need_w = w; need_h = h; return W >= w && H >= h;
+}
+static int core_cell(void) { int d = 1; for (int n = ncpu - 1; n >= 10; n /= 10) d++; return 1 + d + 1 + 3 + 1 + 4; } // C12 ▁▂▃ 100%
+static int core_rows(int w) { int cols = MAX(1, MIN(ncpu, (w + 1) / (core_cell() + 1))); return (ncpu + cols - 1) / cols; }
+static int mem_rows(void) { return 4 + (sw_tot > 0); }
+static void layout(void) {
+	unsigned s = conf & avail;
+	int order[4] = {B_PROC, B_NET, B_GPU, B_MEM}, k = 0, o[5];
+	for (int i = 0; i < 4; i++) if (order[i] != prio) o[k++] = order[i];
+	if (prio >= 0 && prio != B_CPU) o[k++] = prio;
+	for (int i = 0; i < k && !fits(s); i++) if (s & ~(1u << o[i])) s &= ~(1u << o[i]);
+	small = s && !fits(s); shown = small ? 0 : s; proc_on = HAS(shown, B_PROC);
+	if (!shown) return;
+	unsigned b = shown & (1 << B_MEM | 1 << B_NET | 1 << B_PROC);
+	int bw, bh, ch = 0, gh = 0; bottom_min(shown, &bw, &bh);
+	int cn = 2 + 1 + core_rows(W - 2) + 1 + 8, gn = 12; // natural heights: stats above an 8/6-row graph
+	if (HAS(shown, B_CPU)) ch = b ? MAX(6, MIN(H / 3, cn)) : HAS(shown, B_GPU) ? H - MAX(5, MIN(H / 3, gn)) : H;
+	if (HAS(shown, B_GPU)) gh = b ? MAX(5, MIN(H / 4, gn)) : H - ch;
+	if (b) for (int d = bh - (H - ch - gh); d > 0; d--) { if (gh > 5) gh--; else if (ch > 6) ch--; }
+	R[B_CPU] = (Rect){1, 1, W, ch}; R[B_GPU] = (Rect){1, 1 + ch, W, gh};
+	int y = 1 + ch + gh, h = H - y + 1, m = HAS(b, B_MEM), n = HAS(b, B_NET);
+	int mn = 2 + MAX(mem_rows(), 2 * nd), x = 1, lw = W;
+	if (HAS(b, B_PROC)) {
+		if (m || n) lw = MAX(26, MIN(W * 45 / 100, W - 30));
+		R[B_PROC] = (Rect){m || n ? lw + 1 : 1, y, m || n ? W - lw : W, h};
+	}
+	if (m && n && !HAS(b, B_PROC) && W >= 52) { R[B_MEM] = (Rect){1, y, W / 2, h}; R[B_NET] = (Rect){1 + W / 2, y, W - W / 2, h}; return; }
+	if (lw < 50) mn = 2 + mem_rows() + (nd ? 1 + 2 * nd : 0); // narrow mem stacks its disks below
+	int mh = m && n ? MAX(7, MIN(mn, h - 5)) : h;
+	if (m) R[B_MEM] = (Rect){x, y, lw, mh};
+	if (n) R[B_NET] = (Rect){x, m ? y + mh : y, lw, m ? h - mh : h};
+}
+
+// ── drawing ─────────────────────────────────────────────────────────────────────────────────────────
+static void hl(int n) { for (int i = 0; i < n; i++) out("─", 3); }
+static void box(int b) {
+	Rect r = R[b]; fg(N3);
+	mv(r.y, r.x); outs("┌"); hl(r.w - 2); outs("┐");
+	for (int y = r.y + 1; y < r.y + r.h - 1; y++) { mv(y, r.x); outs("│"); mv(y, r.x + r.w - 1); outs("│"); }
+	mv(r.y + r.h - 1, r.x); outs("└"); hl(r.w - 2); outs("┘");
+	mv(r.y, r.x + 2); fg(N10); outs(sup[b]); fg(N7); cur_bold = 1; outs(bname[b]); cur_bold = 0;
+}
+static void vsep(Rect r, int x) { fg(N3); mv(r.y, x); outs("┬"); for (int y = r.y + 1; y < r.y + r.h - 1; y++) { mv(y, x); outs("│"); } mv(r.y + r.h - 1, x); outs("┴"); }
+static void hsep(Rect r, int y) { fg(N3); mv(y, r.x); outs("├"); hl(r.w - 2); outs("┤"); }
+static int temp_f(int c) { return c * 9 / 5 + 32; }
+static int temp_pct(int c) { return c < 30 ? 0 : c > 100 ? 100 : (c - 30) * 100 / 70; }
+// border label ending at *xe (moves *xe left past it), only if it stays right of xmin
+static int blabel(int y, int *xe, int xmin, const char *s, uint32_t c) {
+	int n = cells(s); if (*xe - n < xmin) return 0;
+	fg(c); text(y, *xe - n + 1, n, s); *xe -= n + 1; return 1;
+}
+static void ring(uint8_t *v, const uint8_t *r, int w) { for (int i = 0; i < w; i++) { int a = w - 1 - i; v[i] = a < ns ? r[(ns - 1 - a) & HM] : 0; } }
+static void head_row(int y, int x, int w, const char *lab, int pct, int temp, int g) { // LAB ■■■■ 23% 113°F
+	char t[16] = ""; if (temp >= 0) snprintf(t, sizeof t, " %d°F", temp_f(temp));
+	int tw = cells(t), mw = w - 4 - 5 - tw; if (mw < 2) { t[0] = 0; tw = 0; mw = w - 9; }
+	fg(N4); text(y, x, 4, lab); meter(y, x + 4, mw, pct, g);
+	fg(gt[g][pct]); outf("%4d%%", pct);
+	if (tw) { fg(gt[G_TEMP][temp_pct(temp)]); outs(t); }
+}
+static void cpu_section(int x, int y, int w, int h) {
+	head_row(y, x, w, "CPU", cpct[0], temp_c, G_USE);
+	int cw = core_cell(), rows = h - 1; if (rows <= 0) return;
+	int cols = MAX(1, MIN(ncpu, (w + 1) / (cw + 1))), crows = (ncpu + cols - 1) / cols; cols = (ncpu + crows - 1) / crows;
+	int base = (w - (cols - 1)) / cols, rem = (w - (cols - 1)) % cols, lab = cw - 9, cx = x;
+	uint8_t v[HN];
+	for (int c = 0; c < cols; c++) {
+		int ww = base + (c < rem), sw = ww - lab - 6;
+		for (int r = 0; r < MIN(crows, rows); r++) {
+			int i = c * crows + r; if (i >= ncpu) break;
+			fg(N4); mv(y + 1 + r, cx); outf("C%-*d", lab - 1, i);
+			ring(v, chist + (size_t)(i + 1) * HN, sw); spark(y + 1 + r, cx + lab + 1, sw, v, G_USE);
+			fg(gt[G_USE][cpct[i + 1]]); outf(" %3d%%", cpct[i + 1]);
+		}
+		cx += ww + 1;
+	}
+}
+static void gpu_section(int x, int y, int w, int h) {
+	char a[16], b[16], s[48];
+	head_row(y, x, w, "GPU", g_util, g_temp, G_USE);
+	if (h > 1) {
+		size_s(a, g_vu); size_s(b, g_vt); snprintf(s, sizeof s, " %s/%s", a, b);
+		int pct = g_vt ? (int)(g_vu * 100 / g_vt) : 0, sw = cells(s); if (w - 4 - sw < 2) snprintf(s, sizeof s, " %s", a), sw = cells(s);
+		fg(N4); text(y + 1, x, 4, "VRAM"); meter(y + 1, x + 5, w - 5 - sw, pct, G_USE); fg(N4); outs(s);
+	}
+	if (h > 2 && g_watt >= 0) { fg(N4); snprintf(s, sizeof s, "PWR %dW", g_watt); text(y + 2, x, w, s); }
+}
+// stats above the graph (─) when there are rows for both, else right of it (│), else stats alone
+static void split_box(int b, int srows, int sw_min, void (*sec)(int, int, int, int), const uint8_t *hist) {
+	Rect r = R[b]; int ix = r.x + 1, iy = r.y + 1, iw = r.w - 2, ih = r.h - 2; uint8_t v[HN];
+	if (ih - srows - 1 >= 3) {
+		sec(ix, iy, iw, srows); hsep(r, iy + srows);
+		ring(v, hist, MIN(iw, HN)); graph(iy + srows + 1, ix, MIN(iw, HN), ih - srows - 1, v, G_USE);
+	} else if (iw - sw_min - 1 >= 16) {
+		int gw = MIN(iw - sw_min - 1, HN); ring(v, hist, gw); graph(iy, ix, gw, ih, v, G_USE);
+		vsep(r, ix + gw); sec(ix + gw + 1, iy, iw - gw - 1, ih);
+	} else sec(ix, iy, iw, ih);
+}
+static void draw_cpu(void) {
+	Rect r = R[B_CPU]; box(B_CPU);
+	char s[48]; int xe = r.x + r.w - 2, xmin = r.x + 6;
+	if (freq_mhz) { snprintf(s, sizeof s, "%.1fGHz", freq_mhz / 1000.0); blabel(r.y, &xe, xmin, s, N4); }
+	if (bat >= 0) {
+		if (bat_st != 0 || bat < 100) { if (xe - 5 >= xmin) { meter(r.y, xe - 4, 5, bat, G_USE); xe -= 6; } }
+		snprintf(s, sizeof s, "BAT%s %d%%", bat_st == '+' ? "↑" : bat_st == '-' ? "↓" : "", bat);
+		blabel(r.y, &xe, xmin, s, N4);
+	}
+	int sec = (int)upt, d = sec / 86400; snprintf(s, sizeof s, d ? "%dd %02d:%02d:%02d" : "%.0d%02d:%02d:%02d", d, sec / 3600 % 24, sec / 60 % 60, sec % 60);
+	int n = cells(s); if (n + 4 <= r.w) { fg(N4); text(r.y + r.h - 1, r.x + (r.w - n) / 2, n, s); }
+	int cw = core_cell(), rows = MAX(1, r.h - 3), cols = (ncpu + rows - 1) / rows;
+	split_box(B_CPU, 1 + core_rows(r.w - 2), MAX(30, cols * (cw + 1) - 1), cpu_section, chist);
+}
+static void draw_gpu(void) {
+	Rect r = R[B_GPU]; box(B_GPU); int xe = r.x + r.w - 2; blabel(r.y, &xe, r.x + 7, g_name, N4);
+	split_box(B_GPU, 2 + (g_watt >= 0), 30, gpu_section, ghist);
+}
+static void mem_line(int y, int x, int w, const char *lab, u64 v, u64 tot) {
+	char s[16]; size_s(s, v); int pct = tot ? (int)(v * 100 / tot) : 0;
+	fg(N4); text(y, x, 5, lab); if (w > 12) meter(y, x + 6, w - 12, pct, G_USE);
+	fg(N4); rtext(y, x + w - 1, 5, s);
+}
+static void draw_mem(void) {
+	Rect r = R[B_MEM]; box(B_MEM); char s[16]; int xe = r.x + r.w - 2; size_s(s, m_tot); blabel(r.y, &xe, r.x + 7, s, N4);
+	int ix = r.x + 1, iy = r.y + 1, iw = r.w - 2, ih = r.h - 2, side = iw >= 48 && nd, mw = side ? iw / 2 : iw;
+	int nm = MIN(mem_rows(), ih), pri[5] = {0, 1, 4, 2, 3}, on[5] = {0}; // Used Avail Swap Cache Free
+	for (int i = 0, k = 0; i < 5 && k < nm; i++) if (pri[i] != 4 || sw_tot) on[pri[i]] = 1, k++;
+	const char *lab[5] = {"Used", "Avail", "Cache", "Free", "Swap"};
+	u64 val[5] = {m_tot - m_avail, m_avail, m_cache, m_free, sw_tot - sw_free}, tot[5] = {m_tot, m_tot, m_tot, m_tot, sw_tot};
+	for (int i = 0, y = iy; i < 5; i++) if (on[i]) mem_line(y++, ix, mw, lab[i], val[i], tot[i]);
+	if (!nd) return;
+	int dx = ix, dy, dw = iw, dh;
+	if (side) { vsep(r, ix + mw); dx = ix + mw + 1; dw = iw - mw - 1; dy = iy; dh = ih; }
+	else { if (ih - nm < 2) return; hsep(r, iy + nm); dy = iy + nm + 1; dh = ih - nm - 1; }
+	int two = dh >= 2 * nd;
+	for (int i = 0, y = dy; i < nd && y < dy + dh; i++) {
+		Disk *d = &dk[i]; char u[16], t[16], io[24] = "", rt[48]; size_s(u, d->used); size_s(t, d->tot);
+		int pct = d->tot ? (int)(d->used * 100 / d->tot) : 0;
+		if (two) {
+			if (d->io) { size_s(io, d->io); memmove(io + 4, io, strlen(io) + 1); memcpy(io, "↕", 3); io[3] = ' '; strcat(io, " "); }
+			snprintf(rt, sizeof rt, "%s%s", io, t); int rw = cells(rt);
+			fg(N4); text(y, dx, dw - rw - 1, d->name); rtext(y, dx + dw - 1, dw, rt);
+			meter(y + 1, dx, dw - 6, pct, G_USE); fg(N4); rtext(y + 1, dx + dw - 1, 5, u); y += 2;
+		} else { fg(N4); text(y, dx, 5, d->name); if (dw > 12) meter(y, dx + 6, dw - 12, pct, G_USE); fg(N4); rtext(y, dx + dw - 1, 5, u); y++; }
+	}
+}
+static void draw_net(void) {
+	Rect r = R[B_NET]; box(B_NET); int xe = r.x + r.w - 2; blabel(r.y, &xe, r.x + 7, ifname, N4);
+	int ix = r.x + 1, iy = r.y + 1, iw = MIN(r.w - 2, HN), ih = r.h - 2, uh = ih / 2;
+	uint8_t v[HN]; const u64 *hs[2] = {uph, dnh};
+	for (int k = 0; k < 2; k++) {
+		int gy = k ? iy + uh : iy, gh = k ? ih - uh : uh; if (gh <= 0) continue;
+		u64 peak = 10000;
+		for (int i = 0; i < MIN(iw, ns); i++) peak = MAX(peak, hs[k][(ns - 1 - i) & HM]);
+		for (int i = 0; i < iw; i++) { int a = iw - 1 - i; v[i] = a < ns ? (uint8_t)(hs[k][(ns - 1 - a) & HM] * 100 / peak) : 0; }
+		graph(gy, ix, iw, gh, v, k ? G_DN : G_UP);
+		char a[16], b[16], s[48]; size_s(a, k ? n_dn : n_up); size_s(b, k ? n_rx : n_tx);
+		snprintf(s, sizeof s, "%s %s/s", k ? "↓" : "↑", a); fg(N6); text(gy, ix, iw, s);
+		snprintf(s, sizeof s, "Σ %s", b); if (cells(s) + 12 < iw) rtext(gy, ix + iw - 1, iw, s);
+	}
+}
+static void draw_proc(void) {
+	Rect r = R[B_PROC]; box(B_PROC);
+	int ix = r.x + 1, iy = r.y + 1, iw = r.w - 2, rows = r.h - 3;
+	char s[96]; int xe = r.x + r.w - 2;
+	snprintf(s, sizeof s, "%s%s", srev ^ (skey == K_NAME) ? "↑" : "↓", kname[skey]); blabel(r.y, &xe, r.x + 8, s, N6);
+	if (tree) blabel(r.y, &xe, r.x + 8, "tree", N6);
+	int thr = iw >= 55, st = iw >= 50, tm = iw >= 45, nw = iw - 12 - (tm ? 6 : 0) - (st ? 2 : 0) - (thr ? 5 : 0);
+	// header
+	int x = ix + nw; mv(iy, ix);
+	fg(skey == K_NAME ? N6 : N9); text(iy, ix, nw, "Name");
+	if (thr) { fg(skey == K_THR ? N6 : N9); rtext(iy, x + 4, 4, "Thr"); x += 5; }
+	if (st) { fg(skey == K_ST ? N6 : N9); text(iy, x + 1, 1, "S"); x += 2; }
+	if (tm) { fg(skey == K_TIME ? N6 : N9); rtext(iy, x + 5, 5, "Time"); x += 6; }
+	fg(skey == K_MEM ? N6 : N9); rtext(iy, x + 5, 5, "Mem"); x += 6;
+	fg(skey == K_CPU ? N6 : N9); rtext(iy, x + 5, 5, "Cpu%");
+	if (sel >= 0) { if (sel < off) off = sel; if (sel >= off + rows) off = sel - rows + 1; } else off = 0;
+	off = MAX(0, MIN(off, ndl - rows));
+	for (int k = 0; k < rows && off + k < ndl; k++) {
+		int y = iy + 1 + k, i = dl[off + k], selr = off + k == sel; P *p = &ps[i];
+		if (selr) { bg(N3); mv(y, ix); erase(iw); }
+		uint32_t c = selr ? N6 : N4;
+		char nm[160]; int n = 0;
+		for (int l = 1; l < ddep[off + k] && n < 120; l++) n += sprintf(nm + n, "%s", dmask[off + k] >> l & 1 ? "  " : "│ ");
+		if (ddep[off + k]) n += sprintf(nm + n, "%s", dmask[off + k] >> ddep[off + k] & 1 ? "└ " : "├ ");
+		snprintf(nm + n, sizeof nm - n, "%s", p->name);
+		fg(c); text(y, ix, nw, nm); x = ix + nw;
+		if (thr) { snprintf(s, sizeof s, "%d", p->thr); rtext(y, x + 4, 4, s); x += 5; }
+		if (st) { mv(y, x + 1); out(&p->st, 1); x += 2; }
+		if (tm) {
+			u64 t = p->ticks / hz;
+			if (t < 60) snprintf(s, sizeof s, "%us", (unsigned)t); else if (t < 3600) snprintf(s, sizeof s, "%u:%02u", (unsigned)t / 60, (unsigned)t % 60);
+			else if (t < 360000) snprintf(s, sizeof s, "%uh", (unsigned)(t / 3600)); else snprintf(s, sizeof s, "%ud", (unsigned)(t / 86400));
+			rtext(y, x + 5, 5, s); x += 6;
+		}
+		size_s(s, p->rss); rtext(y, x + 5, 5, s); x += 6;
+		int pc = (int)(p->cpu + 0.5f); fg(selr ? N6 : gt[G_USE][MIN(pc, 100)]);
+		snprintf(s, sizeof s, p->cpu < 9.95f ? "%.1f" : "%.0f", p->cpu); rtext(y, x + 5, 5, s);
+		if (selr) bg(DEF);
+	}
+	int yb = r.y + r.h - 1, xl = r.x + 2; xe = r.x + r.w - 2;
+	if (sel >= 0) { snprintf(s, sizeof s, "%d/%d", sel + 1, ndl); blabel(yb, &xe, xl, s, N4); }
+	if (prompt && sel >= 0) { snprintf(s, sizeof s, "%s %s %d? y", prompt == SIGKILL ? "KILL" : "TERM", ps[dl[sel]].name, sel_pid); fg(N11); text(yb, xl, xe - xl, s); }
+	else if (filtering || filt[0]) { snprintf(s, sizeof s, "/%s%s", filt, filtering ? "█" : ""); fg(N6); text(yb, xl, xe - xl, s); }
+}
+static void center(int y, const char *s) { int n = cells(s); if (n <= W) text(y, (W - n) / 2 + 1, n, s); }
+static void draw(void) {
+	frame_begin();
+	if (small || !shown) {
+		fg(N4);
+		if (!small) center(H / 2, "1-5 toggle boxes");
+		else { char s[48]; center(H / 2, "Too small"); snprintf(s, sizeof s, "%dx%d < %dx%d", W, H, need_w, need_h); if (H > 1) center(H / 2 + 1, s); }
+	} else {
+		if (HAS(shown, B_CPU)) draw_cpu();
+		if (HAS(shown, B_GPU)) draw_gpu();
+		if (HAS(shown, B_MEM)) draw_mem();
+		if (HAS(shown, B_NET)) draw_net();
+		if (HAS(shown, B_PROC)) draw_proc();
+	}
+	frame_end();
+}
+
+// ── terminal + events ───────────────────────────────────────────────────────────────────────────────
+static struct termios tio0;
+static void term_size(void) {
+	struct winsize ws; if (!ioctl(1, TIOCGWINSZ, &ws)) W = ws.ws_col, H = ws.ws_row;
+	layout();
+}
+static void restore(void) { raw("\x1b[0m\x1b[?25h\x1b[?1049l", 18); flush(); tcsetattr(0, TCSAFLUSH, &tio0); }
+static void move_sel(int to) {
+	if (!ndl) return;
+	sel = MAX(0, MIN(to, ndl - 1)); sel_pid = ps[dl[sel]].pid; prompt = 0;
+}
+static int key(const char *b, int n) { // returns 0 to quit
+	for (int i = 0; i < n; i++) {
+		unsigned char c = b[i]; int seq = 0;
+		if (c == 27 && i + 1 < n && b[i + 1] == '[') { // CSI: arrows, PgUp/PgDn, Home/End
+			int j = i + 2; while (j < n && (isdigit((unsigned char)b[j]) || b[j] == ';')) j++;
+			if (j < n) {
+				char f = b[j]; int num = atoi(b + i + 2); i = j;
+				seq = f == 'A' ? 'k' : f == 'B' ? 'j' : f == 'C' ? 'l' : f == 'D' ? 'h' : f == 'H' ? 'g' : f == 'F' ? 'G'
+					: f == '~' ? (num == 5 ? 'u' : num == 6 ? 'd' : num == 1 || num == 7 ? 'g' : num == 4 || num == 8 ? 'G' : 0) : 0;
+				if (!seq) continue;
+				c = 0;
+			} else i = n;
+		}
+		if (filtering && !seq) {
+			int l = strlen(filt);
+			if (c == 27) filt[0] = 0, filtering = 0;
+			else if (c == 13 || c == 10) filtering = 0;
+			else if (c == 127 || c == 8) { if (l) filt[l - 1] = 0; }
+			else if (c >= 32 && l < (int)sizeof filt - 1) filt[l] = c, filt[l + 1] = 0;
+			build(); continue;
+		}
+		if (prompt && !seq) {
+			if (c == 'y' && sel >= 0) kill(sel_pid, prompt);
+			prompt = 0; continue;
+		}
+		int k = seq ? seq : c, rows = MAX(1, R[B_PROC].h - 3);
+		switch (k) {
+		case 'q': case 3: return 0;
+		case '1': case '2': case '3': case '4': case '5': {
+			int bx = k - '1'; conf ^= 1u << bx; prio = HAS(conf, bx) ? bx : prio == bx ? -1 : prio; layout(); if (HAS(shown, B_PROC) && pns != ns - 1) s_proc(), build(); break;
+		}
+		case 'j': move_sel(sel < 0 ? 0 : sel + 1); break;
+		case 'k': move_sel(sel < 0 ? 0 : sel - 1); break;
+		case 'd': move_sel(sel < 0 ? 0 : sel + rows); break;
+		case 'u': move_sel(sel < 0 ? 0 : sel - rows); break;
+		case 'g': move_sel(0); break;
+		case 'G': move_sel(ndl - 1); break;
+		case 'h': skey = (skey + NK - 1) % NK; build(); break;
+		case 'l': skey = (skey + 1) % NK; build(); break;
+		case 'r': srev ^= 1; build(); break;
+		case 'e': tree ^= 1; build(); break;
+		case '/': filtering = 1; break;
+		case 't': if (sel >= 0) prompt = SIGTERM; break;
+		case 'K': if (sel >= 0) prompt = SIGKILL; break;
+		case 27: sel = -1; prompt = 0; break;
+		}
+	}
+	return 1;
+}
+int main(void) {
+	if (!isatty(0) || !isatty(1)) { fputs("m: needs a terminal\n", stderr); return 1; }
+	hz = sysconf(_SC_CLK_TCK); pagesz = sysconf(_SC_PAGESIZE);
+	struct rlimit rl; if (!getrlimit(RLIMIT_NOFILE, &rl)) rl.rlim_cur = rl.rlim_max, setrlimit(RLIMIT_NOFILE, &rl); // one fd per process
+	grad_init(); cpu_init(); gpu_init(); if (gpu) avail |= 1 << B_GPU;
+	fd_mem = openr("/proc/meminfo"); fd_net = openr("/proc/net/dev"); fd_dstat = openr("/proc/diskstats"); fd_mounts = openr("/proc/self/mounts");
+	disks_scan();
+	sigset_t ss; sigemptyset(&ss); sigaddset(&ss, SIGWINCH); sigaddset(&ss, SIGTERM); sigaddset(&ss, SIGHUP); sigaddset(&ss, SIGINT);
+	sigprocmask(SIG_BLOCK, &ss, 0); int sfd = signalfd(-1, &ss, SFD_CLOEXEC | SFD_NONBLOCK);
+	int tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC);
+	struct itimerspec it = {{1, 0}, {1, 0}}; timerfd_settime(tfd, 0, &it, 0);
+	tcgetattr(0, &tio0); struct termios t = tio0; cfmakeraw(&t); tcsetattr(0, TCSAFLUSH, &t);
+	raw("\x1b[?1049h\x1b[?25l", 14);
+	term_size(); sample(); build(); layout(); draw();
+	struct pollfd pf[4] = {{0, POLLIN, 0}, {sfd, POLLIN, 0}, {tfd, POLLIN, 0}, {fd_mounts, POLLPRI, 0}};
+	for (int run = 1; run;) { // handle everything that's ready, then draw once
+		if (poll(pf, 4, -1) < 0) continue;
+		if (pf[3].revents & (POLLPRI | POLLERR)) { disks_scan(); layout(); }
+		if (pf[1].revents & POLLIN) { // drain: a drag queues many SIGWINCH, one redraw covers them
+			struct signalfd_siginfo si;
+			while (read(sfd, &si, sizeof si) == sizeof si) if (si.ssi_signo != SIGWINCH) run = 0;
+			term_size();
+		}
+		if (pf[2].revents & POLLIN) { u64 x; if (read(tfd, &x, sizeof x) > 0) { sample(); build(); layout(); } }
+		if (pf[0].revents & POLLIN) { char b[64]; int n = read(0, b, sizeof b); if (n <= 0 || !key(b, n)) run = 0; }
+		if (pf[0].revents & (POLLHUP | POLLERR)) run = 0;
+		if (run) draw();
+	}
+	restore();
+	return 0;
+}
