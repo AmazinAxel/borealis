@@ -73,8 +73,8 @@ static void fg(uint32_t c) { cur_fg = c; }
 static void bg(uint32_t c) { cur_bg = c; }
 static void mv(int y, int x) { cy = y - 1; cx = x - 1; }
 static inline int glen(unsigned char c) { return c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4; } // utf-8 bytes from the lead byte
-static inline void setc(Cell *e, const char *s, int l) {
-	e->fg = cur_fg; e->bg = cur_bg; e->at = cur_at; e->n = l;
+static inline void setc(Cell *e, const char *s, int l, uint32_t f, uint32_t b, uint8_t at) {
+	e->fg = f; e->bg = b; e->at = at; e->n = l;
 	e->g[0] = s[0]; e->g[1] = l > 1 ? s[1] : 0; e->g[2] = l > 2 ? s[2] : 0; e->g[3] = l > 3 ? s[3] : 0; // padded: frame_end compares all 4
 }
 static void out(const char *s, size_t n) { // utf-8 glyphs at the cursor, clipped to the grid
@@ -82,12 +82,12 @@ static void out(const char *s, size_t n) { // utf-8 glyphs at the cursor, clippe
 	for (size_t i = 0; i < n;) {
 		int l = glen(s[i]);
 		if (i + l > n) break;
-		if (row && (unsigned)cx < (unsigned)W) setc(row + cx, s + i, l);
+		if (row && (unsigned)cx < (unsigned)W) setc(row + cx, s + i, l, cur_fg, cur_bg, cur_at);
 		cx++; i += l;
 	}
 }
 static inline void put(const char *g) { // one whole glyph: out() without its loop and strlen (bars, meters, borders)
-	if ((unsigned)cy < (unsigned)H && (unsigned)cx < (unsigned)W) setc(back + cy * W + cx, g, glen(*g));
+	if ((unsigned)cy < (unsigned)H && (unsigned)cx < (unsigned)W) setc(back + cy * W + cx, g, glen(*g), cur_fg, cur_bg, cur_at);
 	cx++;
 }
 static void outs(const char *s) { out(s, strlen(s)); }
@@ -166,7 +166,12 @@ static void bars(int y, int x, int w, int h, const uint8_t *v, int g, int down) 
 	for (int r = 0; r < h; r++) {
 		int base = (down ? r : h - 1 - r) * 8; mv(y + r, x);
 		for (int l = 0; l <= 8; l++) col[l] = gt[g][(base + MAX(l, 1)) * 100 / (h * 8)]; // this row's color per level
-		for (int i = 0; i < w; i++) { int l = lv[i] - base; l = l < 0 ? 0 : l > 8 ? 8 : l; fg(col[l]); put(gl[l]); }
+		Cell *row = (unsigned)cy < (unsigned)H ? back + cy * W : 0; uint32_t bk = cur_bg; uint8_t at = cur_at; int c0 = cx, gw = W, l = 0;
+		for (int i = 0; i < w; i++) { // put() per cell, with the row, clip and attributes held in locals
+			l = lv[i] - base; l = l < 0 ? 0 : l > 8 ? 8 : l;
+			if (row && (unsigned)(c0 + i) < (unsigned)gw) setc(row + c0 + i, gl[l], glen(*gl[l]), col[l], bk, at);
+		}
+		if (w > 0) cx = c0 + w, cur_fg = col[l]; // where put() leaves the cursor and color
 	}
 }
 static void graph(int y, int x, int w, int h, const uint8_t *v, int g) { bars(y, x, w, h, v, g, 0); }
