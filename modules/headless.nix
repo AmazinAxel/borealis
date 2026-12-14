@@ -7,6 +7,7 @@
   fonts.fontconfig.enable = false;
   xdg.icons.enable = false;
   environment.stub-ld.enable = false;
+  console.enable = false; # keymap us and kernel font are the kernel's own defaults: no kbd, no vconsole setup at boot
 
   boot.kernelParams = [
     "slab_nomerge" # heap overflows can't spill into other caches
