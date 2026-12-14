@@ -384,6 +384,7 @@ static P *ps, *pp; // current, previous (both pid-ascending: /proc lists pids in
 static int np, npp, pcap;
 static int proc_on, io_on, net_on, pns = -2; // ns of the last process scan: skipped while the proc box is hidden
 static int det, det_pid; // Enter: detail view of the selected process
+static int procfd = -1; // /proc, open from the first process scan
 static void det_record(void);
 static int det_n; // samples in det_cpu/io/net
 static void close2(int fd, int iofd) { if (fd >= 0) close(fd); if (iofd >= 0) close(iofd); }
@@ -401,7 +402,7 @@ static void proc_name(int df, const char *pid, const char *comm, char *out) { //
 // a path walk per pid); a reused pid makes the old fd fail with ESRCH, so it's reopened
 static void s_proc(void) {
 	static DIR *d; if (!d && !(d = opendir("/proc"))) return;
-	rewinddir(d); int df = dirfd(d); struct dirent *e;
+	rewinddir(d); int df = procfd = dirfd(d); struct dirent *e;
 	P *t = pp; pp = ps; ps = t; npp = np; np = 0;
 	static int *kp, *kn, nkp, kcap; int nkn = 0, k0 = 0; // kernel thread pids seen last scan: skipped unread (a pid only returns after wrapping pid_max)
 	if (pns != ns - 1) { for (int i = 0; i < npp; i++) pclose_(&pp[i]); npp = 0; } // stale previous: lifetime averages
@@ -492,19 +493,21 @@ static void sk_dump(void) {
 		}
 	}
 }
-static void sk_owners(void) { // inode → pid from every readable /proc/<pid>/fd
+static void sk_owners(void) { // inode → pid from every readable /proc/<pid>/fd: raw getdents, no DIR (its fstat, fcntl, malloc)
 	for (int i = 0; i < nsk; i++) if (sk[i].pid < 0) sk[i].pid = 0;
-	char path[32], l[64];
+	char path[32], l[64]; static char db[1 << 14];
 	for (int i = 0; i < np; i++) {
-		snprintf(path, sizeof path, "/proc/%d/fd", ps[i].pid);
-		int dfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC); if (dfd < 0) continue;
-		DIR *d = fdopendir(dfd); struct dirent *e; if (!d) { close(dfd); continue; }
-		while ((e = readdir(d))) {
-			ssize_t n = readlinkat(dfd, e->d_name, l, sizeof l - 1); if (n < 9 || memcmp(l, "socket:[", 8)) continue;
-			l[n] = 0; Sk key = {.ino = (unsigned)strtoul(l + 8, 0, 10)}, *s = bsearch(&key, sk, nsk, sizeof *sk, skcmp);
-			if (s && !s->pid) s->pid = ps[i].pid;
-		}
-		closedir(d);
+		snprintf(path, sizeof path, "%d/fd", ps[i].pid);
+		int dfd = openat(procfd, path, O_RDONLY | O_DIRECTORY | O_CLOEXEC); if (dfd < 0) continue;
+		for (ssize_t dn; (dn = getdents64(dfd, db, sizeof db)) > 0;)
+			for (ssize_t o = 0; o < dn;) {
+				struct dirent64 *e = (void *)(db + o); o += e->d_reclen;
+				if (e->d_name[0] == '.') continue; // . and ..: not links
+				ssize_t n = readlinkat(dfd, e->d_name, l, sizeof l - 1); if (n < 9 || memcmp(l, "socket:[", 8)) continue;
+				l[n] = 0; Sk key = {.ino = (unsigned)strtoul(l + 8, 0, 10)}, *s = bsearch(&key, sk, nsk, sizeof *sk, skcmp);
+				if (s && !s->pid) s->pid = ps[i].pid;
+			}
+		close(dfd);
 	}
 }
 static void s_pnet(void) {
