@@ -423,9 +423,9 @@ static void s_proc(void) {
 			if ((fd = openat(df, path, O_RDONLY | O_CLOEXEC)) < 0 || (n = pread(fd, b, sizeof b - 1, 0)) <= 0) { if (fd >= 0) close(fd); continue; }
 		}
 		b[n] = 0;
-		char *l = strchr(b, '('), *r = strrchr(b, ')'), *f[24]; int k = 0;
+		char *l = strchr(b, '('), *r = strrchr(b, ')'), *f[22]; int k = 0;
 		if (!l || !r) { close2(fd, iofd); continue; }
-		for (char *s = r + 2; k < 24 && *s; s++) if (s == r + 2 || s[-1] == ' ') f[k++] = s; // field starts
+		for (char *s = r + 2; k < 22 && *s; k++) { f[k] = s; while (*s && *s != ' ') s++; s += !!*s; } // field starts: after ") ", then after each space
 		if (k < 22 || dec(f[6]) & 0x00200000) { close2(fd, iofd); if (k >= 22) kn[nkn++] = pid; continue; } // PF_KTHREAD: hidden
 		if (np == pcap) { pcap = pcap ? pcap * 2 : 1024; ps = realloc(ps, pcap * sizeof *ps); pp = realloc(pp, pcap * sizeof *pp); }
 		P *p = &ps[np++];
