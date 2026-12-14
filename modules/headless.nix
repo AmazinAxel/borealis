@@ -1,4 +1,4 @@
-{ pkgs, lib, ... }: {
+{ config, pkgs, lib, ... }: {
   # Servers: smallest closure for fast remote deploys, plus hardening with a small speed cost
   imports = [ ./slim.nix ];
   system.forbiddenDependenciesRegexes = [ "perl" ]; # fail the build if perl sneaks back in (desktop apps need it)
@@ -8,6 +8,8 @@
   xdg.icons.enable = false;
   environment.stub-ld.enable = false;
   console.enable = false; # keymap us and kernel font are the kernel's own defaults: no kbd, no vconsole setup at boot
+  # oomd only acts on slices with ManagedOOM*, which nothing sets unless one of these is on: else an idle daemon at boot
+  systemd.oomd.enable = lib.mkDefault (with config.systemd.oomd; enableRootSlice || enableSystemSlice || enableUserSlices);
 
   boot.kernelParams = [
     "slab_nomerge" # heap overflows can't spill into other caches
