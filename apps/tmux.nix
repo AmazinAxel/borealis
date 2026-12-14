@@ -92,9 +92,7 @@ in {
       # flag set synchronously, before session-created would save the empty new server over the state
       ${saveHooks}if -F "#{server_sessions}" "" "set -g @restoring 1; run -b ${restore}"
 
-      set -g mouse on
-      set -g focus-events on
-      set -ga terminal-overrides ",foot*:Tc"
+      set -g focus-events on # mouse: on by default (tmux 3.8); foot's terminfo (installed above) has Tc
       set -g extended-keys on # pass Shift+Enter etc. to apps
       set -g extended-keys-format csi-u
       set -ga terminal-features ",foot*:extkeys:clipboard"
