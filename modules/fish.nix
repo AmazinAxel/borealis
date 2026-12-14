@@ -173,6 +173,13 @@ in {
       if set -q cold[1]
         ssh-add -l >/dev/null 2>&1
         if test $status -eq 1; ssh-add -q; or return; end
+        # two or more masters to open: all at once (each a ~1s handshake + login); one that needs a prompt (a new host
+        # key) fails here quietly and asks in the serial steps below
+        if set -q cold[2]
+          set -l pids
+          for h in $cold; ssh -n -o BatchMode=yes ${user}@$h true 2>/dev/null &; set -a pids $last_pid; end
+          wait $pids
+        end
       end
       for h in $bhs; contains -- $h $others; or ssh ${user}@$h true; or return; end
       for h in $others
