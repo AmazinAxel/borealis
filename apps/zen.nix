@@ -4,11 +4,16 @@ in {
   environment.sessionVariables.MOZ_DBUS_REMOTE = "1"; # fix zen screensharing
   environment.persistence."/persist".users.${user}.directories = [ ".config/zen" ];
 
-  home-manager.users.${user} = {
+  home-manager.users.${user} = hm: {
     imports = [ borealis.zen-browser.homeModules.beta ];
 
     programs.zen-browser = {
       enable = true;
+      # the module takes zen from the flake's packages, built on a second nixpkgs instance (nixpkgs.legacyPackages):
+      # the same derivation from this pkgs, with the override the module applies, costs ~195k fewer eval thunks
+      unwrappedPackage = (import "${borealis.zen-browser}/default.nix" { inherit pkgs; }).beta-unwrapped.override {
+        inherit (hm.config.programs.zen-browser) policies enablePrivateDesktopEntry;
+      };
       setAsDefaultBrowser = true;
       nativeMessagingHosts = [ pkgs.passff-host ]; # pass store integration
 
