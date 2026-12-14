@@ -1,9 +1,9 @@
 { pkgs, config, ... }: let
   # AC mode only when plugged in and full, battery mode otherwise (including while charging)
   tlpMode = pkgs.writeShellScript "tlp-mode" ''
-    bat=$(echo /sys/class/power_supply/BAT*)
-    read -r cap < $bat/capacity
-    read -r status < $bat/status
+    bat=(/sys/class/power_supply/BAT*) # no subshell; the first battery if there are several
+    read -r cap < "$bat/capacity"
+    read -r status < "$bat/status"
     read -r cur 2>/dev/null < /run/tlp/manual_mode
     case "$status" in
       Full|"Not charging") mode=ac pp=0 ;;
