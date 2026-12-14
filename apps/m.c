@@ -811,25 +811,25 @@ static void field(const char *sym, const char *val, uint32_t vc) { // symbol + v
 	fg(N9); outs(sym); fg(vc); outs(val); erase(MIN(2, fx_end - cx - 1));
 }
 // detail rows above the list (it keeps 5+): stats row, then cpu/mem/io/net graphs of 2 or 1 rows, or the stats row alone
-static int det_rows(int ih) { return ih >= 22 ? 9 : ih >= 12 ? 5 : ih >= 8 ? 1 : 0; }
-static u64 det_cpu[HN], det_mem[HN], det_io[HN], det_net[HN], det_up[HN], det_dn[HN], det_sent; // histories since selected (det_n samples), bytes sent since
+static int det_rows(int ih) { return ih >= 22 ? 9 : ih >= 12 ? 5 : ih >= 8 ? 1 : 0; } // stats, cpu, mem bar, io, net
+static u64 det_cpu[HN], det_io[HN], det_net[HN], det_up[HN], det_dn[HN], det_sent, det_recv; // histories since selected (det_n samples), bytes sent/received since
 static int det_fds;
 static void det_record(void) {
 	int i = det ? find(det_pid) : -1; if (i < 0) return;
 	P *p = &ps[i]; int k = det_n++ & HM;
-	if (!k && det_n == 1) det_sent = 0;
-	det_cpu[k] = (u64)MIN(p->cpu + 0.5f, 100); det_mem[k] = p->rss; det_io[k] = p->rr + p->wr; det_net[k] = p->nr + p->nt; det_up[k] = p->nt; det_dn[k] = p->nr;
-	det_sent += (u64)(p->nt * dt);
+	if (!k && det_n == 1) det_sent = det_recv = 0;
+	det_cpu[k] = (u64)MIN(p->cpu + 0.5f, 100); det_io[k] = p->rr + p->wr; det_net[k] = p->nr + p->nt; det_up[k] = p->nt; det_dn[k] = p->nr;
+	det_sent += (u64)(p->nt * dt); det_recv += (u64)(p->nr * dt);
 	char path[32]; snprintf(path, sizeof path, "/proc/%d/fd", det_pid); det_fds = -1; // open files: unreadable for other users
 	DIR *d = opendir(path); struct dirent *e;
 	if (d) { det_fds = 0; while ((e = readdir(d))) det_fds += e->d_name[0] != '.'; closedir(d); }
 }
-#define DVW 18 // value slot right of the detail graphs: one width, so the graphs line up
+#define DVW 19 // value slot right of the detail graphs: one width, so the graphs line up
 static void det_scale(uint8_t *v, int gw, const u64 *hs, u64 pk) { // history since selected, scaled to its peak (pk: floor; 100 for percent)
 	for (int k = 0; k < MIN(gw, det_n); k++) pk = MAX(pk, hs[(det_n - 1 - k) & HM]);
 	for (int k = 0; k < gw; k++) { int a = gw - 1 - k; v[k] = a < det_n ? (uint8_t)(hs[(det_n - 1 - a) & HM] * 100 / pk) : 0; }
 }
-// cpu/mem, like the cpu/gpu boxes: graph rows, then LAB ■■■■ value; a single row keeps LAB graph value
+// cpu, like the cpu/gpu boxes: graph rows, then LAB ■■■■ value; a single row keeps LAB graph value
 static void det_meter(int y, int x, int w, int h, const char *lab, const u64 *hs, u64 pk, int pct, const char *val, uint32_t vc) {
 	uint8_t v[HN]; int yb = y + h - 1;
 	if (h >= 2) { int gw = MIN(w - 5, HN); det_scale(v, gw, hs, pk); graph(y, x + 5, gw, h - 1, v, G_USE); meter(yb, x + 5, w - 5 - DVW - 1, pct, G_USE); }
@@ -844,13 +844,14 @@ static void det_graph(int y, int x, int w, int h, const char *lab, const u64 *hs
 }
 // net, like the net box: upload stands on the middle, download hangs from it; one row: their sum
 static void det_netg(int y, int x, int w, int h, u64 up, u64 dn) {
-	int gw = MIN(w - 5 - DVW - 1, HN), uh = h / 2, ux = x + w - 1 - 7; uint8_t v[HN]; char a[16], s[32], t[16];
-	size_s(a, up); snprintf(s, sizeof s, "↑ %s/s", a); size_s(a, det_sent); snprintf(t, sizeof t, "Σ↑ %s", a);
+	int gw = MIN(w - 5 - DVW - 1, HN), uh = h / 2, ux = x + w - 1 - 8; uint8_t v[HN]; char a[16], s[32], t[16];
+	size_s(a, up); snprintf(s, sizeof s, "↑ %s/s", a); size_s(a, det_sent); snprintf(t, sizeof t, "Σ↑ %4s", a);
 	if (h >= 2) {
 		det_scale(v, gw, det_up, 10000); graph(y, x + 5, gw, uh, v, G_UP);
 		det_scale(v, gw, det_dn, 10000); graph_down(y + uh, x + 5, gw, h - uh, v, G_DN);
-		fg(N9); text(y + uh - 1, x, 4, "NET"); fg(N6); rtext(y + uh - 1, ux, DVW - 8, s); fg(N4); rtext(y + uh - 1, x + w - 1, 7, t);
+		fg(N9); text(y + uh - 1, x, 4, "NET"); fg(N6); rtext(y + uh - 1, ux, DVW - 8, s); fg(N4); rtext(y + uh - 1, x + w - 1, 7, t); // Σ: since selected
 		size_s(a, dn); snprintf(s, sizeof s, "↓ %s/s", a); fg(N6); rtext(y + uh, ux, DVW - 8, s);
+		size_s(a, det_recv); snprintf(t, sizeof t, "Σ↓ %4s", a); fg(N4); rtext(y + uh, x + w - 1, 7, t); // Σ: since selected
 	} else {
 		det_scale(v, gw, det_net, 10000); graph(y, x + 5, gw, 1, v, G_UP);
 		fg(N9); text(y, x, 4, "NET"); rw_s(s, dn, up); fg(N6); rtext(y, x + w - 1, DVW, s);
@@ -868,11 +869,11 @@ static void detail(int x, int y, int w, int h) { // Enter: the selected process 
 	if (det_n && det_fds >= 0) { snprintf(a, sizeof a, "%-4d", det_fds); field("files ", a, N6); }
 	if (p->iofd >= 0) { size_s(b, p->ior); snprintf(a, sizeof a, "%-4s", b); field("read ", a, N6); size_s(b, p->iow); snprintf(a, sizeof a, "%-4s", b); field("written ", a, N6); }
 	if (h < 5) return;
-	int gh = (h - 1) / 4, gy = y + 1, pc = MIN((int)(p->cpu + 0.5f), 100), mp = m_tot ? (int)(p->rss * 100 / m_tot) : 0;
+	int rest = h - 2, gh = rest / 3, nh = rest - 2 * gh, gy = y + 1, pc = MIN((int)(p->cpu + 0.5f), 100), mp = m_tot ? (int)(p->rss * 100 / m_tot) : 0;
 	snprintf(a, sizeof a, "%3d%%", pc); det_meter(gy, x, w, gh, "CPU", det_cpu, 100, pc, a, gt[G_USE][pc]);
-	size_s(a, p->rss); det_meter(gy + gh, x, w, gh, "MEM", det_mem, 100000000, mp, a, N4);
-	rw_s(a, p->rr, p->wr); det_graph(gy + 2 * gh, x, w, gh, "IO", det_io, 1000000, p->iofd >= 0 ? a : "");
-	det_netg(gy + 3 * gh, x, w, h - 1 - 3 * gh, p->nt, p->nr);
+	gy += gh; fg(N9); text(gy, x, 4, "MEM"); meter(gy, x + 5, w - 5 - DVW - 1, MIN(mp, 100), G_USE); size_s(a, p->rss); fg(N4); rtext(gy, x + w - 1, DVW, a); gy++; // bar only, like Avail
+	rw_s(a, p->rr, p->wr); det_graph(gy, x, w, gh, "IO", det_io, 1000000, p->iofd >= 0 ? a : ""); gy += gh;
+	det_netg(gy, x, w, nh, p->nt, p->nr);
 }
 static void draw_proc(void) {
 	Rect r = R[B_PROC]; box(B_PROC);
@@ -905,8 +906,8 @@ static void draw_proc(void) {
 	for (int k = 0; k < rows && off + k < ndl; k++) {
 		int y = iy + 1 + k, i = dl[off + k], selr = off + k == sel; P *p = &ps[i];
 		if (selr) { bg(N3); mv(y, ix); erase(iw); cur_at = 1; }
-		int fd = sel < 0 || selr ? 0 : MIN(abs(off + k - sel), rows), fn = rows * 3 / 2; // rows fade with distance from the selection
-		uint32_t c = selr ? N6 : lerp(N4, N1, fd, fn), sc = selr ? N8 : lerp(N10, N1, fd, fn); // sc: the sort column
+		int fd = selr ? 0 : MIN(abs(off + k - (sel < 0 ? off : sel)), rows); // like btop: fade with distance from the selection (the top if none) over the visible rows, to inactive N3
+		uint32_t c = selr ? N6 : lerp(N4, N3, fd, MAX(rows, 1)), sc = selr ? N10 : lerp(N10, N3, fd, MAX(rows, 1)); // sc: the sort column, bold on the selected row
 		#define COL(k_) fg(skey == (k_) ? sc : c)
 		char nm[160]; int n = 0;
 		for (int l = 1; l < ddep[off + k] && n < 120; l++) n += sprintf(nm + n, "%s", dmask[off + k] >> l & 1 ? "  " : "│ ");
