@@ -116,6 +116,7 @@ static void frame_end(void) {
 	raw("\x1b[?2026h\x1b[0m", 12);
 	Cell *b = back, *f = front;
 	for (int y = 0, h = H, w = W; y < h; y++) for (int x = 0; x < w; x++, b++, f++) {
+		if (!x && !memcmp(f, b, w * sizeof *b)) { b += w; f += w; break; } // whole row unchanged: one vectorized compare
 		if (same(f, b)) continue; // unchanged
 		int blank = b->n == 1 && b->g[0] == ' ' && b->bg == DEF && !b->at; // fg of a default blank is invisible
 		if (blank && !memcmp(f->g, b->g, 4) && f->n == 1 && f->bg == DEF && !f->at) continue;
