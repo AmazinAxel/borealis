@@ -15,6 +15,16 @@
   # The switch gets a low CPU and IO weight: on a busy host (players on a Playboard one) it yields rather than lag them
   activate = sys: "nix-env -p /nix/var/nix/profiles/system --set ${sys} && systemd-run --collect --pipe --quiet --service-type=exec --unit=nixos-switch -p CPUWeight=20 -p IOWeight=20 -E LOCALE_ARCHIVE -E NIXOS_INSTALL_BOOTLOADER ${sys}/bin/switch-to-configuration $act && /etc/deploy-gc$rb";
 in {
+  # shell aliases (NixOS's ls, ll, l, any environment.shellAliases): each an autoloaded /etc/fish/functions file running the
+  # same `alias` on first use, not an alias call per interactive start (~4ms for the three, the first loads alias.fish).
+  # Only the fish module's mkDefault copies are dropped: programs.fish.shellAliases set elsewhere still run at start and win
+  imports = [ ({ config, lib, ... }: let
+    aliases = removeAttrs (lib.filterAttrs (_: v: v != null) config.environment.shellAliases) (lib.attrNames config.programs.fish.shellFunctions);
+  in {
+    programs.fish.shellAliases = lib.mapAttrs (_: _: lib.mkOverride 999 null) aliases;
+    environment.etc = lib.mapAttrs' (n: v: lib.nameValuePair "fish/functions/${n}.fish" { text = "alias ${n} ${lib.escapeShellArg v}\n"; }) aliases;
+  }) ];
+
   # one ssh master per host for 30m, shared by every ssh of the user (nde, nsp, nix copy, interactive): a handshake +
   # login is ~1s each. Other users (root, nix-daemon) have no /run/user dir: plain connections. Keepalives drop a dead
   # master (path gone) within 15s instead of leaving new sessions hanging on it; first, before any `Match host` block
