@@ -32,6 +32,10 @@ in {
     unitConfig.RequiresMountsFor = [ "/var/lib/nixos" "/var/lib/userborn" ];
   });
 
+  # fresh tmpfs home has no nix profile dir, so home-manager activation fails at boot ("Could not find suitable profile directory")
+  systemd.tmpfiles.rules = let home = config.users.users.${user}.home; in
+    map (d: "d ${home}/${d} 0755 ${user} ${config.users.users.${user}.group} -") [ ".local" ".local/state" ".local/state/nix" ".local/state/nix/profiles" ];
+
   environment.persistence."/persist" = {
     enable = true;
     hideMounts = true;
