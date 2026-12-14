@@ -51,11 +51,13 @@ static void flush(void) {
 	for (size_t o = 0; o < on;) { ssize_t n = write(1, ob + o, on - o); if (n <= 0) break; o += n; }
 	on = 0;
 }
-static inline void raw(const char *s, size_t n) { if (on + n > sizeof ob) flush(); memcpy(ob + on, s, n); on += n; } // inline: constant n, no call
+// writes into ob check room themselves, so they copy with __builtin_memcpy: fortify can't size ob + on at compile time and
+// would turn each small constant copy into a __memcpy_chk call
+static inline void raw(const char *s, size_t n) { if (on + n > sizeof ob) flush(); __builtin_memcpy(ob + on, s, n); on += n; }
 static struct { char s[3]; uint8_t n; } d255[256]; // "0".."255" and their lengths (grad_init)
 static char *num(char *p, unsigned v) { // decimal at p (room for 10); below 256 a 4-byte copy from the table
-	if (v < 256) { memcpy(p, &d255[v], 4); return p + d255[v].n; }
-	char b[10]; int i = 10; do b[--i] = '0' + v % 10; while (v /= 10); memcpy(p, b + i, 10 - i); return p + 10 - i;
+	if (v < 256) { __builtin_memcpy(p, &d255[v], 4); return p + d255[v].n; }
+	char b[10]; int i = 10; do b[--i] = '0' + v % 10; while (v /= 10); __builtin_memcpy(p, b + i, 10 - i); return p + 10 - i;
 }
 enum { N1 = 0x3b4252, N2 = 0x434c5e, N3 = 0x4c566a, N4 = 0xd8dee9, N6 = 0xeceff4, N7 = 0x8fbcbb,
 	N8 = 0x88c0d0, N9 = 0x81a1c1, N10 = 0x5e81ac, N11 = 0xbf616a, N13 = 0xebcb8b, N14 = 0xa3be8c, N15 = 0xb48ead };
@@ -97,7 +99,7 @@ static void erase(int n) { while (n-- > 0) put(" "); }
 static void sgr(int bgnd, uint32_t c) {
 	if (c == DEF) { raw(bgnd ? "\x1b[49m" : "\x1b[39m", 5); return; }
 	if (on + 7 + 3 * 11 > sizeof ob) flush();
-	char *p = ob + on; memcpy(p, bgnd ? "\x1b[48;2;" : "\x1b[38;2;", 7);
+	char *p = ob + on; __builtin_memcpy(p, bgnd ? "\x1b[48;2;" : "\x1b[38;2;", 7);
 	p = num(p + 7, c >> 16); *p++ = ';'; p = num(p, c >> 8 & 255); *p++ = ';'; p = num(p, c & 255); *p++ = 'm'; on = p - ob;
 }
 static void frame_begin(void) {
@@ -125,7 +127,7 @@ static void frame_end(void) {
 		if (!blank && b->fg != tf) { sgr(0, b->fg); tf = b->fg; }
 		if (b->bg != tb) { sgr(1, b->bg); tb = b->bg; }
 		if (on + 4 > sizeof ob) flush();
-		memcpy(ob + on, b->g, 4); on += b->n; *f = *b; ty = y; tx = x + 1; // all 4 bytes (a constant-size copy), n of them kept
+		__builtin_memcpy(ob + on, b->g, 4); on += b->n; *f = *b; ty = y; tx = x + 1; // all 4 bytes (a constant-size copy), n of them kept
 	}
 	raw("\x1b[?2026l", 8); flush();
 }
