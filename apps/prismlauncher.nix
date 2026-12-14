@@ -14,28 +14,37 @@ in {
 
   home-manager.users.${user} = hm: let
     data = "${hm.config.xdg.dataHome}/PrismLauncher";
+    # same file HM's programs.prismlauncher.settings generates; merged below by a guarded copy of its activation
+    settings = (pkgs.formats.ini { }).generate "prismlauncher-static.cfg" { General = {
+      CloseAfterLaunch = true;
+      QuitAfterGameStop = true;
+      ShowConsoleOnError = false;
+
+      StatusBarVisible = false;
+
+      ShowGameTime = false;
+      RecordGameTime = false;
+      ShowGlobalGameTime = false;
+
+      ApplicationTheme = "Nord";
+      IconTheme = "Ore UI";
+      ConsoleFont = "Iosevka Nerd Font Mono";
+
+      Env = ''"{\"SDL_VIDEO_DRIVER\":\"wayland\"}"''; # SDL3 game window on Wayland, not XWayland (Qt-quoted JSON)
+    }; };
   in {
     programs.prismlauncher = {
       enable = true;
       package = pkgs.prismlauncher.override { jdks = [ pkgs.jdk25 ]; }; # current Minecraft only (not 8/17/21 too)
-      settings = {
-        CloseAfterLaunch = true;
-        QuitAfterGameStop = true;
-        ShowConsoleOnError = false;
-
-        StatusBarVisible = false;
-
-        ShowGameTime = false;
-        RecordGameTime = false;
-        ShowGlobalGameTime = false;
-
-        ApplicationTheme = "Nord";
-        IconTheme = "Ore UI";
-        ConsoleFont = "Iosevka Nerd Font Mono";
-
-        Env = ''"{\"SDL_VIDEO_DRIVER\":\"wayland\"}"''; # SDL3 game window on Wayland, not XWayland (Qt-quoted JSON)
-      };
     };
+    # HM's settings activation starts python (crudini) on every activation, so every boot; merging only changes
+    # the file when a line is missing, so start it only then
+    home.activation.prismlauncherConfigActivation = hm.lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+      cfg="${data}/prismlauncher.cfg"
+      mkdir -p "${data}"
+      [ -e "$cfg" ] || echo '[General]' > "$cfg"
+      grep -qFxvf "$cfg" ${settings} && run ${pkgs.crudini}/bin/crudini --merge --ini-options=nospace "$cfg" < ${settings}
+    '';
     # what programs.prismlauncher.themes.Nord writes, minus its pathIsDirectory assertion: that read the fetched
     # source during eval (import-from-derivation: every eval waits on the download, and fails where IFD is off)
     home.file = {
