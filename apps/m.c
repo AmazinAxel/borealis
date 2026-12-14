@@ -51,8 +51,12 @@ static void flush(void) {
 	for (size_t o = 0; o < on;) { ssize_t n = write(1, ob + o, on - o); if (n <= 0) break; o += n; }
 	on = 0;
 }
-static void raw(const char *s, size_t n) { if (on + n > sizeof ob) flush(); memcpy(ob + on, s, n); on += n; }
-static void rawn(unsigned v) { char b[12]; int i = 12; do b[--i] = '0' + v % 10; while (v /= 10); raw(b + i, 12 - i); }
+static inline void raw(const char *s, size_t n) { if (on + n > sizeof ob) flush(); memcpy(ob + on, s, n); on += n; } // inline: constant n, no call
+static struct { char s[3]; uint8_t n; } d255[256]; // "0".."255" and their lengths (grad_init)
+static char *num(char *p, unsigned v) { // decimal at p (room for 10); below 256 a 4-byte copy from the table
+	if (v < 256) { memcpy(p, &d255[v], 4); return p + d255[v].n; }
+	char b[10]; int i = 10; do b[--i] = '0' + v % 10; while (v /= 10); memcpy(p, b + i, 10 - i); return p + 10 - i;
+}
 enum { N1 = 0x3b4252, N2 = 0x434c5e, N3 = 0x4c566a, N4 = 0xd8dee9, N6 = 0xeceff4, N7 = 0x8fbcbb,
 	N8 = 0x88c0d0, N9 = 0x81a1c1, N10 = 0x5e81ac, N11 = 0xbf616a, N13 = 0xebcb8b, N14 = 0xa3be8c, N15 = 0xb48ead };
 #define DEF 0xff000000u // terminal default color
@@ -92,7 +96,9 @@ static void outf(const char *f, ...) {
 static void erase(int n) { while (n-- > 0) put(" "); }
 static void sgr(int bgnd, uint32_t c) {
 	if (c == DEF) { raw(bgnd ? "\x1b[49m" : "\x1b[39m", 5); return; }
-	raw(bgnd ? "\x1b[48;2;" : "\x1b[38;2;", 7); rawn(c >> 16); raw(";", 1); rawn(c >> 8 & 255); raw(";", 1); rawn(c & 255); raw("m", 1);
+	if (on + 7 + 3 * 11 > sizeof ob) flush();
+	char *p = ob + on; memcpy(p, bgnd ? "\x1b[48;2;" : "\x1b[38;2;", 7);
+	p = num(p + 7, c >> 16); *p++ = ';'; p = num(p, c >> 8 & 255); *p++ = ';'; p = num(p, c & 255); *p++ = 'm'; on = p - ob;
 }
 static void frame_begin(void) {
 	if (gw != W || gh != H) { // resized: fresh buffers, front all unsent so every cell repaints
@@ -111,18 +117,23 @@ static void frame_end(void) {
 		if (same(f, b)) continue; // unchanged
 		int blank = b->n == 1 && b->g[0] == ' ' && b->bg == DEF && !b->at; // fg of a default blank is invisible
 		if (blank && !memcmp(f->g, b->g, 4) && f->n == 1 && f->bg == DEF && !f->at) continue;
-		if (ty != y || tx != x) { raw("\x1b[", 2); rawn(y + 1); raw(";", 1); rawn(x + 1); raw("H", 1); }
+		if (ty != y || tx != x) { // cursor move
+			if (on + 2 + 2 * 11 > sizeof ob) flush();
+			char *p = ob + on; *p++ = 27; *p++ = '['; p = num(p, y + 1); *p++ = ';'; p = num(p, x + 1); *p++ = 'H'; on = p - ob;
+		}
 		if (b->at != tat) { raw("\x1b[22;27m", 9); if (b->at & 1) raw("\x1b[1m", 4); if (b->at & 2) raw("\x1b[7m", 4); tat = b->at; }
 		if (!blank && b->fg != tf) { sgr(0, b->fg); tf = b->fg; }
 		if (b->bg != tb) { sgr(1, b->bg); tb = b->bg; }
-		raw(b->g, b->n); *f = *b; ty = y; tx = x + 1;
+		if (on + 4 > sizeof ob) flush();
+		memcpy(ob + on, b->g, 4); on += b->n; *f = *b; ty = y; tx = x + 1; // all 4 bytes (a constant-size copy), n of them kept
 	}
 	raw("\x1b[?2026l", 8); flush();
 }
 enum { G_USE, G_UP, G_DN, NG };
 static uint32_t gt[NG][101];
 static uint32_t lerp(uint32_t a, uint32_t b, int t, int n) { uint32_t c = 0; for (int s = 0; s < 24; s += 8) { int x = a >> s & 255, y = b >> s & 255; c |= (uint32_t)(x + (y - x) * t / n) << s; } return c; }
-static void grad_init(void) { // nord stops at 0/33/67/100%, blended between
+static void grad_init(void) { // nord stops at 0/33/67/100%, blended between; and the 0..255 table
+	for (int v = 0; v < 256; v++) { int n = 0; if (v >= 100) d255[v].s[n++] = '0' + v / 100; if (v >= 10) d255[v].s[n++] = '0' + v / 10 % 10; d255[v].s[n++] = '0' + v % 10; d255[v].n = n; }
 	static const uint32_t st[NG][4] = {{N10, N9, N8, N6}, {N10, N9, N8, N6}, {N7, N7, N8, N6}};
 	for (int g = 0; g < NG; g++) for (int i = 0; i <= 100; i++) { int k = MIN(i * 3 / 100, 2); gt[g][i] = lerp(st[g][k], st[g][k + 1], i * 3 - k * 100, 100); }
 }
