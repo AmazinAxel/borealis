@@ -811,25 +811,25 @@ static void field(const char *sym, const char *val, uint32_t vc) { // symbol + v
 	fg(N9); outs(sym); fg(vc); outs(val); erase(MIN(2, fx_end - cx - 1));
 }
 // detail rows above the list (it keeps 5+): stats row, then cpu/mem/io/net graphs of 2 or 1 rows, or the stats row alone
-static int det_rows(int ih) { return ih >= 22 ? 9 : ih >= 12 ? 5 : ih >= 8 ? 1 : 0; } // stats, cpu, mem bar, io, net
-static u64 det_cpu[HN], det_io[HN], det_net[HN], det_up[HN], det_dn[HN], det_sent, det_recv; // histories since selected (det_n samples), bytes sent/received since
+static int det_rows(int ih) { return ih >= 20 ? 8 : ih >= 12 ? 5 : ih >= 8 ? 1 : 0; } // stats + cpu 2, mem 2, io 1, net 2; or 1 row each; or stats
+static u64 det_cpu[HN], det_mem[HN], det_io[HN], det_net[HN], det_up[HN], det_dn[HN], det_sent, det_recv; // histories since selected (det_n samples), bytes sent/received since
 static int det_fds;
 static void det_record(void) {
 	int i = det ? find(det_pid) : -1; if (i < 0) return;
 	P *p = &ps[i]; int k = det_n++ & HM;
 	if (!k && det_n == 1) det_sent = det_recv = 0;
-	det_cpu[k] = (u64)MIN(p->cpu + 0.5f, 100); det_io[k] = p->rr + p->wr; det_net[k] = p->nr + p->nt; det_up[k] = p->nt; det_dn[k] = p->nr;
+	det_cpu[k] = (u64)MIN(p->cpu + 0.5f, 100); det_mem[k] = p->rss; det_io[k] = p->rr + p->wr; det_net[k] = p->nr + p->nt; det_up[k] = p->nt; det_dn[k] = p->nr;
 	det_sent += (u64)(p->nt * dt); det_recv += (u64)(p->nr * dt);
 	char path[32]; snprintf(path, sizeof path, "/proc/%d/fd", det_pid); det_fds = -1; // open files: unreadable for other users
 	DIR *d = opendir(path); struct dirent *e;
 	if (d) { det_fds = 0; while ((e = readdir(d))) det_fds += e->d_name[0] != '.'; closedir(d); }
 }
-#define DVW 19 // value slot right of the detail graphs: one width, so the graphs line up
+#define DVW 15 // value slot (widest: net "↑ 3.2K/s Σ 12M") right of the detail graphs: one width, so the graphs line up
 static void det_scale(uint8_t *v, int gw, const u64 *hs, u64 pk) { // history since selected, scaled to its peak (pk: floor; 100 for percent)
 	for (int k = 0; k < MIN(gw, det_n); k++) pk = MAX(pk, hs[(det_n - 1 - k) & HM]);
 	for (int k = 0; k < gw; k++) { int a = gw - 1 - k; v[k] = a < det_n ? (uint8_t)(hs[(det_n - 1 - a) & HM] * 100 / pk) : 0; }
 }
-// cpu, like the cpu/gpu boxes: graph rows, then LAB ■■■■ value; a single row keeps LAB graph value
+// cpu/mem, like the cpu/gpu boxes: graph rows, then LAB ■■■■ value; a single row keeps LAB graph value
 static void det_meter(int y, int x, int w, int h, const char *lab, const u64 *hs, u64 pk, int pct, const char *val, uint32_t vc) {
 	uint8_t v[HN]; int yb = y + h - 1;
 	if (h >= 2) { int gw = MIN(w - 5, HN); det_scale(v, gw, hs, pk); graph(y, x + 5, gw, h - 1, v, G_USE); meter(yb, x + 5, w - 5 - DVW - 1, pct, G_USE); }
@@ -843,18 +843,19 @@ static void det_graph(int y, int x, int w, int h, const char *lab, const u64 *hs
 	fg(N9); text(y + h - 1, x, 4, lab); fg(N4); rtext(y + h - 1, x + w - 1, DVW, val);
 }
 // net, like the net box: upload stands on the middle, download hangs from it; one row: their sum
-static void det_netg(int y, int x, int w, int h, u64 up, u64 dn) {
-	int gw = MIN(w - 5 - DVW - 1, HN), uh = h / 2, ux = x + w - 1 - 8; uint8_t v[HN]; char a[16], s[32], t[16];
-	size_s(a, up); snprintf(s, sizeof s, "↑ %s/s", a); size_s(a, det_sent); snprintf(t, sizeof t, "Σ↑ %4s", a);
+static void det_netg(int y, int x, int w, int h, u64 up, u64 dn) { // slot: "↑   3K/s Σ 12M ", rate then egress, both fixed width
+	int gw = MIN(w - 5 - DVW - 1, HN), uh = h / 2, sx = x + w - DVW; uint8_t v[HN]; char a[16], s[48];
 	if (h >= 2) {
 		det_scale(v, gw, det_up, 10000); graph(y, x + 5, gw, uh, v, G_UP);
 		det_scale(v, gw, det_dn, 10000); graph_down(y + uh, x + 5, gw, h - uh, v, G_DN);
-		fg(N9); text(y + uh - 1, x, 4, "NET"); fg(N6); rtext(y + uh - 1, ux, DVW - 8, s); fg(N4); rtext(y + uh - 1, x + w - 1, 7, t); // Σ: since selected
-		size_s(a, dn); snprintf(s, sizeof s, "↓ %s/s", a); fg(N6); rtext(y + uh, ux, DVW - 8, s);
-		size_s(a, det_recv); snprintf(t, sizeof t, "Σ↓ %4s", a); fg(N4); rtext(y + uh, x + w - 1, 7, t); // Σ: since selected
+		fg(N9); text(y + uh - 1, x, 4, "NET");
+		for (int k = 0; k < 2; k++) { // Σ: since selected
+			int yy = y + uh - 1 + k; size_s(a, k ? dn : up); snprintf(s, sizeof s, "%s%5s/s", k ? "↓" : "↑", a); fg(N6); text(yy, sx, 8, s);
+			size_s(a, k ? det_recv : det_sent); snprintf(s, sizeof s, "Σ %s", a); fg(N4); text(yy, sx + 9, DVW - 9, s);
+		}
 	} else {
 		det_scale(v, gw, det_net, 10000); graph(y, x + 5, gw, 1, v, G_UP);
-		fg(N9); text(y, x, 4, "NET"); rw_s(s, dn, up); fg(N6); rtext(y, x + w - 1, DVW, s);
+		fg(N9); text(y, x, 4, "NET"); rw_s(s, dn, up); fg(N6); text(y, sx, DVW, s);
 	}
 }
 static void detail(int x, int y, int w, int h) { // Enter: the selected process (follows the selection), above the list; its name is the selected row
@@ -869,11 +870,11 @@ static void detail(int x, int y, int w, int h) { // Enter: the selected process 
 	if (det_n && det_fds >= 0) { snprintf(a, sizeof a, "%-4d", det_fds); field("files ", a, N6); }
 	if (p->iofd >= 0) { size_s(b, p->ior); snprintf(a, sizeof a, "%-4s", b); field("read ", a, N6); size_s(b, p->iow); snprintf(a, sizeof a, "%-4s", b); field("written ", a, N6); }
 	if (h < 5) return;
-	int rest = h - 2, gh = rest / 3, nh = rest - 2 * gh, gy = y + 1, pc = MIN((int)(p->cpu + 0.5f), 100), mp = m_tot ? (int)(p->rss * 100 / m_tot) : 0;
-	snprintf(a, sizeof a, "%3d%%", pc); det_meter(gy, x, w, gh, "CPU", det_cpu, 100, pc, a, gt[G_USE][pc]);
-	gy += gh; fg(N9); text(gy, x, 4, "MEM"); meter(gy, x + 5, w - 5 - DVW - 1, MIN(mp, 100), G_USE); size_s(a, p->rss); fg(N4); rtext(gy, x + w - 1, DVW, a); gy++; // bar only, like Avail
-	rw_s(a, p->rr, p->wr); det_graph(gy, x, w, gh, "IO", det_io, 1000000, p->iofd >= 0 ? a : ""); gy += gh;
-	det_netg(gy, x, w, nh, p->nt, p->nr);
+	int full = h >= 8, gy = y + 1, pc = MIN((int)(p->cpu + 0.5f), 100), mp = m_tot ? (int)(p->rss * 100 / m_tot) : 0; // full: graph row + bar row each, net up + down
+	snprintf(a, sizeof a, "%3d%%", pc); det_meter(gy, x, w, 1 + full, "CPU", det_cpu, 100, pc, a, gt[G_USE][pc]); gy += 1 + full;
+	size_s(a, p->rss); det_meter(gy, x, w, 1 + full, "MEM", det_mem, 100000000, MIN(mp, 100), a, N4); gy += 1 + full;
+	rw_s(a, p->rr, p->wr); det_graph(gy, x, w, 1, "IO", det_io, 1000000, p->iofd >= 0 ? a : ""); gy++;
+	det_netg(gy, x, w, 1 + full, p->nt, p->nr);
 }
 static void draw_proc(void) {
 	Rect r = R[B_PROC]; box(B_PROC);
