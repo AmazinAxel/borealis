@@ -12,8 +12,8 @@
   xdg.icons.enable = false;
   environment.stub-ld.enable = false;
   # nothing here unlocks or measures with a TPM: no tpm2 units, initrd modules or libraries
-  boot.initrd.systemd.tpm2.enable = false;
-  systemd.tpm2.enable = false;
+  boot.initrd.systemd.tpm2.enable = lib.mkDefault false; # a server that unlocks with its TPM turns these back on
+  systemd.tpm2.enable = lib.mkDefault false;
   console.enable = false; # keymap us and kernel font are the kernel's own defaults: no kbd, no vconsole setup at boot
   # oomd only acts on slices with ManagedOOM*, which nothing sets unless one of these is on: else an idle daemon at boot
   systemd.oomd.enable = lib.mkDefault (with config.systemd.oomd; enableRootSlice || enableSystemSlice || enableUserSlices);
