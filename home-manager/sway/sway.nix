@@ -74,7 +74,6 @@
           { app_id = "org.gnome.FileRoller"; } # file extraction dialogs
           { app_id = "org.gnome.gthumb"; } # image viewer
           { app_id = "xdg-desktop-portal-gtk"; } # file chooser from an app
-          { app_id = "zen-beta"; title = "Little Zen$"; } # zen popup/link windows
         ];
       };
 
