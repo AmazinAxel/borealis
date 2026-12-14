@@ -31,4 +31,10 @@
       ];
     };
   };
+  # flurry's module builds from its flake's nixpkgs.legacyPackages, a second nixpkgs evaluation per host (~0.6M
+  # thunks) of the same nixpkgs (follows): the same expression from this host's pkgs gives the same package
+  programs.flurry.package = pkgs.callPackage "${borealis.flurry}/package.nix" {
+    inherit (borealis.flurry.packages.${pkgs.stdenv.hostPlatform.system}) sideview;
+    settings = lib.filterAttrs (_: v: v != null) config.programs.flurry.settings;
+  };
 }
