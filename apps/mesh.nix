@@ -15,17 +15,22 @@
   keyed = lib.filterAttrs (_: p: p.pubkey != null) cfg.peers;
   others = lib.filterAttrs (n: _: n != name) keyed;
   hosts = lib.filterAttrs (_: p: !p.mobile) keyed;
+  otherHosts = lib.filterAttrs (n: _: n != name) hosts;
   lanSide = !isHub || hub.endpoints.mesh == null; # on a LAN: every host but a datacenter hub
   ip4 = net: p: "10.77.${toString net}.${toString p.id}";
   ip6 = net: p: "fd77:${toString net}::${toString p.id}";
-  key = "/var/lib/wireguard/key";
+  dir = "/var/lib/wireguard";
+  key = "${dir}/key";
+  networkctl = "${config.systemd.package}/bin/networkctl";
   mark = 51820; # wireguard's own udp: skips the exit route
   port = { mesh = 51820; hub = 51821; exit = 51822; };
   netdev = n: extra: { netdevConfig = { Name = n; Kind = "wireguard"; }; wireguardConfig = { PrivateKeyFile = key; FirewallMark = mark; } // extra; };
-  # keepalive holds the NAT open so the hub reaches back in (relay, phones); the exit only carries replies
-  toHub = ep: keepalive: { PublicKey = hub.pubkey; Endpoint = ep; AllowedIPs = [ "0.0.0.0/0" "::/0" ]; } // lib.optionalAttrs keepalive { PersistentKeepalive = 25; };
-  fromHub = net: peers: lib.mapAttrsToList (_: p: { PublicKey = p.pubkey; AllowedIPs = [ "${ip4 net p}/32" "${ip6 net p}/128" ]; }) peers;
-  link = extra: { linkConfig.RequiredForOnline = "no"; } // extra;
+  addrs = net: p: subnet: [ "${ip4 net p}/${if subnet then "24" else "32"}" "${ip6 net p}/${if subnet then "64" else "128"}" ];
+  # keepalive holds the NAT open so the hub reaches back in (relay, phones); the exit only carries replies. none until the hub has a key
+  toHub = ep: keepalive: lib.optional (hub.pubkey != null && ep != null)
+    ({ PublicKey = hub.pubkey; Endpoint = ep; AllowedIPs = [ "0.0.0.0/0" "::/0" ]; } // lib.optionalAttrs keepalive { PersistentKeepalive = 25; });
+  fromHub = net: peers: lib.mapAttrsToList (_: p: { PublicKey = p.pubkey; AllowedIPs = addrs net p false; }) peers;
+  link = n: extra: { matchConfig.Name = n; linkConfig.RequiredForOnline = "no"; } // extra;
   # the bare wg binary: wireguard-tools wraps both tools in a PATH of iptables, iproute2, openresolv and procps (110 MiB)
   wgBin = pkgs.runCommand "wg-${pkgs.wireguard-tools.version}" { disallowedReferences = [ pkgs.wireguard-tools ]; } "install -Dm555 ${pkgs.wireguard-tools}/bin/.wg-wrapped $out/bin/wg";
   meshConnect = pkgs.writeCBin "mesh-connect" (builtins.readFile ./mesh-connect.c);
@@ -62,48 +67,48 @@ in {
       # never blocks boot: networkd starts without the key (skips the wg netdevs), this reloads it once the key exists.
       # ordering it before networkd deadlocked: the reload waited on networkd, networkd waited on this (45s varlink timeout)
       after = [ "systemd-networkd.service" ];
-      unitConfig.RequiresMountsFor = [ "/var/lib/wireguard" ];
+      unitConfig.RequiresMountsFor = [ dir ];
       unitConfig.ConditionPathExists = "!${key}";
       path = [ wgBin ];
       serviceConfig = {
         Type = "oneshot";
-        ExecStartPost = "-${config.systemd.package}/bin/networkctl reload"; # first switch: networkd already skipped the keyless netdevs
+        ExecStartPost = "-${networkctl} reload"; # first switch: networkd already skipped the keyless netdevs
       };
       script = ''
         umask 027
-        mkdir -p /var/lib/wireguard
-        chgrp systemd-network /var/lib/wireguard # networkd reads the key as systemd-network
+        mkdir -p ${dir}
+        chgrp systemd-network ${dir} # networkd reads the key as systemd-network
         wg genkey > ${key}.new
         wg pubkey < ${key}.new > ${key}.pub
         chgrp systemd-network ${key}.new
         mv ${key}.new ${key}
       '';
     };
-    environment.persistence."/persist".directories = [{ directory = "/var/lib/wireguard"; group = "systemd-network"; mode = "0750"; }];
+    environment.persistence."/persist".directories = [{ directory = dir; group = "systemd-network"; mode = "0750"; }];
 
     systemd.network = {
       netdevs = {
         "50-wg0" = netdev "wg0" { ListenPort = port.mesh; }; # peers come from wgautomesh
         "50-wg1" = netdev "wg1" ({ RouteTable = "off"; } // lib.optionalAttrs isHub { ListenPort = port.hub; }) // {
-          wireguardPeers = if isHub then fromHub 1 others else lib.optional (hub.pubkey != null && hub.endpoints.hub != null) (toHub hub.endpoints.hub true);
+          wireguardPeers = if isHub then fromHub 1 others else toHub hub.endpoints.hub true;
         };
         "50-wgx" = netdev "wgx" (if isHub then { ListenPort = port.exit; } else { RouteTable = mark; }) // {
-          wireguardPeers = if isHub then fromHub 2 (lib.filterAttrs (_: p: !p.mobile) others) else lib.optional (hub.pubkey != null && hub.endpoints.exit != null) (toHub hub.endpoints.exit false);
+          wireguardPeers = if isHub then fromHub 2 otherHosts else toHub hub.endpoints.exit false;
         };
       };
       networks = {
-        "50-wg0" = link { matchConfig.Name = "wg0"; address = [ "${ip4 0 me}/24" ]; };
-        "50-wg1" = link { matchConfig.Name = "wg1"; address = [ "${ip4 1 me}/24" "${ip6 1 me}/64" ]; };
-        "50-wgx" = link ({ matchConfig.Name = "wgx"; } // (if isHub then {
-          address = [ "${ip4 2 me}/24" "${ip6 2 me}/64" ];
+        "50-wg0" = link "wg0" { address = [ "${ip4 0 me}/24" ]; };
+        "50-wg1" = link "wg1" { address = addrs 1 me true; };
+        "50-wgx" = link "wgx" (if isHub then {
+          address = addrs 2 me true;
         } else {
-          address = [ "${ip4 2 me}/32" "${ip6 2 me}/128" ];
+          address = addrs 2 me false;
           linkConfig = { RequiredForOnline = "no"; ActivationPolicy = "manual"; };
           routingPolicyRules = [ # wg-quick's: main table except its default route, then everything else (minus wireguard's own udp) via wgx
             { Table = "main"; SuppressPrefixLength = 0; Family = "both"; Priority = 31000; }
             { FirewallMark = mark; InvertRule = true; Table = mark; Family = "both"; Priority = 31001; }
           ];
-        }));
+        });
       };
     };
 
@@ -114,8 +119,8 @@ in {
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        ExecStart = "${config.systemd.package}/bin/networkctl up wgx";
-        ExecStop = "${config.systemd.package}/bin/networkctl down wgx";
+        ExecStart = "${networkctl} up wgx";
+        ExecStop = "${networkctl} down wgx";
       };
     };
     security.polkit.extraConfig = lib.mkIf (!isHub && config.security.polkit.enable) ''
@@ -152,8 +157,8 @@ in {
       bindsTo = wantedBy;
       after = wantedBy;
       path = lib.mkForce [ wgBin ];
-      serviceConfig.LoadCredential = [ "gossip_secret:/var/lib/wireguard/gossip" ];
-      unitConfig.ConditionPathExists = "/var/lib/wireguard/gossip"; # no secret yet (bootstrap): skip instead of a restart loop every 30s; restart wgautomesh once it exists
+      serviceConfig.LoadCredential = [ "gossip_secret:${dir}/gossip" ];
+      unitConfig.ConditionPathExists = "${dir}/gossip"; # no secret yet (bootstrap): skip instead of a restart loop every 30s; restart wgautomesh once it exists
     };
 
     networking.nat = lib.mkIf isHub {
@@ -179,7 +184,7 @@ in {
       Match host ${n}
         ProxyCommand ${meshConnect}/bin/mesh-connect %p 10000 ${ip4 0 p} ${ip4 1 p}
         ProxyUseFdpass yes
-    '') (lib.filterAttrs (_: p: !p.mobile) others)) + "Match all\n");
+    '') otherHosts) + "Match all\n");
 
     borealis.tailnet = [ "wg0" "wg1" ];
     services.openssh = {
