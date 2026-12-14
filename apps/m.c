@@ -56,7 +56,8 @@ static void rawn(unsigned v) { char b[12]; int i = 12; do b[--i] = '0' + v % 10;
 enum { N1 = 0x3b4252, N2 = 0x434c5e, N3 = 0x4c566a, N4 = 0xd8dee9, N6 = 0xeceff4, N7 = 0x8fbcbb,
 	N8 = 0x88c0d0, N9 = 0x81a1c1, N10 = 0x5e81ac, N11 = 0xbf616a, N13 = 0xebcb8b, N14 = 0xa3be8c, N15 = 0xb48ead };
 #define DEF 0xff000000u // terminal default color
-typedef struct { uint32_t fg, bg; char g[4]; uint8_t n, at; } Cell; // at: 1 bold, 2 reverse // n: glyph bytes, 0 = never sent
+typedef struct { uint32_t fg, bg; char g[4]; uint8_t n, at; } Cell; // at: 1 bold, 2 reverse // n: glyph bytes, 0 = never sent; g zero-padded
+_Static_assert(offsetof(Cell, at) == 13, "frame_end compares fg..at as one block");
 static Cell *back, *front;
 static int W, H, cx, cy, gw, gh; // gw x gh: grid size the buffers were made for
 static uint32_t cur_fg = DEF, cur_bg = DEF;
@@ -65,10 +66,14 @@ static void fg(uint32_t c) { cur_fg = c; }
 static void bg(uint32_t c) { cur_bg = c; }
 static void mv(int y, int x) { cy = y - 1; cx = x - 1; }
 static void out(const char *s, size_t n) { // utf-8 glyphs at the cursor, clipped to the grid
+	Cell *row = (unsigned)cy < (unsigned)H ? back + cy * W : 0;
 	for (size_t i = 0; i < n;) {
 		unsigned char c = s[i]; int l = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
 		if (i + l > n) break;
-		if (cx >= 0 && cx < W && cy >= 0 && cy < H) { Cell *e = &back[cy * W + cx]; e->fg = cur_fg; e->bg = cur_bg; e->at = cur_at; e->n = l; memcpy(e->g, s + i, l); }
+		if (row && (unsigned)cx < (unsigned)W) {
+			Cell *e = row + cx; e->fg = cur_fg; e->bg = cur_bg; e->at = cur_at; e->n = l;
+			e->g[0] = c; e->g[1] = l > 1 ? s[i + 1] : 0; e->g[2] = l > 2 ? s[i + 2] : 0; e->g[3] = l > 3 ? s[i + 3] : 0; // padded: frame_end compares all 4
+		}
 		cx++; i += l;
 	}
 }
@@ -91,12 +96,13 @@ static void frame_begin(void) {
 	cur_fg = cur_bg = DEF; cur_at = 0;
 }
 static void frame_end(void) {
-	static uint32_t tf, tb; static uint8_t tat; int ty = -1, tx = -1; // terminal state
-	raw("\x1b[?2026h\x1b[0m", 12); tf = tb = DEF; tat = 0;
+	uint32_t tf = DEF, tb = DEF; uint8_t tat = 0; int ty = -1, tx = -1; // terminal state
+	raw("\x1b[?2026h\x1b[0m", 12);
 	for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
 		Cell *b = &back[y * W + x], *f = &front[y * W + x];
+		if (!memcmp(f, b, offsetof(Cell, at) + 1)) continue; // unchanged: every field up to at (no padding before it)
 		int blank = b->n == 1 && b->g[0] == ' ' && b->bg == DEF && !b->at; // fg of a default blank is invisible
-		if (f->n == b->n && !memcmp(f->g, b->g, b->n) && f->bg == b->bg && f->at == b->at && (blank || f->fg == b->fg)) continue;
+		if (blank && !memcmp(f->g, b->g, 4) && f->n == 1 && f->bg == DEF && !f->at) continue;
 		if (ty != y || tx != x) { raw("\x1b[", 2); rawn(y + 1); raw(";", 1); rawn(x + 1); raw("H", 1); }
 		if (b->at != tat) { raw("\x1b[22;27m", 9); if (b->at & 1) raw("\x1b[1m", 4); if (b->at & 2) raw("\x1b[7m", 4); tat = b->at; }
 		if (!blank && b->fg != tf) { sgr(0, b->fg); tf = b->fg; }
