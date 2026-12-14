@@ -37,5 +37,7 @@
       find $out -type f -exec remove-references-to -t ${prev.python3} -t ${prev.man-db} -t ${prev.fish.doc} {} +
       sed -i 's|/nix/store/e\{32\}-[^ ]*||g' $out/nix-support/* # drop nulled propagated inputs (man-db)
     '';
+    # shtab only runs fish in its tests: the stock fish keeps it (and nixos-rebuild-ng on top of it) cached
+    pythonPackagesExtensions = prev.pythonPackagesExtensions ++ [ (_: py: { shtab = py.shtab.override { inherit (prev) fish; }; }) ];
   }) ];
 }
