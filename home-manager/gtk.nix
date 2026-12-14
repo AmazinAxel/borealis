@@ -26,6 +26,7 @@
       };
     };
     gtk4.theme = config.gtk.theme;
+    gtk2.enable = false; # no GTK 2 app anywhere in the closure, and its theme engine (murrine) is gone
   };
 
   dconf = {
