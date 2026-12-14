@@ -216,34 +216,38 @@ in {
         for h in $hosts; set i (math $i + 1); set run "$run && ln -sfn \''${$i} ${roots}/$h"; end
         set -l syss (${bh}sh -c ${rq}"$run; s=\$?; rm -f $tmp $tmp-*; [ \$s = 0 ] && echo \"\$o\"; exit \$s"${rq})
         if test (count $syss) != (count $hosts) # eval or build failed: nothing deploys
-          for h in $hosts; touch $fail/$h; end
+          for h in $hosts; true >$fail/$h; end
         else
-          for i in (seq (count $hosts))
-            set -l h $hosts[$i]
+          set -l pids # this deploy's jobs: a bare wait would also wait on the shell's other background jobs
+          set -l i 0
+          for h in $hosts
+            set i (math $i + 1)
             if test $h = ${host}
     '' + lib.optionalString remote ''
-              ${job} nix copy --from ${cache} $syss[$i] >&2 &
+              ${job} nix copy --from ${cache} $syss[$i] >&2 &; set -a pids $last_pid
     '' + ''
             else if test $h != "${toString buildHost}"
-              ${job} ${copy} $syss[$i] >&2 &
+              ${job} ${copy} $syss[$i] >&2 &; set -a pids $last_pid
             end
           end
-          wait
+          set -q pids[1]; and wait $pids
           ${bh}sudo -n /etc/deploy-gc </dev/null >&2 & # the build host's gc, beside the activations
+          set pids $last_pid
           set -l j 0
-          for i in (seq (count $hosts))
-            set -l h $hosts[$i]; set -l sys $syss[$i]
+          set i 0
+          for h in $hosts
+            set i (math $i + 1)
             test $h = ${host}; and continue
             set j (math $j + 1)
             test -e $fail/$h; and continue
-            printf '%s\n' $pws[$j] | ${job} ssh ${user}@$h "sudo -S -p ''' sh -c '${activate "$sys"}'" >&2 &
+            printf '%s\n' $pws[$j] | ${job} ssh ${user}@$h "sudo -S -p ''' sh -c '${activate "$syss[$i]"}'" >&2 &; set -a pids $last_pid
           end
-          wait
+          wait $pids
           set -q self[1]; and not test -e $fail/${host}; and echo $syss[$self]
         end
       end | $reader
       set -l st $pipestatus
-      set -q self[1]; and test $st[2] -ne 0; and touch $fail/${host}
+      set -q self[1]; and test $st[2] -ne 0; and true >$fail/${host}
       set -l bad $fail/*
       rm -r $fail
       if set -q bad[1]
