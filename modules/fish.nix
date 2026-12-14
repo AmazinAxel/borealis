@@ -141,9 +141,9 @@ in {
     gsy = "git pull --rebase -q; or return; test (git rev-list --count '@{u}..HEAD' 2>/dev/null; or echo 1) -gt 0; and git push -q"; # sync: pull, then push only if ahead (skips a no-op push round trip)
     cdp = "cd ~/Projects/\"$argv[1]\"";
     __cdp_arg = "if set -q argv[1]; cdp $argv[1]; end";
-    __proj_dirs = "for d in ~/Projects/(commandline -ct)*/; string replace ~/Projects/ '' $d; end";
+    __proj_dirs = "set -l d ~/Projects/(commandline -ct)*/; set -q d[1]; and string replace -- ~/Projects/ '' $d"; # one call, not one per dir; no match: no stdin read
     # nde [-s] [-r] [-u] [host...]: deploy those flake hosts (default: this one) to those machines, all in parallel; boot entry
-    # by default, -s switches live, -r reboots after, -u git pulls the flake repo first (no lock update, no push). No nixos-rebuild, no python:
+    # by default, -s switches live, -r reboots after, -u pulls the flake repo and updates its flake.lock first (no push). No nixos-rebuild, no python:
     # 1. every prompt first: per target its ssh master (key passphrase, host key; reused by every
     #    later step) and sudo password (checked now, kept in this function, fed over stdin at the end, never in argv), then this host's sudo
     # 2. one eval of all hosts (nixpkgs evaluated once, shared) and one build, on the build host when remote (its checkout
@@ -256,7 +256,7 @@ in {
   environment.etc."fish/functions/fetch.fish".text = "function fetch\n${builtins.replaceStrings [ "(stat " ] [ "(${pkgs.coreutils}/bin/stat " ]
     (builtins.readFile ../scripts/fetch.fish)}\nend\n";
   services.openssh.settings.PrintLastLog = false;
-  programs.fish.interactiveShellInit = lib.mkMerge [ (lib.mkAfter "set -q TMUX; or fetch") ''complete -c cdp -f -a "(__proj_dirs)"; complete -c nde -f -a "(__fish_print_hostnames)"; complete -c nde -s s -d "switch live"; complete -c nde -s r -d "reboot after"'' (lib.mkBefore ''
+  programs.fish.interactiveShellInit = lib.mkMerge [ (lib.mkAfter "set -q TMUX; or fetch") ''complete -c cdp -f -a "(__proj_dirs)"; complete -c nde -f -a "(__fish_print_hostnames)"; complete -c nde -s s -d "switch live"; complete -c nde -s r -d "reboot after"; complete -c nde -s u -d "pull, update flake.lock first"'' (lib.mkBefore ''
     set fish_greeting
     set fish_color_command ${nord.nord9}
     set fish_color_quote ${nord.nord14}
