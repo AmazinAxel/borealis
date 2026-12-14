@@ -32,6 +32,11 @@ stdenvNoCC.mkDerivation rec {
       ${lib.optionalString (tweaks != [ ]) "--tweaks " + toString tweaks} \
       --dest $out/share/themes
 
+    # sway draws only GTK 3/4: drop the shell/WM themes, their -hdpi/-xhdpi xfwm4 dirs and gtk-2.0 (needs murrine),
+    # before jdupes so no kept file ends up a link into a removed one
+    rm -r $out/share/themes/*-{hdpi,xhdpi}
+    rm -r $out/share/themes/*/{cinnamon,gnome-shell,gtk-2.0,metacity-1,plank,xfwm4}
+
     jdupes --quiet --link-soft --recurse $out/share
 
     runHook postInstall
