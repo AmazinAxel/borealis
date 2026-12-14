@@ -433,10 +433,14 @@ static void det_record(void);
 static int det_n; // samples in det_cpu/io/net
 static void close2(int fd, int iofd) { if (fd >= 0) close(fd); if (iofd >= 0) close(iofd); }
 static void pclose_(P *p) { close2(p->fd, p->iofd); }
-static void proc_name(int df, const char *pid, const char *comm, char *out) { // full program name: comm is cut at 15, so argv[0]'s basename
-	char path[32], b[256]; snprintf(path, sizeof path, "%s/cmdline", pid);       // when it extends comm or comm is a nix wrapper; wrappers
-	int fd = openat(df, path, O_RDONLY | O_CLOEXEC), n = rd(fd, b, sizeof b); if (fd >= 0) close(fd); // (.x-wrapped_) shown as x
-	char *s = strrchr(b, '/'); s = s ? s + 1 : b; size_t cl = strlen(comm);
+// full program name: comm is cut at 15, so argv[0]'s basename when it extends comm or comm is a nix wrapper; wrappers
+// (.x-wrapped_) shown as x. any other comm is the name as is, its cmdline (a read of the process's memory) left unread
+static void proc_name(int df, const char *pid, const char *comm, char *out) {
+	size_t cl = strlen(comm);
+	if (cl != 15 && comm[0] != '.') { memcpy(out, comm, cl + 1); return; }
+	char path[32], b[256]; snprintf(path, sizeof path, "%s/cmdline", pid);
+	int fd = openat(df, path, O_RDONLY | O_CLOEXEC), n = rd(fd, b, sizeof b); if (fd >= 0) close(fd);
+	char *s = strrchr(b, '/'); s = s ? s + 1 : b;
 	int arg = n > 0 && *s && !strpbrk(s, " :") && ((cl == 15 && strlen(s) > cl && !strncmp(s, comm, cl)) || comm[0] == '.');
 	snprintf(out, 64, "%s", arg ? s : comm);
 	char *w = strstr(out, "-wrapped");
