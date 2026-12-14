@@ -27,6 +27,14 @@
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
+#include <stddef.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <linux/inet_diag.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
+#include <linux/sock_diag.h>
+#include <linux/tcp.h>
 
 typedef uint64_t u64;
 #define HN 512 // history ring, ≥ widest graph
@@ -127,7 +135,7 @@ static void graph_down(int y, int x, int w, int h, const uint8_t *v, int g) { //
 	for (int r = 0; r < h; r++) {
 		int base = r * 8; mv(y + r, x);
 		for (int i = 0; i < w; i++) {
-			int l = (v[i] * h * 8 + 99) / 100 - base; l = l < 0 ? 0 : l > 8 ? 8 : l;
+			int l = 1 + (v[i] * (h * 8 - 1) + 99) / 100 - base; l = l < 0 ? 0 : l > 8 ? 8 : l;
 			fg(gt[g][(base + MAX(l, 1)) * 100 / (h * 8)]); outs(ublk[l]); // color by how far the cell reaches
 		}
 	}
@@ -135,12 +143,12 @@ static void graph_down(int y, int x, int w, int h, const uint8_t *v, int g) { //
 static void graph(int y, int x, int w, int h, const uint8_t *v, int g) { // v: w values 0..100, oldest first
 	for (int r = 0; r < h; r++) {
 		int base = (h - 1 - r) * 8; mv(y + r, x); // each cell colored by the height its top reaches: smooth, not banded per row
-		for (int i = 0; i < w; i++) { int l = (v[i] * h * 8 + 99) / 100 - base; l = l < 0 ? 0 : l > 8 ? 8 : l; fg(gt[g][(base + MAX(l, 1)) * 100 / (h * 8)]); outs(blk[l]); }
+		for (int i = 0; i < w; i++) { int l = 1 + (v[i] * (h * 8 - 1) + 99) / 100 - base; l = l < 0 ? 0 : l > 8 ? 8 : l; fg(gt[g][(base + MAX(l, 1)) * 100 / (h * 8)]); outs(blk[l]); }
 	}
 }
 static void spark(int y, int x, int w, const uint8_t *v, int g) {
 	mv(y, x);
-	for (int i = 0; i < w; i++) { int l = MIN((v[i] * 8 + 99) / 100, 8); fg(gt[g][v[i]]); outs(blk[l]); }
+	for (int i = 0; i < w; i++) { int l = 1 + (v[i] * 7 + 99) / 100; /* ▁ baseline even at 0 */ fg(gt[g][v[i]]); outs(blk[l]); }
 }
 
 static void size_s(char *b, u64 v) { // base 10, 4 cells: 812B 5.9G 512M
@@ -221,11 +229,12 @@ static void cpu_init(void) {
 // mem + disks
 static int fd_mem, fd_mounts, fd_dstat, fd_vm, fd_psi;
 static u64 sw_in, sw_out, sw_inr, sw_outr; // pages swapped in/out (cumulative), bytes per second
-static double psi_some; // /proc/pressure/memory "some" avg10, percent
+static double psi_some, psi_full, psi_some0, psi_full0; // /proc/pressure/memory avg10 some/full, percent; 0: previous tick
 static u64 m_tot, m_free, m_avail, m_cache, sw_tot, sw_free;
 typedef struct { char name[32], mnt[256], dev[32]; u64 tot, used, rr, wr, rs, ws, ioh[HN]; } Disk; // ioh: read+write per second
 static Disk dk[MAXDISK];
 static int nd;
+static int psi_on(void) { return fd_psi >= 0 && (psi_some > 0 || psi_full > 0); } // the row hides at 0/0
 static char srcs[MAXDISK][256];
 static void s_mem(void) {
 	static char b[8192]; rd(fd_mem, b, sizeof b);
@@ -239,7 +248,7 @@ static void s_mem(void) {
 	if (dt > 0) sw_inr = (u64)((in - MIN(in, sw_in)) * pagesz / dt), sw_outr = (u64)((ou - MIN(ou, sw_out)) * pagesz / dt);
 	sw_in = in; sw_out = ou;
 	char pb[256]; // pressure: share of the last 10 s some / all tasks stalled on memory
-	if (fd_psi >= 0 && rd(fd_psi, pb, sizeof pb)) { psi_some = (q = strstr(pb, "some avg10=")) ? strtod(q + 11, 0) : 0; }
+	if (fd_psi >= 0 && rd(fd_psi, pb, sizeof pb)) { psi_some0 = psi_some; psi_full0 = psi_full; psi_some = (q = strstr(pb, "some avg10=")) ? strtod(q + 11, 0) : 0; psi_full = (q = strstr(pb, "full avg10=")) ? strtod(q + 11, 0) : 0; }
 }
 static void disks_scan(void) { // block-device mounts (+ "/" even on tmpfs), first mount per device, minus excludes
 	static char b[1 << 16]; rd(fd_mounts, b, sizeof b); nd = 0;
@@ -363,14 +372,21 @@ static void s_gpu(void) {
 }
 
 // processes (kernel threads hidden)
-typedef struct { int pid, ppid, thr, kid, sib, fd, iofd; u64 ticks, rss, start, ior, iow, rr, wr; float cpu; char st, name[16], keep; } P;
+typedef struct { int pid, ppid, thr, kid, sib, fd, iofd; u64 ticks, rss, start, ior, iow, rr, wr, nr, nt; float cpu; char st, comm[16], name[64], keep; } P; // nr/nt: tcp bytes/s in/out
 static P *ps, *pp; // current, previous (both pid-ascending: /proc lists pids in order)
 static int np, npp, pcap;
-static int proc_on, io_on, pns = -2; // ns of the last process scan: skipped while the proc box is hidden
+static int proc_on, io_on, net_on, pns = -2; // ns of the last process scan: skipped while the proc box is hidden
 static int det, det_pid; // Enter: detail view of the selected process
-static uint8_t det_hist[HN];
-static int det_n; // samples in det_hist
+static void det_record(void);
+static int det_n; // samples in det_cpu/io/net
 static void pclose_(P *p) { close(p->fd); if (p->iofd >= 0) close(p->iofd); }
+static void proc_name(int df, const char *pid, const char *comm, char *out) { // comm is cut at 15 and nix wrappers show .x-wrapped: argv[0]'s basename instead
+	char path[32], b[256]; snprintf(path, sizeof path, "%s/cmdline", pid);
+	int fd = openat(df, path, O_RDONLY | O_CLOEXEC), n = rd(fd, b, sizeof b); if (fd >= 0) close(fd);
+	snprintf(out, 64, "%s", comm);
+	char *s = strrchr(b, '/'); s = s ? s + 1 : b; size_t cl = strlen(comm);
+	if (n > 0 && *s && !strpbrk(s, " :") && ((cl == 15 && strlen(s) > cl && !strncmp(s, comm, cl)) || comm[0] == '.')) snprintf(out, 64, "%s", s);
+}
 // each /proc/<pid>/stat (and io, while shown) stays open and is pread every tick (open is the expensive part:
 // a path walk per pid); a reused pid makes the old fd fail with ESRCH, so it's reopened
 static void s_proc(void) {
@@ -405,13 +421,15 @@ static void s_proc(void) {
 		if (np == pcap) { pcap = pcap ? pcap * 2 : 1024; ps = realloc(ps, pcap * sizeof *ps); pp = realloc(pp, pcap * sizeof *pp); }
 		P *p = &ps[np++];
 		p->pid = pid; p->fd = fd; p->iofd = iofd; p->ppid = atoi(f[1]); p->st = *f[0];
-		int nl = MIN((int)(r - l - 1), 15); memcpy(p->name, l + 1, nl); p->name[nl] = 0;
+		char comm[16]; int nl = MIN((int)(r - l - 1), 15); memcpy(comm, l + 1, nl); comm[nl] = 0;
 		p->ticks = strtoull(f[11], 0, 10) + strtoull(f[12], 0, 10); p->thr = atoi(f[17]);
 		p->start = strtoull(f[19], 0, 10); p->rss = strtoull(f[21], 0, 10) * pagesz;
 		int same = j >= 0 && pp[j].start == p->start;
+		if (same && !strcmp(pp[j].comm, comm)) memcpy(p->name, pp[j].name, sizeof p->name); else proc_name(df, e->d_name, comm, p->name);
+		memcpy(p->comm, comm, sizeof comm);
 		if (same && dtot) p->cpu = (p->ticks - pp[j].ticks) * 100.0f / dtot;
 		else p->cpu = life > p->start ? p->ticks * 100.0f / (float)(life - p->start) / ncpu : 0; // first sight: lifetime average
-		p->ior = p->iow = p->rr = p->wr = 0;
+		p->ior = p->iow = p->rr = p->wr = p->nr = p->nt = 0;
 		if (io_on || (det && pid == det_pid)) { // disk bytes; other users' processes are unreadable without root (-2: don't retry)
 			if (p->iofd == -1) { char path[32]; snprintf(path, sizeof path, "%s/io", e->d_name); p->iofd = openat(df, path, O_RDONLY | O_CLOEXEC); if (p->iofd < 0) p->iofd = -2; }
 			char io[512]; char *q;
@@ -420,21 +438,92 @@ static void s_proc(void) {
 				if (same && dt > 0 && pp[j].ior) { p->rr = (u64)((p->ior - MIN(p->ior, pp[j].ior)) / dt); p->wr = (u64)((p->iow - MIN(p->iow, pp[j].iow)) / dt); }
 			}
 		}
-		if (det && pid == det_pid) { det_hist[det_n++ & HM] = (uint8_t)MIN(p->cpu + 0.5f, 100); det_seen = 1; }
+		if (det && pid == det_pid) det_seen = 1;
 	}
 	while (j0 < npp) pclose_(&pp[j0++]);
 	int *kt = kp; kp = kn; kn = kt; nkp = nkn;
 	if (det && !det_seen) det = 0; // the process exited
 }
+// per-process network: tcp byte counters of every socket (sock_diag, no root), loopback skipped; owners found through
+// /proc/<pid>/fd (own processes only) when an unknown socket moves data, then cached. udp (quic) has no counters
+typedef struct { unsigned ino; int pid; u64 rx, tx, drx, dtx; } Sk; // pid: -1 unknown, 0 not ours
+static Sk *sk, *skp; // current, previous (inode-ascending)
+static int nsk, nskp, skcap, skpcap, fd_diag = -1, sk_ns = -2;
+static int find(int pid);
+static int skcmp(const void *a, const void *b) { unsigned x = ((const Sk *)a)->ino, y = ((const Sk *)b)->ino; return (x > y) - (x < y); }
+static int loopback(int fam, const void *addr) {
+	const uint8_t *b = addr; static const uint8_t one[16] = {[15] = 1}, v4[12] = {[10] = 0xff, [11] = 0xff};
+	return fam == AF_INET ? b[0] == 127 : !memcmp(b, one, 16) || (!memcmp(b, v4, 12) && b[12] == 127);
+}
+static void sk_dump(int fam) {
+	struct { struct nlmsghdr nh; struct inet_diag_req_v2 r; } q = {{sizeof q, SOCK_DIAG_BY_FAMILY, NLM_F_REQUEST | NLM_F_DUMP, 0, 0},
+		{.sdiag_family = fam, .sdiag_protocol = IPPROTO_TCP, .idiag_ext = 1 << (INET_DIAG_INFO - 1), .idiag_states = ~0u}};
+	if (send(fd_diag, &q, sizeof q, 0) < 0) return;
+	static char b[1 << 16];
+	for (;;) {
+		int n = (int)recv(fd_diag, b, sizeof b, 0); if (n <= 0) return;
+		for (int o = 0; o + (int)sizeof(struct nlmsghdr) <= n;) {
+			struct nlmsghdr *h = (void *)(b + o); int hl = (int)h->nlmsg_len;
+			if (hl < (int)sizeof *h || o + hl > n || h->nlmsg_type == NLMSG_DONE || h->nlmsg_type == NLMSG_ERROR) return;
+			o += (hl + 3) & ~3;
+			struct inet_diag_msg *m = (void *)((char *)h + NLMSG_HDRLEN);
+			if (hl < (int)(NLMSG_HDRLEN + sizeof *m) || !m->idiag_inode || loopback(fam, m->id.idiag_src)) continue;
+			for (char *ap = (char *)(m + 1), *ae = (char *)h + hl; ap + sizeof(struct rtattr) <= ae;) {
+				struct rtattr *a = (void *)ap; int al = a->rta_len; if (al < (int)sizeof *a || ap + al > ae) break;
+				size_t pl = al - sizeof *a;
+				if (a->rta_type == INET_DIAG_INFO && pl >= offsetof(struct tcp_info, tcpi_bytes_received) + 8) {
+					struct tcp_info ti; memset(&ti, 0, sizeof ti); memcpy(&ti, ap + sizeof *a, MIN(pl, sizeof ti));
+					if (nsk == skcap) skcap = skcap ? skcap * 2 : 256, sk = realloc(sk, skcap * sizeof *sk);
+					sk[nsk++] = (Sk){m->idiag_inode, -1, ti.tcpi_bytes_received, ti.tcpi_bytes_acked, 0, 0};
+				}
+				ap += (al + 3) & ~3;
+			}
+		}
+	}
+}
+static void sk_owners(void) { // inode → pid from every readable /proc/<pid>/fd
+	for (int i = 0; i < nsk; i++) if (sk[i].pid < 0) sk[i].pid = 0;
+	char path[32], l[64];
+	for (int i = 0; i < np; i++) {
+		snprintf(path, sizeof path, "/proc/%d/fd", ps[i].pid);
+		int dfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC); if (dfd < 0) continue;
+		DIR *d = fdopendir(dfd); struct dirent *e; if (!d) { close(dfd); continue; }
+		while ((e = readdir(d))) {
+			ssize_t n = readlinkat(dfd, e->d_name, l, sizeof l - 1); if (n < 9 || memcmp(l, "socket:[", 8)) continue;
+			l[n] = 0; Sk key = {.ino = (unsigned)strtoul(l + 8, 0, 10)}, *s = bsearch(&key, sk, nsk, sizeof *sk, skcmp);
+			if (s && !s->pid) s->pid = ps[i].pid;
+		}
+		closedir(d);
+	}
+}
+static void s_pnet(void) {
+	if (fd_diag == -1 && (fd_diag = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_SOCK_DIAG)) < 0) fd_diag = -2;
+	if (fd_diag < 0) return;
+	Sk *t = skp; skp = sk; sk = t; int c = skpcap; skpcap = skcap; skcap = c; nskp = nsk; nsk = 0;
+	int fresh = sk_ns != ns - 1, need = 0; sk_ns = ns; // fresh: previous counters stale, this tick is the baseline
+	sk_dump(AF_INET); sk_dump(AF_INET6); qsort(sk, nsk, sizeof *sk, skcmp);
+	for (int i = 0, j = 0; i < nsk; i++) {
+		Sk *s = &sk[i]; while (j < nskp && skp[j].ino < s->ino) j++;
+		s->drx = s->rx; s->dtx = s->tx; // new socket: everything it moved is new
+		if (j < nskp && skp[j].ino == s->ino) { s->pid = skp[j].pid; s->drx -= MIN(s->rx, skp[j].rx); s->dtx -= MIN(s->tx, skp[j].tx); }
+		if (fresh) s->drx = s->dtx = 0;
+		if ((s->drx || s->dtx) && s->pid < 0) need = 1;
+	}
+	if (need) sk_owners();
+	for (int i = 0; dt > 0 && i < nsk; i++) {
+		Sk *s = &sk[i]; int k = s->pid > 0 && (s->drx || s->dtx) ? find(s->pid) : -1; if (k < 0) continue;
+		ps[k].nr += (u64)(s->drx / dt); ps[k].nt += (u64)(s->dtx / dt);
+	}
+}
 
 static void sample(void) {
 	double t = now_s(); dt = ns ? t - last_t : 0; last_t = t;
-	s_cpu(); s_mem(); s_disks(); s_net(); if (gpu) s_gpu(); if (proc_on) s_proc();
+	s_cpu(); s_mem(); s_disks(); s_net(); if (gpu) s_gpu(); if (proc_on) { s_proc(); if (net_on || det) s_pnet(); det_record(); }
 	ns++;
 }
 
 // ── process list view ───────────────────────────────────────────────────────────────────────────────
-enum { K_NAME, K_THR, K_TIME, K_IO, K_MEM, K_CPU, NK };
+enum { K_NAME, K_THR, K_TIME, K_IO, K_NET, K_MEM, K_CPU, NK };
 static int skey = K_CPU, srev, tree, sel = -1, off, sel_pid, filtering, prompt;
 static const struct { int n; const char *name; } sigs[] = {{SIGHUP, "HUP"}, {SIGINT, "INT"}, {SIGQUIT, "QUIT"}, {SIGKILL, "KILL"},
 	{SIGUSR1, "USR1"}, {SIGUSR2, "USR2"}, {SIGTERM, "TERM"}, {SIGCONT, "CONT"}, {SIGSTOP, "STOP"}, {SIGTSTP, "TSTP"}};
@@ -449,6 +538,7 @@ static int cmp(const void *a, const void *b) {
 	case K_THR: c = (x->thr > y->thr) - (x->thr < y->thr); break;
 	case K_TIME: c = (x->ticks > y->ticks) - (x->ticks < y->ticks); break;
 	case K_IO: c = (x->rr + x->wr > y->rr + y->wr) - (x->rr + x->wr < y->rr + y->wr); break;
+	case K_NET: c = (x->nr + x->nt > y->nr + y->nt) - (x->nr + x->nt < y->nr + y->nt); break;
 	case K_MEM: c = (x->rss > y->rss) - (x->rss < y->rss); break;
 	case K_CPU: c = (x->cpu > y->cpu) - (x->cpu < y->cpu); break;
 	}
@@ -514,7 +604,7 @@ static int fits(unsigned s) {
 }
 static int core_cell(void) { int d = 1; for (int n = ncpu - 1; n >= 10; n /= 10) d++; return 1 + d + 1 + 3 + 1 + 4; } // C12 ▁▂▃ 100%
 static int core_rows(int w) { int cols = MAX(1, MIN(ncpu, (w + 1) / (core_cell() + 1))); return (ncpu + cols - 1) / cols; }
-static int mem_rows(void) { return 1 + (sw_tot ? 2 : 0) + (fd_psi >= 0); } // avail, swap + its io, pressure
+static int mem_rows(void) { return 1 + (sw_tot ? 2 : 0) + psi_on(); } // avail, swap + its io, pressure
 static void layout(void) {
 	unsigned s = conf & avail;
 	int order[4] = {B_PROC, B_NET, B_GPU, B_MEM}, k = 0, o[5];
@@ -632,13 +722,18 @@ static void draw_mem(void) {
 	Rect r = R[B_MEM]; box(B_MEM);
 	int ix = r.x + 1, iy = r.y + 1, iw = r.w - 2, ih = r.h - 2, side = iw >= 48 && nd, mw = side ? iw / 2 : iw;
 	int nm = MIN(mem_rows(), ih), y = iy; // priority: avail, pressure, swap, swap traffic
-	int psi = fd_psi >= 0 && nm > 1, swp = sw_tot && nm > 1 + psi, swio = sw_tot && nm > 2 + psi; char a[16], b[16], s[48];
+	int psi = psi_on() && nm > 1, swp = sw_tot && nm > 1 + psi, swio = sw_tot && nm > 2 + psi; char a[16], b[16], s[48];
 	mem_line(y++, ix, mw, "Avail", m_avail, m_tot);
 	if (swp) mem_line(y++, ix, mw, "Swap", sw_tot - sw_free, sw_tot);
 	if (swio) { size_s(a, sw_inr); size_s(b, sw_outr); snprintf(s, sizeof s, "in %s/s  out %s/s", a, b); fg(sw_inr + sw_outr ? N13 : N4); text(y++, ix + 6, mw - 6, s); }
-	if (psi) {
-		fg(N9); text(y, ix, 5, "PSI"); if (mw > 12) meter(y, ix + 6, mw - 12, (int)MIN(psi_some + 0.5, 100), G_USE);
-		snprintf(s, sizeof s, "%.1f%%", psi_some); fg(psi_some >= 10 ? N11 : psi_some > 0 ? N13 : N4); rtext(y, ix + mw - 1, 5, s); y++;
+	if (psi) { // pressure avg10, some (any task stalled) / full (all stalled), arrow: trend since the last tick
+		double v[2] = {psi_some, psi_full}, o[2] = {psi_some0, psi_full0}; int xx = ix;
+		fg(N9); text(y, xx, 5, "PSI"); xx += 6;
+		for (int k = 0; k < 2; k++) {
+			snprintf(s, sizeof s, "%s%s%5.1f%%", k ? "full " : "some ", v[k] > o[k] ? "↑" : v[k] < o[k] ? "↓" : " ", v[k]);
+			fg(v[k] >= 10 ? N11 : v[k] > 0 ? N13 : N4); xx += text(y, xx, ix + mw - xx, s) + 2;
+		}
+		y++;
 	}
 	if (!nd) return;
 	int dx = ix, dy, dw = iw, dh;
@@ -649,7 +744,7 @@ static void draw_mem(void) {
 		Disk *d = &dk[i]; char u[16], t[16], a[16], rt[64]; size_s(u, d->used); size_s(t, d->tot);
 		int pct = d->tot ? (int)(d->used * 100 / d->tot) : 0;
 		if (two) { // name, io graph (read+write per second), rate, size / usage meter, used
-			if (d->rr || d->wr) { size_s(a, d->rr + d->wr); snprintf(rt, sizeof rt, "↕ %s  %s", a, t); } else snprintf(rt, sizeof rt, "%s", t);
+			a[0] = 0; if (d->rr || d->wr) size_s(a, d->rr + d->wr); snprintf(rt, sizeof rt, "↕%5s  %4s", a, t); // fixed width: the graph never shifts
 			int rw = cells(rt), nw = MIN(cells(d->name), MAX(1, dw / 3)), spw = MIN(dw - nw - rw - 2, HN);
 			fg(N7); text(y, dx, nw, d->name); fg(N4); rtext(y, dx + dw - 1, dw, rt);
 			if (spw >= 4) {
@@ -697,51 +792,73 @@ static void hms(char *s, u64 t) { // seconds: 42s 3:07 1:02:03 4d
 	if (t < 60) sprintf(s, "%us", (unsigned)t); else if (t < 3600) sprintf(s, "%u:%02u", (unsigned)t / 60, (unsigned)t % 60);
 	else if (t < 86400) sprintf(s, "%u:%02u:%02u", (unsigned)t / 3600, (unsigned)t / 60 % 60, (unsigned)t % 60); else sprintf(s, "%ud", (unsigned)(t / 86400));
 }
-static int fx_end; // right edge for field()
-static void field(const char *sym, const char *val, uint32_t vc) { // symbol + value, skipped when it would cross fx_end
-	if (cx + 1 + cells(sym) + cells(val) > fx_end) return;
-	fg(N9); outs(sym); fg(vc); outs(val); outs("  ");
+static int fx0, fx_end, fy, fy_end; // field() flow area: columns fx0..fx_end-1, rows fy..fy_end-1
+static void field(const char *sym, const char *val, uint32_t vc) { // symbol + value, wraps to the next row, skipped when out of room
+	int n = cells(sym) + cells(val);
+	if (cx + 1 + n > fx_end) { if (cx + 1 == fx0 || fy + 1 >= fy_end) return; mv(++fy, fx0); if (fx0 + n > fx_end) return; }
+	fg(N9); outs(sym); fg(vc); outs(val); erase(MIN(2, fx_end - cx - 1));
+}
+static int det_rows(int ih) { return ih >= 22 ? 6 : ih >= 12 ? 3 : ih >= 8 ? 1 : 0; } // detail rows above the list: it keeps 5+
+static u64 det_cpu[HN], det_io[HN], det_net[HN]; // histories since selected, det_n samples
+static void det_record(void) {
+	int i = det ? find(det_pid) : -1; if (i < 0) return;
+	P *p = &ps[i]; int k = det_n++ & HM;
+	det_cpu[k] = (u64)MIN(p->cpu + 0.5f, 100); det_io[k] = p->rr + p->wr; det_net[k] = p->nr + p->nt;
+}
+static void det_graph(int y, int x, int w, int h, const char *lab, const u64 *hs, u64 pk) { // label, history scaled to its peak (pk: floor)
+	int gw = MIN(w - 4, HN); if (gw < 2 || h < 1) return;
+	uint8_t v[HN];
+	for (int k = 0; k < MIN(gw, det_n); k++) pk = MAX(pk, hs[(det_n - 1 - k) & HM]);
+	for (int k = 0; k < gw; k++) { int a = gw - 1 - k; v[k] = a < det_n ? (uint8_t)(hs[(det_n - 1 - a) & HM] * 100 / pk) : 0; }
+	fg(N9); text(y, x, 3, lab); graph(y, x + 4, gw, h, v, G_USE);
 }
 static void detail(int x, int y, int w, int h) { // Enter: the selected process (follows the selection), above the list
 	static int upid; static char user[33];
 	int i = find(det_pid); if (i < 0) return;
-	P *p = &ps[i]; char a[32], b[16], c[16], st[2] = {p->st, 0};
+	P *p = &ps[i]; char a[48], b[16], c[16];
 	if (upid != det_pid) { // owner once per process
 		upid = det_pid; char path[32]; struct stat sb; snprintf(path, sizeof path, "/proc/%d", det_pid); user[0] = 0;
 		if (!stat(path, &sb)) { struct passwd *pw = getpwuid(sb.st_uid); if (pw) snprintf(user, sizeof user, "%s", pw->pw_name); else snprintf(user, sizeof user, "%u", sb.st_uid); }
 	}
-	fx_end = x + w; mv(y, x);
-	snprintf(a, sizeof a, "%d", p->pid); field("pid ", a, N6);
+	int dx = x, dw = w;
+	if (h >= 3 && w >= 50) { // graphs left, data right
+		dw = MIN(MAX(28, w * 2 / 5), w - 21); int lw = w - dw - 1, gh = h / 3;
+		det_graph(y, x, lw, gh, "CPU", det_cpu, 100);
+		det_graph(y + gh, x, lw, gh, "IO", det_io, 1000000);
+		det_graph(y + 2 * gh, x, lw, h - 2 * gh, "NET", det_net, 10000);
+		fg(N3); mv(y - 1, x + lw); outs("┬"); for (int r = 0; r < h; r++) { mv(y + r, x + lw); outs("│"); } mv(y + h, x + lw); outs("┴");
+		dx = x + lw + 1;
+	}
+	fx0 = dx; fx_end = dx + dw; fy = y; fy_end = y + h;
+	cur_at = 1; fg(N7); int nc = text(y, dx, dw, p->name); cur_at = 0;
+	if (p->st != 'S') { snprintf(a, sizeof a, " (%c)", p->st); fg(N6); nc += text(y, dx + nc, dw - nc, a); }
+	if (h > 1) mv(++fy, dx); else mv(y, dx + nc + 2);
 	if (user[0]) field("", user, N7);
-	if (p->st != 'S') field("", st, N6);
-	snprintf(a, sizeof a, "%.1f%%", p->cpu); field("cpu ", a, gt[G_USE][MIN((int)(p->cpu + 0.5f), 100)]);
-	size_s(a, p->rss); field("mem ", a, N6);
-	snprintf(a, sizeof a, "%d", p->thr); field("thr ", a, N6);
-	hms(a, p->ticks / hz); field("time ", a, N6);
-	hms(a, upt > (double)p->start / hz ? (u64)(upt - (double)p->start / hz) : 0); field("age ", a, N6);
-	if (p->iofd >= 0) {
-		size_s(b, p->rr); size_s(c, p->wr); snprintf(a, sizeof a, "%s/s %s/s", b, c); field("r/w ", a, N6);
-		size_s(b, p->ior); size_s(c, p->iow); snprintf(a, sizeof a, "%s %s", b, c); field("Σ ", a, N4);
-	}
-	int pi = find(p->ppid); snprintf(a, sizeof a, "%d %s", p->ppid, pi >= 0 ? ps[pi].name : ""); field("parent ", a, N4);
-	if (h > 1) { // cpu history since selected
-		uint8_t v[HN]; int gw = MIN(w, HN);
-		for (int k = 0; k < gw; k++) { int a2 = gw - 1 - k; v[k] = a2 < det_n ? det_hist[(det_n - 1 - a2) & HM] : 0; }
-		graph(y + 1, x, gw, h - 1, v, G_USE);
-	}
+	snprintf(a, sizeof a, "%5.1f%%", p->cpu); field("cpu ", a, gt[G_USE][MIN((int)(p->cpu + 0.5f), 100)]);
+	size_s(b, p->rss); snprintf(a, sizeof a, "%4s", b); field("mem ", a, N6);
+	snprintf(a, sizeof a, "%3d", p->thr); field("thr ", a, N6);
+	if (p->iofd >= 0) { size_s(b, p->rr); size_s(c, p->wr); snprintf(a, sizeof a, "r %4s w %4s", b, c); field("io ", a, N6); }
+	size_s(b, p->nr); size_s(c, p->nt); snprintf(a, sizeof a, "↓%4s ↑%4s", b, c); field("net ", a, N6);
+	hms(b, p->ticks / hz); snprintf(a, sizeof a, "%5s", b); field("time ", a, N6);
+	hms(b, upt > (double)p->start / hz ? (u64)(upt - (double)p->start / hz) : 0); field("age ", b, N6);
+	if (p->iofd >= 0) { size_s(b, p->ior); size_s(c, p->iow); snprintf(a, sizeof a, "%s %s", b, c); field("Σ ", a, N4); }
+	int pi = find(p->ppid); if (pi >= 0) field("parent ", ps[pi].name, N4);
 }
 static void draw_proc(void) {
 	Rect r = R[B_PROC]; box(B_PROC);
 	int ix = r.x + 1, iy = r.y + 1, iw = r.w - 2, ih = r.h - 2;
 	char s[96]; int xe = r.x + r.w - 2;
 	if (det) { // detail on top when the list keeps 5+ rows
-		int dh = ih >= 20 ? 4 : ih >= 8 ? 1 : 0; // stats line, plus a cpu graph when tall
-		if (dh) { detail(ix, iy, iw, dh); hsep(r, iy + dh); iy += dh + 1; ih -= dh + 1; }
+		int dh = det_rows(ih); // graphs + data, or one data line
+		if (dh) { hsep(r, iy + dh); detail(ix, iy, iw, dh); iy += dh + 1; ih -= dh + 1; }
 	}
 	int rows = ih - 1;
-	int io = iw >= 57, thr = iw >= 50, tm = iw >= 45;
-	int nw = iw - 12 - (io ? 6 : 0) - (tm ? 6 : 0) - (thr ? 5 : 0);
-	if (io != io_on) io_on = io; // column appears: rates fill in from the next tick
+	int nw = iw - 12, thr = 0, tm = 0, io = 0, net = 0; // optional columns only while the name keeps 20 cells
+	if (nw - 6 >= 20) io = 1, nw -= 6;
+	if (nw - 6 >= 20) net = 1, nw -= 6;
+	if (nw - 6 >= 20) tm = 1, nw -= 6;
+	if (nw - 5 >= 20) thr = 1, nw -= 5;
+	io_on = io; net_on = net; // a column appears: rates fill in from the next tick
 	int x = ix + nw;
 	// headers: symbols, the sort column bright with its direction
 	#define HDR(k, w_, sym) do { snprintf(s, sizeof s, "%s%s", sym, skey == (k) ? (srev ? "▴" : "▾") : ""); fg(skey == (k) ? N6 : N9); rtext(iy, x + (w_), (w_), s); } while (0)
@@ -749,6 +866,7 @@ static void draw_proc(void) {
 	if (thr) { HDR(K_THR, 4, "Thr"); x += 5; }
 	if (tm) { HDR(K_TIME, 5, "Time"); x += 6; }
 	if (io) { HDR(K_IO, 5, "IO/s"); x += 6; }
+	if (net) { HDR(K_NET, 5, "Net"); x += 6; }
 	HDR(K_MEM, 5, "Mem"); x += 6;
 	HDR(K_CPU, 5, "CPU%");
 	#undef HDR
@@ -770,6 +888,7 @@ static void draw_proc(void) {
 		if (thr) { snprintf(s, sizeof s, "%d", p->thr); rtext(y, x + 4, 4, s); x += 5; }
 		if (tm) { hms(s, p->ticks / hz); if (cells(s) > 5) snprintf(s, sizeof s, "%uh", (unsigned)(p->ticks / hz / 3600)); rtext(y, x + 5, 5, s); x += 6; }
 		if (io) { if (p->rr + p->wr) { size_s(s, p->rr + p->wr); rtext(y, x + 5, 5, s); } x += 6; }
+		if (net) { if (p->nr + p->nt) { size_s(s, p->nr + p->nt); rtext(y, x + 5, 5, s); } x += 6; }
 		size_s(s, p->rss); rtext(y, x + 5, 5, s); x += 6;
 		int pc = (int)(p->cpu + 0.5f); fg(selr ? N6 : gt[G_USE][MIN(pc, 100)]);
 		snprintf(s, sizeof s, p->cpu < 9.95f ? "%.1f" : "%.0f", p->cpu); rtext(y, x + 5, 5, s);
@@ -855,7 +974,7 @@ static int key(const char *b, int n) { // returns 0 to quit
 			if (c == 'y' && sel >= 0) kill(sel_pid, prompt);
 			prompt = 0; continue;
 		}
-		int k = seq ? seq : c, rows = MAX(1, R[B_PROC].h - 3 - (det ? 5 : 0));
+		int k = seq ? seq : c, dh = det ? det_rows(R[B_PROC].h - 2) : 0, rows = MAX(1, R[B_PROC].h - 3 - (dh ? dh + 1 : 0));
 		switch (k) {
 		case 'q': case 3: return 0;
 		case '1': case '2': case '3': case '4': case '5': {
