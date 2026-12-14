@@ -125,17 +125,17 @@ static void meter(int y, int x, int w, int pct, int g) {
 static const char *const ublk[9] = {" ", "▔", "🮂", "🮃", "▀", "🮄", "🮅", "🮆", "█"}; // upper eighths (U+1FB82..86: legacy computing)
 static void graph_down(int y, int x, int w, int h, const uint8_t *v, int g) { // hangs from the top row: upper blocks, background stays transparent
 	for (int r = 0; r < h; r++) {
-		int base = r * 8; mv(y + r, x); fg(gt[g][h > 1 ? r * 100 / (h - 1) : 60]);
+		int base = r * 8; mv(y + r, x);
 		for (int i = 0; i < w; i++) {
 			int l = (v[i] * h * 8 + 99) / 100 - base; l = l < 0 ? 0 : l > 8 ? 8 : l;
-			outs(ublk[l]);
+			fg(gt[g][(base + MAX(l, 1)) * 100 / (h * 8)]); outs(ublk[l]); // color by how far the cell reaches
 		}
 	}
 }
 static void graph(int y, int x, int w, int h, const uint8_t *v, int g) { // v: w values 0..100, oldest first
 	for (int r = 0; r < h; r++) {
-		int base = (h - 1 - r) * 8; mv(y + r, x); fg(gt[g][h > 1 ? (h - 1 - r) * 100 / (h - 1) : 60]);
-		for (int i = 0; i < w; i++) { int l = (v[i] * h * 8 + 99) / 100 - base; l = l < 0 ? 0 : l > 8 ? 8 : l; outs(blk[l]); }
+		int base = (h - 1 - r) * 8; mv(y + r, x); // each cell colored by the height its top reaches: smooth, not banded per row
+		for (int i = 0; i < w; i++) { int l = (v[i] * h * 8 + 99) / 100 - base; l = l < 0 ? 0 : l > 8 ? 8 : l; fg(gt[g][(base + MAX(l, 1)) * 100 / (h * 8)]); outs(blk[l]); }
 	}
 }
 static void spark(int y, int x, int w, const uint8_t *v, int g) {
@@ -219,7 +219,9 @@ static void cpu_init(void) {
 }
 
 // mem + disks
-static int fd_mem, fd_mounts, fd_dstat;
+static int fd_mem, fd_mounts, fd_dstat, fd_vm, fd_psi;
+static u64 sw_in, sw_out, sw_inr, sw_outr; // pages swapped in/out (cumulative), bytes per second
+static double psi_some; // /proc/pressure/memory "some" avg10, percent
 static u64 m_tot, m_free, m_avail, m_cache, sw_tot, sw_free;
 typedef struct { char name[32], mnt[256], dev[32]; u64 tot, used, rr, wr, rs, ws, ioh[HN]; } Disk; // ioh: read+write per second
 static Disk dk[MAXDISK];
@@ -232,6 +234,12 @@ static void s_mem(void) {
 	for (char *p = b; p && *p; p = strchr(p, '\n'), p = p ? p + 1 : 0)
 		for (unsigned i = 0; i < sizeof f / sizeof *f; i++)
 			if (!strncmp(p, f[i].k, strlen(f[i].k))) *f[i].v = strtoull(p + strlen(f[i].k), 0, 10) * 1024;
+	static char v[1 << 14]; rd(fd_vm, v, sizeof v); char *q; // swap traffic, in pages
+	u64 in = (q = strstr(v, "\npswpin ")) ? strtoull(q + 8, 0, 10) : 0, ou = (q = strstr(v, "\npswpout ")) ? strtoull(q + 9, 0, 10) : 0;
+	if (dt > 0) sw_inr = (u64)((in - MIN(in, sw_in)) * pagesz / dt), sw_outr = (u64)((ou - MIN(ou, sw_out)) * pagesz / dt);
+	sw_in = in; sw_out = ou;
+	char pb[256]; // pressure: share of the last 10 s some / all tasks stalled on memory
+	if (fd_psi >= 0 && rd(fd_psi, pb, sizeof pb)) { psi_some = (q = strstr(pb, "some avg10=")) ? strtod(q + 11, 0) : 0; }
 }
 static void disks_scan(void) { // block-device mounts (+ "/" even on tmpfs), first mount per device, minus excludes
 	static char b[1 << 16]; rd(fd_mounts, b, sizeof b); nd = 0;
@@ -487,7 +495,6 @@ static void build(void) {
 
 // ── layout ──────────────────────────────────────────────────────────────────────────────────────────
 enum { B_CPU, B_MEM, B_NET, B_PROC, B_GPU, NB };
-static const char *const bname[NB] = {"cpu", "mem", "net", "proc", "gpu"}, *const sup[NB] = {"¹", "²", "³", "⁴", "⁵"};
 typedef struct { int x, y, w, h; } Rect;
 static Rect R[NB];
 static unsigned conf = 0xf, shown, avail = 0xf; // gpu starts hidden: 5 shows it
@@ -507,7 +514,7 @@ static int fits(unsigned s) {
 }
 static int core_cell(void) { int d = 1; for (int n = ncpu - 1; n >= 10; n /= 10) d++; return 1 + d + 1 + 3 + 1 + 4; } // C12 ▁▂▃ 100%
 static int core_rows(int w) { int cols = MAX(1, MIN(ncpu, (w + 1) / (core_cell() + 1))); return (ncpu + cols - 1) / cols; }
-static int mem_rows(void) { return 4 + (sw_tot > 0); }
+static int mem_rows(void) { return 1 + (sw_tot ? 2 : 0) + (fd_psi >= 0); } // avail, swap + its io, pressure
 static void layout(void) {
 	unsigned s = conf & avail;
 	int order[4] = {B_PROC, B_NET, B_GPU, B_MEM}, k = 0, o[5];
@@ -543,7 +550,7 @@ static void box(int b) {
 	mv(r.y, r.x); outs("┌"); hl(r.w - 2); outs("┐");
 	for (int y = r.y + 1; y < r.y + r.h - 1; y++) { mv(y, r.x); outs("│"); mv(y, r.x + r.w - 1); outs("│"); }
 	mv(r.y + r.h - 1, r.x); outs("└"); hl(r.w - 2); outs("┘");
-	mv(r.y, r.x + 2); fg(N10); outs(sup[b]); fg(N7); cur_at = 1; outs(bname[b]); cur_at = 0;
+	(void)b; // no titles
 }
 static void vsep(Rect r, int x) { fg(N3); mv(r.y, x); outs("┬"); for (int y = r.y + 1; y < r.y + r.h - 1; y++) { mv(y, x); outs("│"); } mv(r.y + r.h - 1, x); outs("┴"); }
 static void hsep(Rect r, int y) { fg(N3); mv(y, r.x); outs("├"); hl(r.w - 2); outs("┤"); }
@@ -554,19 +561,21 @@ static int blabel(int y, int *xe, int xmin, const char *s, uint32_t c) {
 	fg(c); text(y, *xe - n + 1, n, s); *xe -= n + 1; return 1;
 }
 static void ring(uint8_t *v, const uint8_t *r, int w) { for (int i = 0; i < w; i++) { int a = w - 1 - i; v[i] = a < ns ? r[(ns - 1 - a) & HM] : 0; } }
-static void head_row(int y, int x, int w, const char *lab, int pct, int temp, int g, const char *extra, uint32_t ec) { // LAB ■■■■ 23% 113°F 3.2GHz
-	char t[32] = ""; if (temp >= 0) snprintf(t, sizeof t, " %d°F", temp_f(temp));
-	int tw = cells(t), ew = extra ? cells(extra) + 1 : 0, mw = w - 4 - 5 - tw - ew;
+// LAB ■■■■  23% 113°F 3.2GHz: percent, temp and extra sit in fixed-width slots, so the meter never resizes as they change
+static void head_row(int y, int x, int w, const char *lab, int pct, int temp, int g, const char *extra, uint32_t ec, int ewid) {
+	char t[32] = ""; if (temp >= 0) snprintf(t, sizeof t, "%d°F", temp_f(temp));
+	int tw = temp >= 0 ? 6 : 0, ew = extra ? ewid + 1 : 0, mw = w - 4 - 5 - tw - ew;
 	if (mw < 2) { ew = 0; mw = w - 9 - tw; } // narrow: drop the extra, then the temp
 	if (mw < 2) { tw = 0; mw = w - 9; }
 	fg(N4); text(y, x, 4, lab); meter(y, x + 4, mw, pct, g);
 	fg(gt[g][pct]); outf("%4d%%", pct);
-	fg(N4); if (tw) outs(t);
-	if (ew) { fg(ec); outs(" "); outs(extra); }
+	int xe = x + 4 + mw + 5 - 1;
+	if (tw) { fg(N4); rtext(y, xe + tw, tw - 1, t); xe += tw; }
+	if (ew) { fg(ec); rtext(y, xe + ew, ewid, extra); }
 }
 static void cpu_section(int x, int y, int w, int h) {
 	char f[16] = ""; if (freq_mhz) snprintf(f, sizeof f, "%.1fGHz", freq_mhz / 1000.0);
-	head_row(y, x, w, "CPU", cpct[0], temp_c, G_USE, f[0] ? f : 0, N8);
+	head_row(y, x, w, "CPU", cpct[0], temp_c, G_USE, f[0] ? f : 0, N8, 7); // 10.0GHz
 	int cw = core_cell(), rows = h - 1; if (rows <= 0) return;
 	int cols = MAX(1, MIN(ncpu, (w + 1) / (cw + 1))), crows = (ncpu + cols - 1) / cols; cols = (ncpu + crows - 1) / crows;
 	int base = (w - (cols - 1)) / cols, rem = (w - (cols - 1)) % cols, lab = cw - 9, cx = x;
@@ -585,7 +594,7 @@ static void cpu_section(int x, int y, int w, int h) {
 static void gpu_section(int x, int y, int w, int h) {
 	char a[16], b[16], s[48] = "";
 	if (g_watt >= 0) snprintf(s, sizeof s, "%dW", g_watt);
-	head_row(y, x, w, "GPU", g_util, g_temp, G_USE, s[0] ? s : 0, N13);
+	head_row(y, x, w, "GPU", g_util, g_temp, G_USE, s[0] ? s : 0, N8, 4); // 999W
 	if (h > 1) {
 		size_s(a, g_vu); size_s(b, g_vt); snprintf(s, sizeof s, " %s/%s", a, b);
 		int pct = g_vt ? (int)(g_vu * 100 / g_vt) : 0, sw = cells(s); if (w - 4 - sw < 2) snprintf(s, sizeof s, " %s", a), sw = cells(s);
@@ -622,11 +631,15 @@ static void mem_line(int y, int x, int w, const char *lab, u64 v, u64 tot) {
 static void draw_mem(void) {
 	Rect r = R[B_MEM]; box(B_MEM);
 	int ix = r.x + 1, iy = r.y + 1, iw = r.w - 2, ih = r.h - 2, side = iw >= 48 && nd, mw = side ? iw / 2 : iw;
-	int nm = MIN(mem_rows(), ih), pri[5] = {0, 1, 4, 2, 3}, on[5] = {0}; // used avail swap cache free
-	for (int i = 0, k = 0; i < 5 && k < nm; i++) if (pri[i] != 4 || sw_tot) on[pri[i]] = 1, k++;
-	const char *lab[5] = {"●", "○", "◐", "◌", "⇄"}; // used, available, cache, free, swap
-	u64 val[5] = {m_tot - m_avail, m_avail, m_cache, m_free, sw_tot - sw_free}, tot[5] = {m_tot, m_tot, m_tot, m_tot, sw_tot};
-	for (int i = 0, y = iy; i < 5; i++) if (on[i]) mem_line(y++, ix, mw, lab[i], val[i], tot[i]);
+	int nm = MIN(mem_rows(), ih), y = iy; // priority: avail, pressure, swap, swap traffic
+	int psi = fd_psi >= 0 && nm > 1, swp = sw_tot && nm > 1 + psi, swio = sw_tot && nm > 2 + psi; char a[16], b[16], s[48];
+	mem_line(y++, ix, mw, "Avail", m_avail, m_tot);
+	if (swp) mem_line(y++, ix, mw, "Swap", sw_tot - sw_free, sw_tot);
+	if (swio) { size_s(a, sw_inr); size_s(b, sw_outr); snprintf(s, sizeof s, "in %s/s  out %s/s", a, b); fg(sw_inr + sw_outr ? N13 : N4); text(y++, ix + 6, mw - 6, s); }
+	if (psi) {
+		fg(N9); text(y, ix, 5, "PSI"); if (mw > 12) meter(y, ix + 6, mw - 12, (int)MIN(psi_some + 0.5, 100), G_USE);
+		snprintf(s, sizeof s, "%.1f%%", psi_some); fg(psi_some >= 10 ? N11 : psi_some > 0 ? N13 : N4); rtext(y, ix + mw - 1, 5, s); y++;
+	}
 	if (!nd) return;
 	int dx = ix, dy, dw = iw, dh;
 	if (side) { vsep(r, ix + mw); dx = ix + mw + 1; dw = iw - mw - 1; dy = iy; dh = ih; }
@@ -636,7 +649,7 @@ static void draw_mem(void) {
 		Disk *d = &dk[i]; char u[16], t[16], a[16], rt[64]; size_s(u, d->used); size_s(t, d->tot);
 		int pct = d->tot ? (int)(d->used * 100 / d->tot) : 0;
 		if (two) { // name, io graph (read+write per second), rate, size / usage meter, used
-			if (d->rr || d->wr) { size_s(a, d->rr + d->wr); snprintf(rt, sizeof rt, "⇅%s %s", a, t); } else snprintf(rt, sizeof rt, "%s", t);
+			if (d->rr || d->wr) { size_s(a, d->rr + d->wr); snprintf(rt, sizeof rt, "↕ %s  %s", a, t); } else snprintf(rt, sizeof rt, "%s", t);
 			int rw = cells(rt), nw = MIN(cells(d->name), MAX(1, dw / 3)), spw = MIN(dw - nw - rw - 2, HN);
 			fg(N7); text(y, dx, nw, d->name); fg(N4); rtext(y, dx + dw - 1, dw, rt);
 			if (spw >= 4) {
@@ -649,18 +662,26 @@ static void draw_mem(void) {
 		} else { fg(N7); text(y, dx, 5, d->name); if (dw > 12) meter(y, dx + 6, dw - 12, pct, G_USE); fg(N4); rtext(y, dx + dw - 1, 5, u); y++; }
 	}
 }
-// rate, peak, total: up hangs from the top row, down stands on the bottom row
+// rate, total, peak: up hangs from the top row, down stands on the bottom row; short of rows, the rest joins the last line
 static void net_stats(int x, int y, int w, int h, int k) {
-	char a[16], s[3][32]; static const uint32_t c[3] = {N6, N4, N4};
-	size_s(a, k ? n_dn : n_up); snprintf(s[0], 32, "%s %s/s", k ? "↓" : "↑", a);
-	size_s(a, k ? n_dnk : n_upk); snprintf(s[1], 32, "%s %s/s", k ? "⤓" : "⤒", a);
-	size_s(a, k ? n_rx : n_tx); snprintf(s[2], 32, "Σ %s", a);
-	for (int i = 0; i < MIN(h, 3); i++) { fg(c[i]); text(k ? y + h - 1 - i : y + i, x, w, s[i]); }
+	if (h <= 0) return;
+	char a[16], s[3][48]; static const uint32_t c[3] = {N6, N4, N4};
+	size_s(a, k ? n_dn : n_up); snprintf(s[0], 48, "%s %s/s", k ? "↓" : "↑", a);
+	size_s(a, k ? n_rx : n_tx); snprintf(s[1], 48, "Σ %s", a);
+	size_s(a, k ? n_dnk : n_upk); snprintf(s[2], 48, "%s %s/s", k ? "⤓" : "⤒", a);
+	int n = MIN(h, 3);
+	for (int i = 0; i < n; i++) {
+		int yy = k ? y + h - 1 - i : y + i, xx = x;
+		for (int j = i; j < (i == n - 1 ? 3 : i + 1); j++) { // last line: the leftovers, if they fit
+			int l = cells(s[j]); if (j > i && xx + l > x + w) break;
+			fg(c[j]); xx += text(yy, xx, x + w - xx, s[j]) + 2;
+		}
+	}
 }
 static void draw_net(void) {
 	Rect r = R[B_NET]; box(B_NET);
 	int ix = r.x + 1, iy = r.y + 1, iw = r.w - 2, ih = r.h - 2, uh = ih / 2, sw = 0;
-	if (ih < 6 && iw >= 12 + 1 + 16) { sw = 12; vsep(r, ix + sw); } // short box: stats in their own column, left of the graph
+	if (ih < 6 && iw >= 18 + 1 + 16) { sw = 18; vsep(r, ix + sw); } // short box: stats in their own column, left of the graph
 	int gx = ix + (sw ? sw + 1 : 0), gw = MIN(iw - (sw ? sw + 1 : 0), HN);
 	uint8_t v[HN]; const u64 *hs[2] = {uph, dnh};
 	for (int k = 0; k < 2; k++) {
@@ -672,19 +693,6 @@ static void draw_net(void) {
 	}
 	net_stats(ix, iy, sw ? sw : iw, uh, 0); net_stats(ix, iy + uh, sw ? sw : iw, ih - uh, 1);
 }
-static void cmd_short(char *c) { // in place: /nix/store/<hash>-pkg/bin/foo → foo, a bare store path → pkg
-	char *w = c, *r = c;
-	while (*r) {
-		if (!strncmp(r, "/nix/store/", 11) && (w == c || w[-1] == ' ' || w[-1] == '=')) {
-			char *e = r + 11; while (*e && *e != ' ') e++;
-			char *b = e; while (b > r && b[-1] != '/') b--;
-			if (b == e || b == r + 11) { char *h = memchr(r + 11, '-', e - r - 11); b = h ? h + 1 : r + 11; if (b < e && e[-1] == '/') e--; }
-			while (b < e) *w++ = *b++;
-			r = *e == '/' ? e + 1 : e;
-		} else *w++ = *r++;
-	}
-	*w = 0;
-}
 static void hms(char *s, u64 t) { // seconds: 42s 3:07 1:02:03 4d
 	if (t < 60) sprintf(s, "%us", (unsigned)t); else if (t < 3600) sprintf(s, "%u:%02u", (unsigned)t / 60, (unsigned)t % 60);
 	else if (t < 86400) sprintf(s, "%u:%02u:%02u", (unsigned)t / 3600, (unsigned)t / 60 % 60, (unsigned)t % 60); else sprintf(s, "%ud", (unsigned)(t / 86400));
@@ -694,60 +702,40 @@ static void field(const char *sym, const char *val, uint32_t vc) { // symbol + v
 	if (cx + 1 + cells(sym) + cells(val) > fx_end) return;
 	fg(N9); outs(sym); fg(vc); outs(val); outs("  ");
 }
-static uint32_t st_col(char s) { return s == 'R' ? N14 : s == 'D' || s == 'Z' ? N11 : s == 'T' || s == 't' ? N13 : N4; }
-static void detail(int x, int y, int w, int h) { // Enter: the selected process, above the list
-	static int cpid; static char cmd[1024], user[33];
+static void detail(int x, int y, int w, int h) { // Enter: the selected process (follows the selection), above the list
+	static int upid; static char user[33];
 	int i = find(det_pid); if (i < 0) return;
-	P *p = &ps[i]; char a[32], b[16], st[2] = {p->st, 0};
-	if (cpid != det_pid) { // cmdline + owner once per process: NULs between args
-		cpid = det_pid; char path[32]; snprintf(path, sizeof path, "/proc/%d/cmdline", det_pid);
-		int fd = openr(path), n = rd(fd, cmd, sizeof cmd); if (fd >= 0) close(fd);
-		while (n && !cmd[n - 1]) n--;
-		for (int k = 0; k < n; k++) if (!cmd[k]) cmd[k] = ' ';
-		cmd[MAX(n, 0) & 1023] = 0; if (n <= 0) snprintf(cmd, sizeof cmd, "[%s]", p->name);
-		cmd_short(cmd);
-		struct stat sb; snprintf(path, sizeof path, "/proc/%d", det_pid); user[0] = 0;
+	P *p = &ps[i]; char a[32], b[16], c[16], st[2] = {p->st, 0};
+	if (upid != det_pid) { // owner once per process
+		upid = det_pid; char path[32]; struct stat sb; snprintf(path, sizeof path, "/proc/%d", det_pid); user[0] = 0;
 		if (!stat(path, &sb)) { struct passwd *pw = getpwuid(sb.st_uid); if (pw) snprintf(user, sizeof user, "%s", pw->pw_name); else snprintf(user, sizeof user, "%u", sb.st_uid); }
 	}
-	char *sp = strchr(cmd, ' '); // program bold, args dim
-	if (sp) *sp = 0;
-	cur_at = 1; fg(N6); int c0 = text(y, x, w, cmd); cur_at = 0;
-	if (sp) *sp = ' ';
-	if (sp && c0 < w) { fg(N4); text(y, x + c0, w - c0, sp); }
-	fx_end = x + w;
-	if (h > 1) {
-		mv(y + 1, x);
-		snprintf(a, sizeof a, "%d", p->pid); field("#", a, N6);
-		if (user[0]) field("", user, N7);
-		field("", st, st_col(p->st));
-		snprintf(a, sizeof a, "%.1f%%", p->cpu); field("", a, gt[G_USE][MIN((int)(p->cpu + 0.5f), 100)]);
-		size_s(a, p->rss); field("▦", a, N6);
-		snprintf(a, sizeof a, "%d", p->thr); field("⫶", a, N6);
-		hms(a, p->ticks / hz); field("⏱", a, N6);
-		hms(a, upt > (double)p->start / hz ? (u64)(upt - (double)p->start / hz) : 0); field("⌛", a, N6);
-		int pi = find(p->ppid); snprintf(a, sizeof a, "%d %s", p->ppid, pi >= 0 ? ps[pi].name : ""); field("↖", a, N4);
+	fx_end = x + w; mv(y, x);
+	snprintf(a, sizeof a, "%d", p->pid); field("pid ", a, N6);
+	if (user[0]) field("", user, N7);
+	if (p->st != 'S') field("", st, N6);
+	snprintf(a, sizeof a, "%.1f%%", p->cpu); field("cpu ", a, gt[G_USE][MIN((int)(p->cpu + 0.5f), 100)]);
+	size_s(a, p->rss); field("mem ", a, N6);
+	snprintf(a, sizeof a, "%d", p->thr); field("thr ", a, N6);
+	hms(a, p->ticks / hz); field("time ", a, N6);
+	hms(a, upt > (double)p->start / hz ? (u64)(upt - (double)p->start / hz) : 0); field("age ", a, N6);
+	if (p->iofd >= 0) {
+		size_s(b, p->rr); size_s(c, p->wr); snprintf(a, sizeof a, "%s/s %s/s", b, c); field("r/w ", a, N6);
+		size_s(b, p->ior); size_s(c, p->iow); snprintf(a, sizeof a, "%s %s", b, c); field("Σ ", a, N4);
 	}
-	if (h > 2) {
-		mv(y + 2, x);
-		if (p->iofd >= 0) {
-			size_s(b, p->rr); snprintf(a, sizeof a, "%s/s", b); field("⇣", a, N6);
-			size_s(b, p->wr); snprintf(a, sizeof a, "%s/s", b); field("⇡", a, N6);
-			char c[16]; size_s(b, p->ior); size_s(c, p->iow); snprintf(a, sizeof a, "%s %s", b, c); field("Σ", a, N4);
-		} else field("⇅", "✗", N11); // another user's process
-	}
-	if (h > 3) { // cpu history since opened
+	int pi = find(p->ppid); snprintf(a, sizeof a, "%d %s", p->ppid, pi >= 0 ? ps[pi].name : ""); field("parent ", a, N4);
+	if (h > 1) { // cpu history since selected
 		uint8_t v[HN]; int gw = MIN(w, HN);
 		for (int k = 0; k < gw; k++) { int a2 = gw - 1 - k; v[k] = a2 < det_n ? det_hist[(det_n - 1 - a2) & HM] : 0; }
-		graph(y + 3, x, gw, h - 3, v, G_USE);
+		graph(y + 1, x, gw, h - 1, v, G_USE);
 	}
 }
 static void draw_proc(void) {
 	Rect r = R[B_PROC]; box(B_PROC);
 	int ix = r.x + 1, iy = r.y + 1, iw = r.w - 2, ih = r.h - 2;
 	char s[96]; int xe = r.x + r.w - 2;
-	if (tree) blabel(r.y, &xe, r.x + 8, "├", N4);
 	if (det) { // detail on top when the list keeps 5+ rows
-		int dh = ih >= 18 ? 7 : ih >= 10 ? 3 : 0;
+		int dh = ih >= 20 ? 4 : ih >= 8 ? 1 : 0; // stats line, plus a cpu graph when tall
 		if (dh) { detail(ix, iy, iw, dh); hsep(r, iy + dh); iy += dh + 1; ih -= dh + 1; }
 	}
 	int rows = ih - 1;
@@ -757,12 +745,12 @@ static void draw_proc(void) {
 	int x = ix + nw;
 	// headers: symbols, the sort column bright with its direction
 	#define HDR(k, w_, sym) do { snprintf(s, sizeof s, "%s%s", sym, skey == (k) ? (srev ? "▴" : "▾") : ""); fg(skey == (k) ? N6 : N9); rtext(iy, x + (w_), (w_), s); } while (0)
-	snprintf(s, sizeof s, "Aa%s", skey == K_NAME ? (srev ? "▴" : "▾") : ""); fg(skey == K_NAME ? N6 : N9); text(iy, ix, nw, s);
-	if (thr) { HDR(K_THR, 4, "⫶"); x += 5; }
-	if (tm) { HDR(K_TIME, 5, "⏱"); x += 6; }
-	if (io) { HDR(K_IO, 5, "⇅"); x += 6; }
-	HDR(K_MEM, 5, "▦"); x += 6;
-	HDR(K_CPU, 5, "%");
+	snprintf(s, sizeof s, "Name%s", skey == K_NAME ? (srev ? "▴" : "▾") : ""); fg(skey == K_NAME ? N6 : N9); text(iy, ix, nw, s);
+	if (thr) { HDR(K_THR, 4, "Thr"); x += 5; }
+	if (tm) { HDR(K_TIME, 5, "Time"); x += 6; }
+	if (io) { HDR(K_IO, 5, "IO/s"); x += 6; }
+	HDR(K_MEM, 5, "Mem"); x += 6;
+	HDR(K_CPU, 5, "CPU%");
 	#undef HDR
 	if (sel >= 0) { if (sel < off) off = sel; if (sel >= off + rows) off = sel - rows + 1; } else off = 0;
 	off = MAX(0, MIN(off, ndl - rows));
@@ -776,7 +764,7 @@ static void draw_proc(void) {
 		snprintf(nm + n, sizeof nm - n, "%s", p->name);
 		if (p->st != 'S') { // not sleeping: state after the name, kept visible by clipping the name instead
 			char t[8]; snprintf(t, sizeof t, " (%c)", p->st);
-			fg(c); int nc = text(y, ix, nw - 4, nm); fg(selr ? N6 : st_col(p->st)); text(y, ix + nc, 4, t);
+			fg(c); int nc = text(y, ix, nw - 4, nm); text(y, ix + nc, 4, t);
 		} else { fg(c); text(y, ix, nw, nm); }
 		x = ix + nw; fg(c);
 		if (thr) { snprintf(s, sizeof s, "%d", p->thr); rtext(y, x + 4, 4, s); x += 5; }
@@ -789,7 +777,7 @@ static void draw_proc(void) {
 	}
 	int yb = r.y + r.h - 1, xl = r.x + 2; xe = r.x + r.w - 2;
 	if (sel >= 0) { snprintf(s, sizeof s, "%d/%d", sel + 1, ndl); blabel(yb, &xe, xl, s, N3); }
-	if (prompt && sel >= 0) { snprintf(s, sizeof s, "%s → %s %d  y", prompt == SIGKILL ? "KILL" : "TERM", ps[dl[sel]].name, sel_pid); fg(N11); text(yb, xl, xe - xl, s); }
+	if (prompt && sel >= 0) { snprintf(s, sizeof s, "%s %s (y)?", prompt == SIGKILL ? "KILL" : "TERM", ps[dl[sel]].name); fg(N11); text(yb, xl, xe - xl, s); }
 	if (sigmenu && sel >= 0) { // s: signal menu over the list, titled with the target
 		int mw = 18, mh = NSIG_M + 2, mx = r.x + MAX(1, (r.w - mw) / 2), my = r.y + MAX(1, (r.h - mh) / 2);
 		if (mh > r.h - 2) mh = r.h - 2;
@@ -831,7 +819,9 @@ static void term_size(void) {
 static void restore(void) { raw("\x1b[0m\x1b[?25h\x1b[?1049l", 18); flush(); tcsetattr(0, TCSAFLUSH, &tio0); }
 static void move_sel(int to) {
 	if (!ndl) return;
-	sel = MAX(0, MIN(to, ndl - 1)); sel_pid = ps[dl[sel]].pid; prompt = 0;
+	sel = MAX(0, MIN(to, ndl - 1)); prompt = 0;
+	if (sel_pid != ps[dl[sel]].pid && det) det_pid = ps[dl[sel]].pid, det_n = 0; // the detail follows the selection
+	sel_pid = ps[dl[sel]].pid;
 }
 static int key(const char *b, int n) { // returns 0 to quit
 	for (int i = 0; i < n; i++) {
@@ -865,7 +855,7 @@ static int key(const char *b, int n) { // returns 0 to quit
 			if (c == 'y' && sel >= 0) kill(sel_pid, prompt);
 			prompt = 0; continue;
 		}
-		int k = seq ? seq : c, rows = MAX(1, R[B_PROC].h - 3 - (det ? 8 : 0));
+		int k = seq ? seq : c, rows = MAX(1, R[B_PROC].h - 3 - (det ? 5 : 0));
 		switch (k) {
 		case 'q': case 3: return 0;
 		case '1': case '2': case '3': case '4': case '5': {
@@ -896,7 +886,7 @@ int main(void) {
 	hz = sysconf(_SC_CLK_TCK); pagesz = sysconf(_SC_PAGESIZE);
 	struct rlimit rl; if (!getrlimit(RLIMIT_NOFILE, &rl)) rl.rlim_cur = rl.rlim_max, setrlimit(RLIMIT_NOFILE, &rl); // one fd per process
 	grad_init(); cpu_init(); gpu_init(); if (gpu) avail |= 1 << B_GPU;
-	fd_mem = openr("/proc/meminfo"); fd_net = openr("/proc/net/dev"); fd_dstat = openr("/proc/diskstats"); fd_mounts = openr("/proc/self/mounts");
+	fd_mem = openr("/proc/meminfo"); fd_vm = openr("/proc/vmstat"); fd_psi = openr("/proc/pressure/memory"); fd_net = openr("/proc/net/dev"); fd_dstat = openr("/proc/diskstats"); fd_mounts = openr("/proc/self/mounts");
 	disks_scan();
 	sigset_t ss; sigemptyset(&ss); sigaddset(&ss, SIGWINCH); sigaddset(&ss, SIGTERM); sigaddset(&ss, SIGHUP); sigaddset(&ss, SIGINT);
 	sigprocmask(SIG_BLOCK, &ss, 0); int sfd = signalfd(-1, &ss, SFD_CLOEXEC | SFD_NONBLOCK);
