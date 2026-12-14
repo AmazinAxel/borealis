@@ -461,9 +461,11 @@ static int loopback(int fam, const void *addr) {
 	const uint8_t *b = addr; static const uint8_t one[16] = {[15] = 1}, v4[12] = {[10] = 0xff, [11] = 0xff};
 	return fam == AF_INET ? b[0] == 127 : !memcmp(b, one, 16) || (!memcmp(b, v4, 12) && b[12] == 127);
 }
+// states 1-5, 8, 9, 11 (established through closing): the ones that move data. listen, time-wait and close carry no
+// counters to speak of, and 13 (bound-inactive) walks the whole bind hash: as much kernel time again as the dump itself
 static void sk_dump(int fam) {
 	struct { struct nlmsghdr nh; struct inet_diag_req_v2 r; } q = {{sizeof q, SOCK_DIAG_BY_FAMILY, NLM_F_REQUEST | NLM_F_DUMP, 0, 0},
-		{.sdiag_family = fam, .sdiag_protocol = IPPROTO_TCP, .idiag_ext = 1 << (INET_DIAG_INFO - 1), .idiag_states = ~0u}};
+		{.sdiag_family = fam, .sdiag_protocol = IPPROTO_TCP, .idiag_ext = 1 << (INET_DIAG_INFO - 1), .idiag_states = 0xb3e}};
 	if (send(fd_diag, &q, sizeof q, 0) < 0) return;
 	static char b[1 << 16];
 	for (;;) {
