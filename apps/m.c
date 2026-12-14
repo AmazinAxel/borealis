@@ -66,24 +66,30 @@ static uint8_t cur_at;
 static void fg(uint32_t c) { cur_fg = c; }
 static void bg(uint32_t c) { cur_bg = c; }
 static void mv(int y, int x) { cy = y - 1; cx = x - 1; }
+static inline int glen(unsigned char c) { return c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4; } // utf-8 bytes from the lead byte
+static inline void setc(Cell *e, const char *s, int l) {
+	e->fg = cur_fg; e->bg = cur_bg; e->at = cur_at; e->n = l;
+	e->g[0] = s[0]; e->g[1] = l > 1 ? s[1] : 0; e->g[2] = l > 2 ? s[2] : 0; e->g[3] = l > 3 ? s[3] : 0; // padded: frame_end compares all 4
+}
 static void out(const char *s, size_t n) { // utf-8 glyphs at the cursor, clipped to the grid
 	Cell *row = (unsigned)cy < (unsigned)H ? back + cy * W : 0;
 	for (size_t i = 0; i < n;) {
-		unsigned char c = s[i]; int l = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+		int l = glen(s[i]);
 		if (i + l > n) break;
-		if (row && (unsigned)cx < (unsigned)W) {
-			Cell *e = row + cx; e->fg = cur_fg; e->bg = cur_bg; e->at = cur_at; e->n = l;
-			e->g[0] = c; e->g[1] = l > 1 ? s[i + 1] : 0; e->g[2] = l > 2 ? s[i + 2] : 0; e->g[3] = l > 3 ? s[i + 3] : 0; // padded: frame_end compares all 4
-		}
+		if (row && (unsigned)cx < (unsigned)W) setc(row + cx, s + i, l);
 		cx++; i += l;
 	}
+}
+static inline void put(const char *g) { // one whole glyph: out() without its loop and strlen (bars, meters, borders)
+	if ((unsigned)cy < (unsigned)H && (unsigned)cx < (unsigned)W) setc(back + cy * W + cx, g, glen(*g));
+	cx++;
 }
 static void outs(const char *s) { out(s, strlen(s)); }
 static void outf(const char *f, ...) {
 	char b[256]; va_list a; va_start(a, f); int n = vsnprintf(b, sizeof b, f, a); va_end(a);
 	if (n > 0) out(b, MIN(n, (int)sizeof b - 1));
 }
-static void erase(int n) { while (n-- > 0) out(" ", 1); }
+static void erase(int n) { while (n-- > 0) put(" "); }
 static void sgr(int bgnd, uint32_t c) {
 	if (c == DEF) { raw(bgnd ? "\x1b[49m" : "\x1b[39m", 5); return; }
 	raw(bgnd ? "\x1b[48;2;" : "\x1b[38;2;", 7); rawn(c >> 16); raw(";", 1); rawn(c >> 8 & 255); raw(";", 1); rawn(c & 255); raw("m", 1);
@@ -136,7 +142,7 @@ static const char *const blk[9] = {" ", "▁", "▂", "▃", "▄", "▅", "▆"
 static void meter(int y, int x, int w, int pct, int g) {
 	if (w <= 0) return;
 	int f = (pct * w + 50) / 100; mv(y, x);
-	for (int i = 0; i < w; i++) { fg(i < f ? gt[g][w > 1 ? i * 100 / (w - 1) : 100] : N2); out("■", 3); }
+	for (int i = 0; i < w; i++) { fg(i < f ? gt[g][w > 1 ? i * 100 / (w - 1) : 100] : N2); put("■"); }
 }
 static const char *const ublk[9] = {" ", "▔", "🮂", "🮃", "▀", "🮄", "🮅", "🮆", "█"}; // upper eighths (U+1FB82..86: legacy computing)
 // v: w values 0..100, oldest first. bars stand on the bottom row, or (down) hang from the top row in upper blocks,
@@ -145,14 +151,14 @@ static void bars(int y, int x, int w, int h, const uint8_t *v, int g, int down) 
 	const char *const *gl = down ? ublk : blk;
 	for (int r = 0; r < h; r++) {
 		int base = (down ? r : h - 1 - r) * 8; mv(y + r, x);
-		for (int i = 0; i < w; i++) { int l = 1 + (v[i] * (h * 8 - 1) + 99) / 100 - base; l = l < 0 ? 0 : l > 8 ? 8 : l; fg(gt[g][(base + MAX(l, 1)) * 100 / (h * 8)]); outs(gl[l]); }
+		for (int i = 0; i < w; i++) { int l = 1 + (v[i] * (h * 8 - 1) + 99) / 100 - base; l = l < 0 ? 0 : l > 8 ? 8 : l; fg(gt[g][(base + MAX(l, 1)) * 100 / (h * 8)]); put(gl[l]); }
 	}
 }
 static void graph(int y, int x, int w, int h, const uint8_t *v, int g) { bars(y, x, w, h, v, g, 0); }
 static void graph_down(int y, int x, int w, int h, const uint8_t *v, int g) { bars(y, x, w, h, v, g, 1); }
 static void spark(int y, int x, int w, const uint8_t *v, int g) {
 	mv(y, x);
-	for (int i = 0; i < w; i++) { int l = 1 + (v[i] * 7 + 99) / 100; /* ▁ baseline even at 0 */ fg(gt[g][v[i]]); outs(blk[l]); }
+	for (int i = 0; i < w; i++) { int l = 1 + (v[i] * 7 + 99) / 100; /* ▁ baseline even at 0 */ fg(gt[g][v[i]]); put(blk[l]); }
 }
 
 static void size_s(char *b, u64 v) { // base 10, 4 cells: 812B 5.9G 512M
@@ -652,14 +658,14 @@ static void layout(void) {
 }
 
 // ── drawing ─────────────────────────────────────────────────────────────────────────────────────────
-static void hl(int n) { for (int i = 0; i < n; i++) out("─", 3); }
+static void hl(int n) { for (int i = 0; i < n; i++) put("─"); }
 static void box(Rect r) { // no titles
-	fg(N3); mv(r.y, r.x); outs("┌"); hl(r.w - 2); outs("┐");
-	for (int y = r.y + 1; y < r.y + r.h - 1; y++) { mv(y, r.x); outs("│"); mv(y, r.x + r.w - 1); outs("│"); }
-	mv(r.y + r.h - 1, r.x); outs("└"); hl(r.w - 2); outs("┘");
+	fg(N3); mv(r.y, r.x); put("┌"); hl(r.w - 2); put("┐");
+	for (int y = r.y + 1; y < r.y + r.h - 1; y++) { mv(y, r.x); put("│"); mv(y, r.x + r.w - 1); put("│"); }
+	mv(r.y + r.h - 1, r.x); put("└"); hl(r.w - 2); put("┘");
 }
-static void vsep(Rect r, int x) { fg(N3); mv(r.y, x); outs("┬"); for (int y = r.y + 1; y < r.y + r.h - 1; y++) { mv(y, x); outs("│"); } mv(r.y + r.h - 1, x); outs("┴"); }
-static void hsep(Rect r, int y) { fg(N3); mv(y, r.x); outs("├"); hl(r.w - 2); outs("┤"); }
+static void vsep(Rect r, int x) { fg(N3); mv(r.y, x); put("┬"); for (int y = r.y + 1; y < r.y + r.h - 1; y++) { mv(y, x); put("│"); } mv(r.y + r.h - 1, x); put("┴"); }
+static void hsep(Rect r, int y) { fg(N3); mv(y, r.x); put("├"); hl(r.w - 2); put("┤"); }
 static int temp_f(int c) { return c * 9 / 5 + 32; }
 // border label ending at *xe (moves *xe left past it), only if it stays right of xmin
 static int blabel(int y, int *xe, int xmin, const char *s, uint32_t c) {
