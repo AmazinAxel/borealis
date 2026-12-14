@@ -2,6 +2,7 @@
   inherit (config.borealis) user;
   inherit (config.users.users.${user}) home;
   nord = import ../nord.nix;
+  fonts = import ../home-manager/fonts.nix pkgs;
   # greetd parses its config itself and rejects the """ strings nix emits for commands containing ", so no nested quotes
   sway = pkgs.writeShellScript "sway-session" "exec fish -lc 'exec sway'";
 in {
@@ -109,15 +110,8 @@ in {
   fonts = {
     enableDefaultPackages = false; # drops noto cjk, unifont, freefont, gyre (~155M)
     packages = with pkgs; [
-      # reduce font size
-      (runCommand "iosevka-nerd-font-mono" {} ''
-        mkdir -p $out/share/fonts/truetype
-        cp ${nerd-fonts.iosevka}/share/fonts/truetype/NerdFonts/Iosevka/IosevkaNerdFontMono-{Regular,Bold,Italic,BoldItalic}.ttf $out/share/fonts/truetype/
-      '')
-      # one variable ttc covers SC/TC/HK/JP/KR, drops the mono ttc
-      (runCommand "noto-sans-cjk" {} ''
-        install -Dm444 -t $out/share/fonts/opentype ${noto-fonts-cjk-sans}/share/fonts/opentype/noto-cjk/NotoSansCJK-VF.otf.ttc
-      '')
+      fonts.iosevka-mono
+      fonts.noto-sans-cjk
       dejavu_fonts # fallback sans/serif
       liberation_ttf # metric-compatible Arial/Times for web pages
       noto-fonts-color-emoji
