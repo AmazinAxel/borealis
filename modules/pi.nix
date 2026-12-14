@@ -102,7 +102,9 @@ in {
 
   # first boot joins the tailnet with a one-off key from the card (ssh is tailnet-only); skipped once logged in or without it
   services.tailscale.authKeyFile = "/persist/secrets/tailscale-key";
-  systemd.services.tailscaled-autoconnect.unitConfig.ConditionPathExists = "/persist/secrets/tailscale-key";
+  systemd.services.tailscaled-autoconnect = lib.mkIf config.services.tailscale.enable { # else this alone is a bare unit
+    unitConfig.ConditionPathExists = config.services.tailscale.authKeyFile;
+  };
 
   # the logs of the boot before a watchdog reset, panic or power cut are the only clue to it; 20M cap (base.nix)
   services.journald.settings.Journal.Storage = lib.mkForce "persistent";
