@@ -277,7 +277,7 @@ in {
   };
   # fetch: system info on every non-tmux shell start, ssh included; sshd's "Last login" line is noise, off
   # its one external command, GNU stat by store path: ~0.5ms less per shell than base.nix's uutils multicall on PATH
-  environment.etc."fish/functions/fetch.fish".text = "function fetch\n${builtins.replaceStrings [ "(stat " ] [ "(${pkgs.coreutils}/bin/stat " ]
+  environment.etc."fish/functions/fetch.fish".text = "function fetch\n${builtins.replaceStrings [ "stat -f " ] [ "${pkgs.coreutils}/bin/stat -f " ]
     (builtins.readFile ../scripts/fetch.fish)}\nend\n";
   services.openssh.settings.PrintLastLog = false;
   programs.fish.interactiveShellInit = lib.mkMerge [ (lib.mkAfter "set -q TMUX; or fetch") (lib.mkBefore ''

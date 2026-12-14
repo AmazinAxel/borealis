@@ -1,16 +1,14 @@
 set -l blue \e'[0;34m'
 set -l cyan \e'[0;36m'
 set -l white \e'[39m'
-set -l lblue \e'[94m'
 read -l -a s </proc/stat # cpu user nice system idle iowait irq softirq steal, since boot
 set -l m (string match -rg '^(?:MemTotal|MemAvailable): +(\d+)' < /proc/meminfo) # KiB
 set -l root /
 test -d /persist; and set root /persist # tmpfs-root hosts: / is ram, state is on /persist
-set -l d (string split ' ' (stat -f -c '%b %f %a %S' $root)) # blocks free avail blocksize: statfs, skips df's mount table parse
-set -l busy (math $s[2] + $s[3] + $s[4] + $s[7] + $s[8] + $s[9])
+stat -f -c '%b %f %a %S' $root | read -l -a d # blocks free avail blocksize: statfs, skips df's mount table parse
 set -l used (math $d[1] - $d[2])
 # % cpu, disk (df Use%: reserved blocks excluded), memory; 1 decimal only below 10
-set -l p (printf '%.1f\n' (math $busy / \($busy + $s[5] + $s[6]\) x 100) (math $used / \($used + $d[3]\) x 100) (math 100 - $m[2] / $m[1] x 100))
+set -l p (printf '%.1f\n' (math "($s[2] + $s[3] + $s[4] + $s[7] + $s[8] + $s[9]) / ($s[2] + $s[3] + $s[4] + $s[7] + $s[8] + $s[9] + $s[5] + $s[6]) * 100") (math $used / \($used + $d[3]\) x 100) (math 100 - $m[2] / $m[1] x 100))
 for i in 1 2 3
     string match -qr -- '^\d\.' $p[$i]; or set p[$i] (printf %.0f $p[$i])
 end
