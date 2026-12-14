@@ -132,7 +132,7 @@
         end) rm -f "$m" ;;
       esac
       [[ -S $r/claude-caps.sock ]] || exit 0
-      echo "$1 $HOSTNAME $TMUX_PANE" | nc -NU "$r/claude-caps.sock" 2>/dev/null || true
+      nc -NU "$r/claude-caps.sock" <<<"$1 $HOSTNAME $TMUX_PANE" 2>/dev/null || true # here-string: no subshell for echo
     '';
   };
   # fish launchers: [project] [claude args]; r resumes, q is quick (haiku, core tools)
