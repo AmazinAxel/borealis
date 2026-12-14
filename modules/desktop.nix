@@ -36,7 +36,9 @@ in {
   environment = {
     systemPackages = with pkgs; [
       # Desktop services
-      pass # password management
+      # password management: base.nix's git-minimal for pass git (full git adds 78M: perl modules, docs), no X11
+      # clipboard/passmenu (pass -c picks wl-copy, from wl-clipboard-rs, under Wayland either way; flurry has its own picker)
+      (pass.override { git = gitMinimal; x11Support = false; })
       xdg-terminal-exec # open in terminals
       wl-clipboard-rs # wl-copy/wl-paste: helix, claude image paste, yazi
 
