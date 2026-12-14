@@ -48,8 +48,7 @@ in {
             popup-border = "all";
 
             statusline = {
-              left = ["mode" "file-name" ];
-              center = [];
+              left = [ "mode" "file-name" ];
               right = [ "read-only-indicator" "file-modification-indicator" "version-control" ];
             };
 
