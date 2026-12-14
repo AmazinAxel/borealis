@@ -63,27 +63,17 @@ in {
     };
   };
 
-  systemd.network = {
+  systemd.network = let
+    dhcp = type: metric: extra: {
+      matchConfig.Type = type;
+      networkConfig = { DHCP = "yes"; IPv6AcceptRA = true; } // extra;
+      dhcpV4Config = { UseMTU = true; RouteMetric = metric; }; # MTU: avoid fragmentation
+      ipv6AcceptRAConfig.RouteMetric = metric;
+    };
+  in {
     # ethernet and USB tethering beat wifi when both are up (DHCP/RA routes default to metric 1024 each)
-    networks."20-wired" = {
-      matchConfig.Type = "ether";
-      networkConfig = {
-        DHCP = "yes";
-        IPv6AcceptRA = true;
-      };
-      dhcpV4Config = { UseMTU = true; RouteMetric = 100; }; # MTU: avoid fragmentation
-      ipv6AcceptRAConfig.RouteMetric = 100;
-    };
-    networks."25-wireless" = {
-      matchConfig.Type = "wlan";
-      networkConfig = {
-        DHCP = "yes";
-        IPv6AcceptRA = true;
-        IgnoreCarrierLoss = "5s"; # tolerate short wifi drops
-      };
-      dhcpV4Config = { UseMTU = true; RouteMetric = 600; };
-      ipv6AcceptRAConfig.RouteMetric = 600;
-    };
+    networks."20-wired" = dhcp "ether" 100 { };
+    networks."25-wireless" = dhcp "wlan" 600 { IgnoreCarrierLoss = "5s"; }; # tolerate short wifi drops
     wait-online = {
       timeout = 10; # Dont prolong boot for too long
       anyInterface = true; # an unplugged ethernet port or tether must not hold boot until the timeout
@@ -99,6 +89,7 @@ in {
         init.defaultBranch = "main";
         credential.helper = "store --file=${config.users.users.${user}.home}/.local/share/git/credentials";
         push.autoSetupRemote = true;
+        rebase.autoStash = true; # glr, gsy, nde -u, projects-sync: a dirty tree is stashed around the rebase instead of aborting it
       };
     };
     fish = {
