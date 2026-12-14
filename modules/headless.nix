@@ -3,6 +3,10 @@
   imports = [ ./slim.nix ];
   system.forbiddenDependenciesRegexes = [ "perl" ]; # fail the build if perl sneaks back in (desktop apps need it)
   boot.enableContainers = false; # nixos-container pulls perl
+  # nor machinectl/importctl image pulls (importd: gnupg and its libraries in the closure)
+  systemd.suppressedSystemUnits = [ "systemd-importd.service" "systemd-importd.socket" ];
+  # su's X11 cookie forwarding: xauth and the X11 libraries on a server without X
+  security.pam.services = lib.genAttrs [ "su" "su-l" ] (_: { forwardXAuth = lib.mkForce false; });
   services.lvm.enable = false;
   fonts.fontconfig.enable = false;
   xdg.icons.enable = false;
