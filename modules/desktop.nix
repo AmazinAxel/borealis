@@ -44,8 +44,9 @@ in {
 
       # Desktop applications
       gthumb # its gst-plugins-rs has gtk4paintablesink, which embeds video (else autovideosink opens a separate window)
-      nemo-with-extensions
-      nemo-fileroller
+      # nemo loads extensions only from its wrapper's NEMO_EXTENSION_DIR, so nemo-fileroller (compress/extract in the
+      # context menu) has to be one of them: as a separate system package it was never loaded
+      (nemo-with-extensions.override { extensions = [ nemo-fileroller ]; })
       file-roller
     ];
     persistence."/persist" = {
