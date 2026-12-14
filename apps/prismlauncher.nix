@@ -12,11 +12,12 @@ in {
     ".cache/qtshadercache-x86_64-little_endian-lp64"
   ];
 
-  home-manager.users.${user} = {
+  home-manager.users.${user} = hm: let
+    data = "${hm.config.xdg.dataHome}/PrismLauncher";
+  in {
     programs.prismlauncher = {
       enable = true;
       package = pkgs.prismlauncher.override { jdks = [ pkgs.jdk25 ]; }; # current Minecraft only (not 8/17/21 too)
-      themes.Nord = "${prismThemes}/themes/Nord";
       settings = {
         CloseAfterLaunch = true;
         QuitAfterGameStop = true;
@@ -35,7 +36,12 @@ in {
         Env = ''"{\"SDL_VIDEO_DRIVER\":\"wayland\"}"''; # SDL3 game window on Wayland, not XWayland (Qt-quoted JSON)
       };
     };
-    home.file.".local/share/PrismLauncher/iconthemes/Ore UI".source = "${prismThemes}/icons/Ore UI";
+    # what programs.prismlauncher.themes.Nord writes, minus its pathIsDirectory assertion: that read the fetched
+    # source during eval (import-from-derivation: every eval waits on the download, and fails where IFD is off)
+    home.file = {
+      "${data}/themes/Nord" = { source = "${prismThemes}/themes/Nord"; recursive = true; };
+      "${data}/iconthemes/Ore UI".source = "${prismThemes}/icons/Ore UI";
+    };
 
     wayland.windowManager.sway.config.window.commands = [{
       criteria.app_id = "PrismLauncher"; # Minecraft launcher
