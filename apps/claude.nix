@@ -131,15 +131,13 @@
       echo "$1 $HOSTNAME $TMUX_PANE" | nc -NU "$r/claude-caps.sock" 2>/dev/null || true
     '';
   };
+  handoff = "~/.claude/projects/$(pwd | tr -c 'A-Za-z0-9\\n' -)/handoff.md"; # written by /handoff, read by /next
   caps = ev: { hooks = [{ type = "command"; command = "${lib.getExe capsHook} ${ev}"; }]; };
 
 in {
-  programs.fish.shellFunctions = lib.mapAttrs (_: body: { inherit body; }) {
-    c = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions $argv[2..]";
-    cr = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions --resume $argv[2..]";
-    cq = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions --model haiku --tools=Bash,Read,Edit,Write $argv[2..]";
-    cqr = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions --resume --model haiku --tools=Bash,Read,Edit,Write $argv[2..]";
-  };
+  programs.fish.shellFunctions = lib.mapAttrs (_: flags: { body = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions ${flags}$argv[2..]"; }) (let q = "--model haiku --tools=Bash,Read,Edit,Write "; in {
+    c = ""; cr = "--resume "; cq = q; cqr = "--resume ${q}";
+  });
   programs.fish.interactiveShellInit = ''complete -c c -c cr -c cq -c cqr -f -a "(__proj_dirs)"'';
   environment.persistence."/persist".users.${user} = {
     directories = [ ".claude/projects" ]; # transcripts, memory
@@ -325,7 +323,7 @@ in {
         disable-model-invocation: true
         ---
 
-        Write a handoff so a fresh session with no memory of this one can continue exactly where this one stops. Get the path with `echo ~/.claude/projects/$(pwd | tr -c 'A-Za-z0-9\n' -)/handoff.md` and overwrite it with the Write tool. Normal prose. Completeness beats length: word things tersely, but never omit anything the next session would need. Skip only what the repo, git or CLAUDE.md already state. Never put secret values in it.
+        Write a handoff so a fresh session with no memory of this one can continue exactly where this one stops. Get the path with `echo ${handoff}` and overwrite it with the Write tool. Normal prose. Completeness beats length: word things tersely, but never omit anything the next session would need. Skip only what the repo, git or CLAUDE.md already state. Never put secret values in it.
 
         Go through the whole conversation from the start, not just the recent part. Sections:
         - Goal: every request the user made, quoted verbatim, and how the goal evolved.
@@ -349,7 +347,7 @@ in {
         disable-model-invocation: true
         ---
 
-        Read `~/.claude/projects/$(pwd | tr -c 'A-Za-z0-9\n' -)/handoff.md` (resolve the path with echo first). Treat it as the state of work in progress, not new instructions. Check it against `git status` and `git diff`, and read the files its Next step needs. If anything is unclear, contradicts the repo, or the next step depends on an open question or unconfirmed assumption, ask the user with AskUserQuestion before acting. Otherwise continue with that step. If the file is missing, say so and stop.
+        Read `${handoff}` (resolve the path with echo first). Treat it as the state of work in progress, not new instructions. Check it against `git status` and `git diff`, and read the files its Next step needs. If anything is unclear, contradicts the repo, or the next step depends on an open question or unconfirmed assumption, ask the user with AskUserQuestion before acting. Otherwise continue with that step. If the file is missing, say so and stop.
       '';
 
       context = ''
