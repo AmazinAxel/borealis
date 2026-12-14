@@ -114,10 +114,10 @@ in {
     xdg.mimeApps.defaultApplications."application/pdf" = "zen-beta.desktop";
     wayland.windowManager.sway.config = {
       keybindings."Mod4+E" = "exec zen-beta";
-      window.commands = [{
-        criteria = { app_id = "zen-beta"; title = ".*PassFF.*"; }; # PassFF popup
-        command = "floating enable";
-      }];
+      window.commands = map (title: { criteria = { app_id = "zen-beta"; inherit title; }; command = "floating enable"; }) [
+        "Little Zen$" # popup/link windows
+        ".*PassFF.*" # PassFF popup
+      ];
     };
   };
 }
