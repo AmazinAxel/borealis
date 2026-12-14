@@ -6,16 +6,14 @@ in {
   environment.persistence."/persist".users.${user}.directories = [ ".local/share/org.gnome.TextEditor" ]; # session + unsaved drafts
 
   home-manager.users.${user} = hm: {
+    # defaults kept: style-variant follow (system dark/light, scheme swapped via the metadata below),
+    # recolor-window (whole window takes the scheme's colors), spellcheck, restore-session
     dconf.settings."org/gnome/TextEditor" = {
       style-scheme = "nord";
-      style-variant = "follow"; # system dark/light, scheme swapped via metadata below
-      recolor-window = true; # whole window takes the scheme's colors
-      spellcheck = true;
       # match site/static/css/cabin.css body: 16px/1.5 Sora (16px = 12pt)
       use-system-font = false;
       custom-font = "Sora 12";
       line-height = 1.5;
-      restore-session = true;
       last-save-directory = "file://${hm.config.xdg.userDirs.download}";
     };
 
