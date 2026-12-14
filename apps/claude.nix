@@ -131,14 +131,14 @@
       echo "$1 $HOSTNAME $TMUX_PANE" | nc -NU "$r/claude-caps.sock" 2>/dev/null || true
     '';
   };
+  # fish launchers: [project] [claude args]; r resumes, q is quick (haiku, core tools)
+  launchers = let q = "--model haiku --tools=Bash,Read,Edit,Write "; in { c = ""; cr = "--resume "; cq = q; cqr = "--resume ${q}"; };
   handoff = "~/.claude/projects/$(pwd | tr -c 'A-Za-z0-9\\n' -)/handoff.md"; # written by /handoff, read by /next
   caps = ev: { hooks = [{ type = "command"; command = "${lib.getExe capsHook} ${ev}"; }]; };
 
 in {
-  programs.fish.shellFunctions = lib.mapAttrs (_: flags: { body = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions ${flags}$argv[2..]"; }) (let q = "--model haiku --tools=Bash,Read,Edit,Write "; in {
-    c = ""; cr = "--resume "; cq = q; cqr = "--resume ${q}";
-  });
-  programs.fish.interactiveShellInit = ''complete -c c -c cr -c cq -c cqr -f -a "(__proj_dirs)"'';
+  programs.fish.shellFunctions = lib.mapAttrs (_: flags: { body = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions ${flags}$argv[2..]"; }) launchers;
+  programs.fish.interactiveShellInit = ''complete ${lib.concatMapStrings (n: "-c ${n} ") (lib.attrNames launchers)}-f -a "(__proj_dirs)"'';
   environment.persistence."/persist".users.${user} = {
     directories = [ ".claude/projects" ]; # transcripts, memory
     files = [
