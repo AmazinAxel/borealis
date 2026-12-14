@@ -36,8 +36,7 @@ in {
     };
   };
 
-  # memory-safe sudo, only runnable by wheel
-  security.sudo.enable = false;
+  # memory-safe sudo, only runnable by wheel (sudo-rs turns plain sudo off)
   security.sudo-rs = {
     enable = true;
     execWheelOnly = true;
