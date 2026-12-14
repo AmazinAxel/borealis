@@ -161,10 +161,25 @@ static void spark(int y, int x, int w, const uint8_t *v, int g) {
 	for (int i = 0; i < w; i++) { int l = 1 + (v[i] * 7 + 99) / 100; /* ▁ baseline even at 0 */ fg(gt[g][v[i]]); put(blk[l]); }
 }
 
+// printf's %u, %.0f and %.1f for the per-row columns, without printf: same digits, same rounding (the exact binary value,
+// half to even). fix1 rounds 10d exactly: d*8 and d*2 are exact, TwoSum gives the error of their rounded sum
+static char *utoa(char *b, u64 v) { char t[20]; int n = 0; do t[n++] = '0' + v % 10; while (v /= 10); while (n) *b++ = t[--n]; *b = 0; return b; }
+static char *itoa(char *b, long long v) { if (v < 0) *b++ = '-'; return utoa(b, v < 0 ? -(u64)v : (u64)v); }
+static u64 rhe(double t, double e) { // t + e (e: the tiny exact error of t) rounded half to even, 0 <= t < 2^52
+	u64 i = (u64)t; double f = t - (double)i; // exact
+	if (f == 0.5) return e > 0 || (!e && i & 1) ? i + 1 : i; // t can only land on .5 from either side or exactly on it
+	return i + (f > 0.5);
+}
+static char *fix0(char *b, double d) { return utoa(b, rhe(d, 0)); } // 0 <= d < 2^52
+static char *fix1(char *b, double d) { // 0 <= d < 2^48
+	double x = d * 8, y = d * 2, t = x + y, z = t - x; u64 q = rhe(t, (x - (t - z)) + (y - z));
+	b = utoa(b, q / 10); *b++ = '.'; *b++ = '0' + q % 10; *b = 0; return b;
+}
 static void size_s(char *b, u64 v) { // base 10, 4 cells: 812B 5.9G 512M
 	static const char u[] = "BKMGTP"; double d = v; int i = 0;
 	while (d >= 999.5 && i < 5) d /= 1000, i++;
-	if (!i) sprintf(b, "%uB", (unsigned)v); else sprintf(b, d < 9.95 ? "%.1f%c" : "%.0f%c", d, u[i]);
+	b = !i ? utoa(b, (unsigned)v) : d < 9.95 ? fix1(b, d) : fix0(b, d);
+	b[0] = u[i]; b[1] = 0;
 }
 static void rw_s(char *s, u64 r, u64 w) { // "↓read ↑write" per second, 11 cells, each half blank when idle
 	char a[16] = "", b[16] = ""; if (r) size_s(a, r); if (w) size_s(b, w);
@@ -814,9 +829,10 @@ static void draw_net(void) {
 	}
 	net_stats(ix, iy, sw ? sw : iw, uh, 0); net_stats(ix, iy + uh, sw ? sw : iw, ih - uh, 1);
 }
+static char *d2(char *s, unsigned v) { s[0] = ':'; s[1] = '0' + v / 10; s[2] = '0' + v % 10; s[3] = 0; return s + 3; } // ":%02u", v < 100
 static void hms(char *s, u64 t) { // seconds: 42s 3:07 1:02:03 4d
-	if (t < 60) sprintf(s, "%us", (unsigned)t); else if (t < 3600) sprintf(s, "%u:%02u", (unsigned)t / 60, (unsigned)t % 60);
-	else if (t < 86400) sprintf(s, "%u:%02u:%02u", (unsigned)t / 3600, (unsigned)t / 60 % 60, (unsigned)t % 60); else sprintf(s, "%ud", (unsigned)(t / 86400));
+	if (t < 60) s = utoa(s, t), s[0] = 's', s[1] = 0; else if (t < 3600) d2(utoa(s, t / 60), t % 60);
+	else if (t < 86400) d2(d2(utoa(s, t / 3600), t / 60 % 60), t % 60); else s = utoa(s, (unsigned)(t / 86400)), s[0] = 'd', s[1] = 0;
 }
 static int fx0, fx_end, fy, fy_end; // field() flow area: columns fx0..fx_end-1, rows fy..fy_end-1
 static void field(const char *sym, const char *val, uint32_t vc) { // symbol + value, wraps to the next row, skipped when out of room
@@ -922,21 +938,22 @@ static void draw_proc(void) {
 		uint32_t c = selr ? N6 : lerp(N4, N3, fd, MAX(rows, 1)), sc = selr ? N10 : lerp(N10, N3, fd, MAX(rows, 1)); // sc: the sort column, bold on the selected row
 		#define COL(k_) fg(skey == (k_) ? sc : c)
 		char nm[160]; int n = 0;
-		for (int l = 1; l < ddep[off + k] && n < 120; l++) n += sprintf(nm + n, "%s", dmask[off + k] >> l & 1 ? "  " : "│ ");
-		if (ddep[off + k]) n += sprintf(nm + n, "%s", dmask[off + k] >> ddep[off + k] & 1 ? "└ " : "├ ");
-		snprintf(nm + n, sizeof nm - n, "%s", p->name);
+		for (int l = 1; l < ddep[off + k] && n < 120; l++) n = stpcpy(nm + n, dmask[off + k] >> l & 1 ? "  " : "│ ") - nm;
+		if (ddep[off + k]) n = stpcpy(nm + n, dmask[off + k] >> ddep[off + k] & 1 ? "└ " : "├ ") - nm;
+		int nl = MIN((int)strlen(p->name), (int)sizeof nm - n - 1); memcpy(nm + n, p->name, nl); nm[n + nl] = 0; // cut to fit, like snprintf
 		COL(K_NAME);
 		if (p->st != 'S') { // not sleeping: state after the name, kept visible by clipping the name instead
-			char t[8]; snprintf(t, sizeof t, " (%c)", p->st);
+			char t[8] = {' ', '(', p->st, ')', 0};
 			int nc = text(y, ix, nw - 4, nm); text(y, ix + nc, 4, t);
 		} else text(y, ix, nw, nm);
 		x = ix + nw;
-		if (thr) { COL(K_THR); snprintf(s, sizeof s, "%d", p->thr); rtext(y, x + 4, 4, s); x += 5; }
-		if (tm) { COL(K_TIME); hms(s, p->ticks / hz); if (cells(s) > 5) snprintf(s, sizeof s, "%uh", (unsigned)(p->ticks / hz / 3600)); rtext(y, x + 5, 5, s); x += 6; }
+		if (thr) { COL(K_THR); itoa(s, p->thr); rtext(y, x + 4, 4, s); x += 5; }
+		if (tm) { COL(K_TIME); hms(s, p->ticks / hz); if (cells(s) > 5) { char *e = utoa(s, (unsigned)(p->ticks / hz / 3600)); e[0] = 'h'; e[1] = 0; } rtext(y, x + 5, 5, s); x += 6; }
 		if (io) { COL(K_IO); if (p->rr + p->wr) { size_s(s, p->rr + p->wr); rtext(y, x + 5, 5, s); } x += 6; }
 		if (net) { COL(K_NET); if (p->nr + p->nt) { size_s(s, p->nr + p->nt); rtext(y, x + 5, 5, s); } x += 6; }
 		COL(K_MEM); size_s(s, p->rss); rtext(y, x + 5, 5, s); x += 6;
-		COL(K_CPU); snprintf(s, sizeof s, p->cpu < 9.95f ? "%.1f" : "%.0f", p->cpu); rtext(y, x + 5, 5, s);
+		COL(K_CPU); if (!__builtin_signbit(p->cpu) && p->cpu < 1e15f) (p->cpu < 9.95f ? fix1 : fix0)(s, p->cpu); else snprintf(s, sizeof s, p->cpu < 9.95f ? "%.1f" : "%.0f", p->cpu);
+		rtext(y, x + 5, 5, s);
 		#undef COL
 		if (selr) bg(DEF), cur_at = 0;
 	}
