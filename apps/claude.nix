@@ -125,11 +125,12 @@
       [[ ''${TMUX_PANE:-} ]] || exit 0
       r=''${XDG_RUNTIME_DIR:-/run/user/$UID}
       m=$r/claude-caps-$TMUX_PANE # marks waiting, so only the tool call after an answer sends busy
+      del() { enable -f ${pkgs.runtimeShellPackage}/lib/bash/rm rm; rm -f "$m"; } # bash's loadable rm (this script's bash): no fork + exec of coreutils
       case $1 in
         wait) : > "$m" ;;
-        busy) [[ -e $m ]] || exit 0; rm -f "$m" ;;
-        prompt) rm -f "$m"; set -- busy ;;
-        end) rm -f "$m" ;;
+        busy) [[ -e $m ]] || exit 0; del ;;
+        prompt) del; set -- busy ;;
+        end) del ;;
       esac
       [[ -S $r/claude-caps.sock ]] || exit 0
       nc -NU "$r/claude-caps.sock" <<<"$1 $HOSTNAME $TMUX_PANE" 2>/dev/null || true # here-string: no subshell for echo
