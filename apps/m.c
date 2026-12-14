@@ -1,8 +1,9 @@
 // m: system monitor, the btop subset actually used, everything hardcoded (nord, °F, base-10 sizes, 1 s ticks).
 // Boxes ¹cpu ²mem+disks ³net ⁴proc ⁵gpu (off until 5) fit the terminal: when it's too small they drop proc, net, gpu, mem
 // (the box last toggled on goes last). cpu/gpu stats sit above their graph (─) with rows to spare, else right of it (│).
-// Keys: q ^C quit · 1-5 toggle box · j/k ↑/↓ PgUp/PgDn g/G Home/End select · h/l ←/→ sort column · r reverse
-//       e tree · / filter (Enter keeps, Esc clears) · t SIGTERM K SIGKILL (y confirms) · Esc deselect
+// Keys: q ^C quit · 1-5 toggle box · j/k ↑/↓ move · d/u PgDn/PgUp page · g/G Home/End first/last · Esc closes details, then deselects
+//       Enter details of the selected process · h/l ←/→ sort column · r reverse · e tree · / filter (Enter keeps, Esc clears)
+//       s signal menu (j/k pick, Enter sends) · t SIGTERM · K SIGKILL (y confirms)
 // Event-driven: one poll on tty, signalfd (resize/exit), timerfd (tick), /proc/self/mounts (disk list changes).
 #define _GNU_SOURCE
 #include <ctype.h>
@@ -850,7 +851,7 @@ static void det_netg(int y, int x, int w, int h, u64 up, u64 dn) { // slot: "↑
 		det_scale(v, gw, det_dn, 10000); graph_down(y + uh, x + 5, gw, h - uh, v, G_DN);
 		fg(N9); text(y + uh - 1, x, 4, "NET");
 		for (int k = 0; k < 2; k++) { // Σ: since selected
-			int yy = y + uh - 1 + k; size_s(a, k ? dn : up); snprintf(s, sizeof s, "%s%5s/s", k ? "↓" : "↑", a); fg(N6); text(yy, sx, 8, s);
+			int yy = y + uh - 1 + k; size_s(a, k ? dn : up); snprintf(s, sizeof s, "%s %s/s", k ? "↓" : "↑", a); fg(N6); text(yy, sx, 8, s); // value by its arrow, padding right
 			size_s(a, k ? det_recv : det_sent); snprintf(s, sizeof s, "Σ %s", a); fg(N4); text(yy, sx + 9, DVW - 9, s);
 		}
 	} else {
