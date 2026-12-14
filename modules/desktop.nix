@@ -160,10 +160,16 @@ in {
   ];
 
   services = {
-    # no daemons nothing here uses: color profiles (only printing pulls colord), removable-drive automount (no gvfs:
-    # remote files are yazi's sftp, drives mount by hand)
+    # no daemons nothing here uses: color profiles (only printing pulls colord), udisks (usb automount is the udev rule below, no gvfs:
+    # remote files are yazi's sftp)
     colord.enable = false;
     udisks2.enable = false;
+    # usb automount, no daemon: mounts on first access at /run/media/system/<label>, unmounts after 10s idle (safe to pull),
+    # units go away on unplug; --owner gives the user filesystems without unix owners (refused on the rest)
+    udev.extraRules = ''
+      ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_TYPE}=="vfat|exfat|ntfs", RUN+="${config.systemd.package}/bin/systemd-mount --no-block --automount=yes --timeout-idle-sec=10s --collect --owner=${user} -o nosuid,nodev $devnode"
+      ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_USAGE}=="filesystem", ENV{ID_FS_TYPE}!="vfat|exfat|ntfs", RUN+="${config.systemd.package}/bin/systemd-mount --no-block --automount=yes --timeout-idle-sec=10s --collect -o nosuid,nodev $devnode"
+    '';
     logind.settings.Login.HandlePowerKey = "ignore"; # Don't turn off computer on power key press
 
     # Prevent crashes
