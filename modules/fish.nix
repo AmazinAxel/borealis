@@ -229,7 +229,7 @@ in {
             end
           end
           wait
-          ${bh}sudo -n /etc/deploy-gc >&2
+          ${bh}sudo -n /etc/deploy-gc </dev/null >&2 & # the build host's gc, beside the activations
           set -l j 0
           for i in (seq (count $hosts))
             set -l h $hosts[$i]; set -l sys $syss[$i]
