@@ -72,9 +72,9 @@ in {
       };
     };
     kernelModules = [ "reset_gpio" ]; # the wifi power sequencer waits on it; udev only loads it late, holding wifi back ~5s
-    # headless: vc4/v3d hold a CMA pool for HDMI that nothing uses; no audio, bluetooth or camera
+    # headless: vc4/v3d hold a CMA pool for HDMI that nothing uses; no audio, camera, or bluetooth unless the host enables it
     blacklistedKernelModules = [ "vc4" "v3d" "vchiq" "bcm2835_mmal_vchiq" "bcm2835_v4l2" "bcm2835_isp" "bcm2835_codec"
-      "snd_bcm2835" "btbcm" "hci_uart" "bluetooth" ];
+      "snd_bcm2835" ] ++ lib.optionals (!config.hardware.bluetooth.enable) [ "btbcm" "hci_uart" "bluetooth" ];
     extraModprobeConfig = "options brcmfmac roamoff=1 feature_disable=0x82000"; # help with wifi drops
     kernelParams = [
       "pty.legacy_count=0" # no legacy /dev/ttyp* /dev/ptyp* nodes for udev to process at boot
