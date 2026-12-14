@@ -174,6 +174,7 @@ in {
 
     # Prevent crashes
     earlyoom.enable = true;
+    earlyoom.package = pkgs.earlyoom.override { withManpage = false; }; # its man page is pandoc (~480 drvs at eval, docs are off)
     speechd.enable = false; # unused TTS daemon, browsers spawn it
     scx-loader = { # sched_ext scheduler that favors interactive tasks
       enable = true;
