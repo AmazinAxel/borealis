@@ -608,6 +608,16 @@ static int cmp(const void *a, const void *b) {
 	if (srev) c = -c;
 	return c ? -c : x->pid - y->pid;
 }
+static int zero_key(const P *p) {
+	switch (skey) {
+	case K_TIME: return !p->ticks;
+	case K_IO: return !(p->rr + p->wr);
+	case K_NET: return !(p->nr + p->nt);
+	case K_MEM: return !p->rss;
+	case K_CPU: return p->cpu == 0;
+	default: return 0; // name, threads: everything sorted
+	}
+}
 static void row(int i, int dep, int mask) { dl[ndl] = i; ddep[ndl] = dep; dmask[ndl++] = mask; }
 static void dfs(int i, int dep, int mask) {
 	row(i, dep, mask);
@@ -624,9 +634,14 @@ static int find(int pid) {
 }
 static void build(void) {
 	if (dcap < np) { dcap = pcap; dl = realloc(dl, dcap * sizeof *dl); dmask = realloc(dmask, dcap * sizeof *dmask); ddep = realloc(ddep, dcap * sizeof *ddep); }
-	static int *ix, icap; if (icap < np) { icap = pcap; ix = realloc(ix, icap * sizeof *ix); }
-	for (int i = 0; i < np; i++) { ix[i] = i; ps[i].keep = !filt[0] || strcasestr(ps[i].name, filt); ps[i].kid = ps[i].sib = -1; }
-	if (np) qsort(ix, np, sizeof *ix, cmp); // np 0 (proc box never shown): ix is still null
+	static int *ix, *zx, icap; if (icap < np) { icap = pcap; ix = realloc(ix, icap * sizeof *ix); zx = realloc(zx, icap * sizeof *zx); }
+	int nx = 0, nz = 0; // most processes have a zero key (idle: no cpu, io, net this tick); among themselves they're already
+	for (int i = 0; i < np; i++) { // in order (pid), so only the rest is sorted, then the two lists merged
+		if (zero_key(&ps[i])) zx[nz++] = i; else ix[nx++] = i;
+		ps[i].keep = !filt[0] || strcasestr(ps[i].name, filt); ps[i].kid = ps[i].sib = -1;
+	}
+	if (nx) qsort(ix, nx, sizeof *ix, cmp); // np 0 (proc box never shown): ix is still null
+	for (int i = nx - 1, j = nz - 1, k = np - 1; j >= 0; k--) ix[k] = i >= 0 && cmp(&ix[i], &zx[j]) > 0 ? ix[i--] : zx[j--]; // from the back
 	ndl = 0;
 	if (!tree) { for (int i = 0; i < np; i++) if (ps[ix[i]].keep) row(ix[i], 0, 0); }
 	else {
