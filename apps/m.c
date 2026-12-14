@@ -175,15 +175,15 @@ static u64 dec(const char *s) { u64 v = 0; while ((unsigned)(*s - '0') < 10) v =
 
 static int ns; // ns: samples taken; ring slot of the newest is (ns-1)&HM
 static long hz, pagesz;
-static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+static double clk(clockid_t c) { struct timespec t; clock_gettime(c, &t); return t.tv_sec + t.tv_nsec / 1e9; } // vdso: no syscall
 static double dt, last_t; // seconds since previous sample
 
 // cpu
-static int ncpu, fd_stat, fd_up, fd_freq = -1, fd_temp = -1;
+static int ncpu, fd_stat, fd_freq = -1, fd_temp = -1;
 static u64 *ct, *ci, dtot; // previous total/idle jiffies per line ([0] = all), aggregate delta
 static uint8_t *cpct, *chist; // percent per line, history per line
 static int temp_c = -1, freq_mhz;
-static double upt;
+static double upt; // seconds since boot: /proc/uptime's clock
 static void s_cpu(void) {
 	static char b[1 << 15]; rd(fd_stat, b, sizeof b);
 	for (char *p = b; !strncmp(p, "cpu", 3);) {
@@ -201,7 +201,7 @@ static void s_cpu(void) {
 	}
 	long long t = rnum(fd_temp); temp_c = t < 0 ? -1 : (int)(t / 1000);
 	t = rnum(fd_freq); freq_mhz = t < 0 ? 0 : (int)(t / 1000);
-	char u[64]; rd(fd_up, u, sizeof u); upt = strtod(u, 0);
+	upt = clk(CLOCK_BOOTTIME);
 }
 static int sysfs_name(const char *dir, char *b, int n) { // reads dir/name or dir/type
 	char p[300]; snprintf(p, sizeof p, "%s", dir); int fd = openr(p); int r = rd(fd, b, n); if (fd >= 0) close(fd);
@@ -212,7 +212,7 @@ static void cpu_init(void) {
 	ncpu = (int)sysconf(_SC_NPROCESSORS_CONF);
 	ct = calloc(ncpu + 1, sizeof *ct); ci = calloc(ncpu + 1, sizeof *ci);
 	cpct = calloc(ncpu + 1, 1); chist = calloc((size_t)(ncpu + 1) * HN, 1);
-	fd_stat = openr("/proc/stat"); fd_up = openr("/proc/uptime");
+	fd_stat = openr("/proc/stat");
 	fd_freq = openr("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq");
 	char p[300], n[64]; DIR *d = opendir("/sys/class/hwmon"); struct dirent *e;
 	while (d && fd_temp < 0 && (e = readdir(d))) { // package temp: coretemp/k10temp/zenpower temp1
@@ -532,7 +532,7 @@ static void s_pnet(void) {
 }
 
 static void sample(void) {
-	double t = now_s(); dt = ns ? t - last_t : 0; last_t = t;
+	double t = clk(CLOCK_MONOTONIC); dt = ns ? t - last_t : 0; last_t = t;
 	s_cpu(); s_mem(); s_disks(); s_net(); if (gpu) s_gpu(); if (proc_on) { s_proc(); if (net_on || det) s_pnet(); det_record(); }
 	ns++;
 }
