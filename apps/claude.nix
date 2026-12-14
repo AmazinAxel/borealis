@@ -17,8 +17,12 @@
         (.context_window.current_usage // {} | (.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0))
       ] | @tsv')
       # one git, no awk: shortstat totals what numstat lists (binary files add 0)
+      # git only fails without a .git from $dir up to / (and no GIT_DIR), so don't start it then;
+      # a symlink on the way stops the walk (git looks up the real path), as does a relative $dir
       # exec: a redirect inside $( ) otherwise costs bash an extra fork
-      add=0 del=0 st=$(exec git -C "$dir" diff --shortstat HEAD 2>/dev/null) || true
+      add=0 del=0 st="" g=$dir
+      while [[ $g == /* && ! -e $g/.git && ! -L $g ]]; do g=''${g%/*}; done
+      if [[ $g || -e /.git || ''${GIT_DIR:-} ]]; then st=$(exec git -C "$dir" diff --shortstat HEAD 2>/dev/null) || true; fi
       [[ $st =~ ([0-9]+)\ ins ]] && add=''${BASH_REMATCH[1]}
       [[ $st =~ ([0-9]+)\ del ]] && del=''${BASH_REMATCH[1]}
 
