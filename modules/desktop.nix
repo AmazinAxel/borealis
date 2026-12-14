@@ -94,7 +94,9 @@ in {
     tmpfiles.rules = [
       "R! ${home}/*/.Trash-* - - - - -" # wipe trash in each persisted folder on boot
       "z /persist${home}/.gnupg 0700 - - -" # impermanence mode only applies on creation
-    ];
+    ] # xdg user dirs here, not in HM activation (createDirectories is off in home.nix): ~10 ms less before greetd
+      ++ map (d: "d ${d} 0755 ${user} ${config.users.users.${user}.group} -") (with config.home-manager.users.${user}.xdg.userDirs;
+        lib.filter (d: d != null && d != home) ([ documents download music pictures videos ] ++ lib.attrValues extraConfig));
     sleep.settings.Sleep.HibernateMode = "platform"; # ONLY POWER BUTTON FOR UNHIBERNATION
     oomd.enable = false; # earlyoom already handles OOM
     tpm2.enable = false; # no TPM unlock, faster boot!
