@@ -160,11 +160,13 @@ static void meter(int y, int x, int w, int pct, int g) {
 static const char *const ublk[9] = {" ", "▔", "🮂", "🮃", "▀", "🮄", "🮅", "🮆", "█"}; // upper eighths (U+1FB82..86: legacy computing)
 // v: w values 0..100, oldest first. bars stand on the bottom row, or (down) hang from the top row in upper blocks,
 // background transparent. each cell colored by how far it reaches: smooth, not banded per row
-static void bars(int y, int x, int w, int h, const uint8_t *v, int g, int down) {
-	const char *const *gl = down ? ublk : blk;
+static void bars(int y, int x, int w, int h, const uint8_t *v, int g, int down) { // w <= HN
+	const char *const *gl = down ? ublk : blk; int lv[HN]; uint32_t col[9];
+	for (int i = 0; i < w; i++) lv[i] = 1 + (v[i] * (h * 8 - 1) + 99) / 100; // eighths each column reaches
 	for (int r = 0; r < h; r++) {
 		int base = (down ? r : h - 1 - r) * 8; mv(y + r, x);
-		for (int i = 0; i < w; i++) { int l = 1 + (v[i] * (h * 8 - 1) + 99) / 100 - base; l = l < 0 ? 0 : l > 8 ? 8 : l; fg(gt[g][(base + MAX(l, 1)) * 100 / (h * 8)]); put(gl[l]); }
+		for (int l = 0; l <= 8; l++) col[l] = gt[g][(base + MAX(l, 1)) * 100 / (h * 8)]; // this row's color per level
+		for (int i = 0; i < w; i++) { int l = lv[i] - base; l = l < 0 ? 0 : l > 8 ? 8 : l; fg(col[l]); put(gl[l]); }
 	}
 }
 static void graph(int y, int x, int w, int h, const uint8_t *v, int g) { bars(y, x, w, h, v, g, 0); }
