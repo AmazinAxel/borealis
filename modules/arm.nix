@@ -5,12 +5,9 @@ in {
   imports = [ ./tmpfs-root.nix ./slim.nix ];
 
   boot = {
-    loader = lib.mkIf (!pi) { # u-boot extlinux boot
-      grub.enable = false;
-      generic-extlinux-compatible = {
-        enable = true;
-        configurationLimit = 2;
-      };
+    loader.generic-extlinux-compatible = lib.mkIf (!pi) { # u-boot extlinux boot (grub is off in base.nix)
+      enable = true;
+      configurationLimit = 2;
     };
 
     supportedFilesystems = lib.mkForce [ "ext4" ]; # dont build zfs!!
