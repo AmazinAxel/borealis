@@ -45,7 +45,7 @@
       if (( wr > fwr + 600 )); then fw=$w fwr=$wr; elif (( wr + 600 >= fwr && w > fw )); then fw=$w; fi
       [[ "$fs $fw $fsr $fwr" != "$o" ]] && echo "$fs $fw $fsr $fwr" >"$f"
       s=$fs w=$fw sr=$fsr wr=$fwr
-      printf -v now '%(%s)T' -1
+      now=$EPOCHSECONDS # no strftime, so no time zone file to load
       # a window that already reset is 0% until the next reply says otherwise
       (( sr && sr <= now )) && s=0
       (( wr && wr <= now )) && w=0
