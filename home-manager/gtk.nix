@@ -26,6 +26,7 @@
   };
 
   dconf = {
+    enable = false; # modules/desktop.nix compiles these settings into the system dconf database
     settings = {
       "org/gnome/desktop/interface" = {
         color-scheme = "prefer-dark";

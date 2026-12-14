@@ -121,7 +121,15 @@ in {
   services.fstrim.enable = false;
 
   programs = {
-    dconf.enable = true; # For hm
+    dconf = {
+      enable = true;
+      # HM's dconf.settings (GTK theme, cursor, font, apps' prefs) as a system database, compiled at build time: HM
+      # would dbus-run-session + dconf load on every boot, before greetd (HM's dconf is off in gtk.nix). The user
+      # database on tmpfs ~/.config starts empty each boot and still takes runtime changes over these.
+      # HM writes bare Nix ints as int32 (cursor-size); NixOS wants them marked
+      profiles.user.databases = let int32 = v: if lib.isInt v then lib.gvariant.mkInt32 v else if lib.isList v then map int32 v else v; in
+        [ { settings = lib.mapAttrs (_: lib.mapAttrs (_: int32)) config.home-manager.users.${user}.dconf.settings; } ];
+    };
     gpu-screen-recorder.enable = true; # Clipping & recording software
     gnupg.agent = { # passff unlocks need a GUI pinentry; bemenu hides typed input entirely (GTK ones show dots)
       enable = true;
