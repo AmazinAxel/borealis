@@ -1,5 +1,8 @@
-{ lib, config, ... }: let
+{ lib, osConfig, ... }: let
   mod = "Mod4";
+  # the system's yazi, as nixos/modules/programs/yazi.nix builds it: apps/yazi.nix's settings, plugins and ouch
+  # (HM's programs.yazi.package is the bare pkgs.yazi: no config, and a second wrapper in the closure)
+  yazi = with osConfig.programs.yazi; lib.getExe (if enable then package.override { inherit settings initLua plugins flavors; } else package);
   # next/prev workspace clamped to 1-9
   workspace = dir: "nop flurry workspace ${dir}";
   moveItemToWorkspace = dir: "nop flurry workspace move${dir}";
@@ -47,8 +50,8 @@ config.keybindings = noRepeat (directionBinds // {
 
       # Apps
       "${mod}+return" = "nop flurry terminal";
-      "${mod}+N" = "exec foot ${lib.getExe config.programs.yazi.package}";
-      "${mod}+shift+N" = "exec foot sudo -E ${lib.getExe config.programs.yazi.package}"; # root yazi, foot asks for the password
+      "${mod}+N" = "exec foot ${yazi}";
+      "${mod}+shift+N" = "exec foot sudo -E ${yazi}"; # root yazi, foot asks for the password
 
       # Flurry
       "${mod}+space" = "nop flurry toggle launcher";
