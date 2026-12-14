@@ -44,6 +44,7 @@ in {
     # nsp a b [-c cmd args] -> nix shell nixpkgs#a nixpkgs#b [-c cmd args]; a real binary so every shell (and claude) can run it
     # remote: build on the build host (eval there too: no local eval, no .drv upload), copy only the runtime closure here
     name = "nsp";
+    checkPhase = ''${pkgs.stdenv.shellDryRun} "$target"''; # bash -n, not shellcheck: haskell's closure out of every host's eval
     runtimeInputs = lib.optional remote pkgs.openssh;
     text = ''
       refs=()
