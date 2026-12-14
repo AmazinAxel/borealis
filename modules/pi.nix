@@ -8,9 +8,9 @@
   # pre-approved auth key), and any state to keep (etc/ssh host keys, var/lib/{tailscale,wireguard,nixos}).
   rpi = config.boot.loader.raspberry-pi;
   outer = config;
-  boards = { # mainline device tree -> the name the firmware loads for that board
-    "02" = { dtb = "bcm2837-rpi-zero-2-w.dtb"; as = "bcm2710-rpi-zero-2-w.dtb"; };
-    "4" = { dtb = "bcm2711-rpi-4-b.dtb"; as = "bcm2711-rpi-4-b.dtb"; };
+  boards = { # mainline device tree -> the name the firmware loads for that board; fw: the boot firmware it can load
+    "02" = { dtb = "bcm2837-rpi-zero-2-w.dtb"; as = "bcm2710-rpi-zero-2-w.dtb"; fw = "bootcode.bin start.elf start_*.elf fixup.dat fixup_*.dat"; };
+    "4" = { dtb = "bcm2711-rpi-4-b.dtb"; as = "bcm2711-rpi-4-b.dtb"; fw = "start4*.elf fixup4*.dat"; }; # bootcode is in its EEPROM
   };
   board = boards.${rpi.variant};
 in {
@@ -22,6 +22,13 @@ in {
     enable = true;
     bootloader = "kernel";
     configurationLimit = 2; # + the default one: ~100M each (mainline Image is uncompressed)
+    # only this board's boot firmware (start*.elf, fixup*.dat): the full package is 77M, mostly vendor kernels and
+    # device trees that are never used here (mainline kernel, the generation's device tree). Copied on every deploy
+    firmwarePackage = pkgs.runCommandLocal "${pkgs.raspberrypifw.name}-${rpi.variant}" { } ''
+      mkdir -p $out/share/raspberrypi/boot
+      cd ${pkgs.raspberrypifw}/share/raspberrypi/boot
+      cp ${board.fw} $out/share/raspberrypi/boot/
+    '';
   };
   # FAT has no journal: files are written beside and renamed (nixos-raspberrypi), then flushed before the switch finishes
   system.build.installBootLoader = lib.mkForce (pkgs.writeShellScript "install-bootloader" ''
