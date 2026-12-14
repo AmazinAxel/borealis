@@ -203,7 +203,8 @@ in {
             ssh -n -o BatchMode=yes "$d" "$c" 2>/dev/null & eval "p$i=\$!"; done
           i=0; for d; do i=$((i+1)); eval "wait \$p$i"; s=$?; [ $i -gt $n ] || echo $s; done' sh (count $others) ${user}@$others ${user}@$extra)
       end
-      for h in $bhs; contains -- $h $others; or ssh ${user}@$h true; or return; end
+      # a live master (just opened above, or kept from earlier) needs no round trip
+      for h in $bhs; contains -- $h $others; or ssh -O check ${user}@$h 2>/dev/null; or ssh ${user}@$h true; or return; end
       set -l j 0
       for h in $others
         set j (math $j + 1)
