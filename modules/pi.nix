@@ -71,7 +71,6 @@ in {
       includeDefaultModules = false; # SD controller, ext4 and vfat are built in; root needs only this
       availableKernelModules = [ "mmc_block" ];
       systemd = {
-        tpm2.enable = false; # no TPM
         settings.Manager.RuntimeWatchdogSec = "15s"; # a hung initrd resets the board too
         # a failed initrd (bad card read after a power cut) reboots to retry instead of waiting at a locked console
         services.emergency.serviceConfig.ExecStart = [ "" "${config.boot.initrd.systemd.package}/bin/systemctl --force reboot" ];
@@ -97,7 +96,6 @@ in {
     RebootWatchdogSec = "15s";
   };
   systemd.enableEmergencyMode = false; # a failed unit at boot carries on (ssh still comes up) instead of a dead shell
-  systemd.tpm2.enable = false;
   systemd.network.wait-online.timeout = lib.mkForce 30; # brcmfmac probes ~25s into boot: the shared 10s always failed
 
   networking.wireless.iwd.settings.DriverQuirks = {
