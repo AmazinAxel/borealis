@@ -56,8 +56,9 @@ static void rawn(unsigned v) { char b[12]; int i = 12; do b[--i] = '0' + v % 10;
 enum { N1 = 0x3b4252, N2 = 0x434c5e, N3 = 0x4c566a, N4 = 0xd8dee9, N6 = 0xeceff4, N7 = 0x8fbcbb,
 	N8 = 0x88c0d0, N9 = 0x81a1c1, N10 = 0x5e81ac, N11 = 0xbf616a, N13 = 0xebcb8b, N14 = 0xa3be8c, N15 = 0xb48ead };
 #define DEF 0xff000000u // terminal default color
-typedef struct { uint32_t fg, bg; char g[4]; uint8_t n, at; } Cell; // at: 1 bold, 2 reverse // n: glyph bytes, 0 = never sent; g zero-padded
-_Static_assert(offsetof(Cell, at) == 13, "frame_end compares fg..at as one block");
+typedef struct { uint32_t fg, bg; char g[4]; uint8_t n, at, pad[2]; } Cell; // at: 1 bold, 2 reverse // n: glyph bytes, 0 = never sent; g zero-padded
+_Static_assert(sizeof(Cell) == 16, "frame_end compares cells as two u64: pad is always 0"); // pad: never written, 0 from frame_begin/calloc
+static int same(const Cell *a, const Cell *b) { u64 x[2], y[2]; memcpy(x, a, 16); memcpy(y, b, 16); return !((x[0] ^ y[0]) | (x[1] ^ y[1])); }
 static Cell *back, *front;
 static int W, H, cx, cy, gw, gh; // gw x gh: grid size the buffers were made for
 static uint32_t cur_fg = DEF, cur_bg = DEF;
@@ -92,15 +93,16 @@ static void frame_begin(void) {
 		gw = W; gh = H; free(back); free(front);
 		back = malloc(sizeof *back * (W * H + 1)); front = calloc(W * H + 1, sizeof *front);
 	}
-	for (int i = 0; i < W * H; i++) back[i] = (Cell){DEF, DEF, " ", 1, 0};
+	static const Cell blank = {DEF, DEF, " ", 1, 0, {0, 0}}; u64 v[2]; memcpy(v, &blank, 16);
+	for (Cell *b = back, *e = back + W * H; b < e; b++) memcpy(b, v, 16); // one 16-byte store per cell
 	cur_fg = cur_bg = DEF; cur_at = 0;
 }
 static void frame_end(void) {
 	uint32_t tf = DEF, tb = DEF; uint8_t tat = 0; int ty = -1, tx = -1; // terminal state
 	raw("\x1b[?2026h\x1b[0m", 12);
-	for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
-		Cell *b = &back[y * W + x], *f = &front[y * W + x];
-		if (!memcmp(f, b, offsetof(Cell, at) + 1)) continue; // unchanged: every field up to at (no padding before it)
+	Cell *b = back, *f = front;
+	for (int y = 0, h = H, w = W; y < h; y++) for (int x = 0; x < w; x++, b++, f++) {
+		if (same(f, b)) continue; // unchanged
 		int blank = b->n == 1 && b->g[0] == ' ' && b->bg == DEF && !b->at; // fg of a default blank is invisible
 		if (blank && !memcmp(f->g, b->g, 4) && f->n == 1 && f->bg == DEF && !f->at) continue;
 		if (ty != y || tx != x) { raw("\x1b[", 2); rawn(y + 1); raw(";", 1); rawn(x + 1); raw("H", 1); }
