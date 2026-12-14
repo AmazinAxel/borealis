@@ -573,7 +573,8 @@ static void build(void) {
 	if (dcap < np) { dcap = pcap; dl = realloc(dl, dcap * sizeof *dl); dmask = realloc(dmask, dcap * sizeof *dmask); ddep = realloc(ddep, dcap * sizeof *ddep); }
 	static int *ix, icap; if (icap < np) { icap = pcap; ix = realloc(ix, icap * sizeof *ix); }
 	for (int i = 0; i < np; i++) { ix[i] = i; ps[i].keep = !filt[0] || strcasestr(ps[i].name, filt); ps[i].kid = ps[i].sib = -1; }
-	qsort(ix, np, sizeof *ix, cmp); ndl = 0;
+	if (np) qsort(ix, np, sizeof *ix, cmp); // np 0 (proc box never shown): ix is still null
+	ndl = 0;
 	if (!tree) { for (int i = 0; i < np; i++) if (ps[ix[i]].keep) row(ix[i], 0, 0); }
 	else {
 		static int *par, *tail, tcap; if (tcap < np) { tcap = pcap; par = realloc(par, tcap * sizeof *par); tail = realloc(tail, tcap * sizeof *tail); }
