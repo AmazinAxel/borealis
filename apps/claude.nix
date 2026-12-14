@@ -2,7 +2,7 @@
   inherit (config.borealis) user;
   statusline = pkgs.writeShellApplication {
     name = "claude-statusline";
-    runtimeInputs = [ pkgs.jq pkgs.git pkgs.gawk ];
+    runtimeInputs = [ pkgs.jq pkgs.git ];
     text = ''
       export LC_ALL=C.UTF-8
 
@@ -16,7 +16,10 @@
         (.rate_limits.seven_day.resets_at // 0 | floor),
         (.context_window.current_usage // {} | (.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0))
       ] | @tsv')
-      read -r add del < <(git -C "$dir" diff --numstat HEAD 2>/dev/null | awk '{a+=$1; d+=$2} END {print a+0, d+0}')
+      # one git, no awk: shortstat totals what numstat lists (binary files add 0)
+      add=0 del=0 st=$(git -C "$dir" diff --shortstat HEAD 2>/dev/null) || true
+      [[ $st =~ ([0-9]+)\ ins ]] && add=''${BASH_REMATCH[1]}
+      [[ $st =~ ([0-9]+)\ del ]] && del=''${BASH_REMATCH[1]}
 
       # limits only update on this session's replies; a change here is the freshest, so share it
       f=''${XDG_CACHE_HOME:-$HOME/.cache}/claude-statusline
