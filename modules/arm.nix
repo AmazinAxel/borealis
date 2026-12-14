@@ -12,6 +12,9 @@ in {
 
     supportedFilesystems = lib.mkForce [ "ext4" ]; # dont build zfs!!
     initrd.supportedFilesystems = lib.mkForce [ "ext4" ];
+    # compressed under emulation on an x86 build host: zstd's default -10 took ~11s there for a ~60M initrd, this ~2s
+    # for a 3% bigger file (~0.7M more for the firmware to read at boot); same output for any thread count
+    initrd.compressorArgs = [ "-6" "-T0" ];
 
     kernel.sysctl = {
       "vm.dirty_background_bytes" = 32 * 1024 * 1024; # start background writeback
