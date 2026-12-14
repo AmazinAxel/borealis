@@ -53,8 +53,10 @@ read -l -P "Delete "(count $stale)" path(s)? [y/N] " ans
 switch $ans
     case y Y yes YES
         chattr -R -i $stale 2>/dev/null
+        # one rm for every path; a path rm couldn't remove still exists and is not reported
+        rm -rf $stale
         for p in $stale
-            rm -rf $p; and echo "removed $p"
+            test -e $p; or test -L $p; or echo "removed $p"
         end
     case '*'
         echo aborted
