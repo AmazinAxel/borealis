@@ -71,18 +71,17 @@
       }
 
       case $vim in
-        INSERT) mode="''${green}INS " ;;
-        NORMAL) mode="''${frost}NOR " ;;
-        *) mode="" ;;
+        INSERT) mode="''${green}INS " l="INS " ;;
+        NORMAL) mode="''${frost}NOR " l="NOR " ;;
+        *) mode="" l="" ;;
       esac
       box="[$(( tok / 1000 ))k/$u%]"
-      if (( tok >= 150000 )); then mode+=$'\e[1;33m'"$box"$'\e[22m '
-      elif (( tok > 0 || u >= 1 )); then mode+="''${fg}$box "; fi
+      if (( tok >= 150000 )); then mode+=$'\e[1;33m'"$box"$'\e[22m ' l+="$box "
+      elif (( tok > 0 || u >= 1 )); then mode+="''${fg}$box " l+="$box "; fi
 
+      # l: left without its escapes, for its width (built alongside: stripping them with an extglob costs more than the rest of the line)
       left="$r$mode" # leading escape keeps the padding from being trimmed
-      (( add > 0 || del > 0 )) && left+="''${green}+''${add}''${dim}/''${red}-''${del}"
-      shopt -s extglob
-      l=''${left//$'\e'\[*([0-9;])m/}
+      (( add > 0 || del > 0 )) && left+="''${green}+''${add}''${dim}/''${red}-''${del}" l+="+$add/-$del"
 
       size=""; [[ ''${COLUMNS:-} ]] || size=$(exec 2>/dev/null stty size </dev/tty) || true
       cols=''${COLUMNS:-''${size#* }}
