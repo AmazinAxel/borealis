@@ -14,6 +14,7 @@
         open) exec tmux new -e CLAUDE_CAPS=1 \; send-keys "$2 " ;; # $2: c, cq, cr, cqr
       esac
       shopt -s nullglob extglob
+      enable -f ${pkgs.runtimeShellPackage}/lib/bash/rm rm # bash's loadable rm (this script's bash): no fork + exec per delete
       d=$XDG_RUNTIME_DIR/claude-caps # w/: waiting, a/: last prompted, s/: watched ssh pids; files hold the ssh pid
       [[ -d $d/s ]] || mkdir -p "$d/w" "$d/a" "$d/s"
       lock() { exec 9>"$d/lock"; flock 9; }
