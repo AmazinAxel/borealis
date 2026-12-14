@@ -443,7 +443,8 @@ static void s_proc(void) {
 			if (p->iofd == -1) { char path[32]; snprintf(path, sizeof path, "%s/io", e->d_name); p->iofd = openat(df, path, O_RDONLY | O_CLOEXEC); if (p->iofd < 0) p->iofd = -2; }
 			char io[512]; char *q;
 			if (p->iofd >= 0 && rd(p->iofd, io, sizeof io) && (q = strstr(io, "read_bytes: "))) {
-				p->ior = dec(q += 12); q = strstr(q, "write_bytes: "); p->iow = q ? dec(q + 13) : 0;
+				p->ior = dec(q += 12); while ((unsigned)(*q - '0') < 10) q++;
+				q = !strncmp(q, "\nwrite_bytes: ", 14) ? q + 1 : strstr(q, "write_bytes: "); p->iow = q ? dec(q + 13) : 0; // the next line, as the kernel prints it
 				if (same && dt > 0 && pp[j].ior) { p->rr = (u64)((p->ior - MIN(p->ior, pp[j].ior)) / dt); p->wr = (u64)((p->iow - MIN(p->iow, pp[j].iow)) / dt); }
 			}
 		}
