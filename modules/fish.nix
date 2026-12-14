@@ -191,21 +191,31 @@ in {
       if set -q cold[1]
         ssh-add -l >/dev/null 2>&1
         if test $status -eq 1; ssh-add -q; or return; end
-        # two or more masters to open: all at once (each a ~1s handshake + login); one that needs a prompt (a new host
-        # key) fails here quietly and asks in the serial steps below
-        if set -q cold[2]
-          set -l pids
-          for h in $cold; ssh -n -o BatchMode=yes ${user}@$h true 2>/dev/null &; set -a pids $last_pid; end
-          wait $pids
-        end
+      end
+      # two or more ssh to make (targets, a cold build host): all at once, each opening its master if cold (~1s handshake +
+      # login) and checking a target's sudo in that same round trip; one sh, which prints each target's status in order.
+      # BatchMode: one that needs a prompt (a new host key) fails here quietly and asks in the serial steps below
+      set -l sst
+      if set -q others[2]; or set -q cold[2]
+        set -l extra; for h in $bhs; contains -- $h $cold; and not contains -- $h $others; and set extra $h; end
+        set sst (sh -c 'n=$1; shift; i=0
+          for d; do i=$((i+1)); c=true; [ $i -le $n ] && c="sudo -n true 2>/dev/null"
+            ssh -n -o BatchMode=yes "$d" "$c" 2>/dev/null & eval "p$i=\$!"; done
+          i=0; for d; do i=$((i+1)); eval "wait \$p$i"; s=$?; [ $i -gt $n ] || echo $s; done' sh (count $others) ${user}@$others ${user}@$extra)
       end
       for h in $bhs; contains -- $h $others; or ssh ${user}@$h true; or return; end
+      set -l j 0
       for h in $others
+        set j (math $j + 1)
         set -l pw ""
-        # one round trip: opens the master and checks sudo; 255 = ssh failed. Remote args go as one string: ssh joins
-        # argv with spaces, so a bare "" arg (-p "") would vanish and sudo would take the next flag as its prompt
-        ssh ${user}@$h 'sudo -n true 2>/dev/null'
-        switch $status
+        set -l s $sst[$j]
+        if test "$s" = "" -o "$s" = 255
+          # one round trip: opens the master and checks sudo; 255 = ssh failed. Remote args go as one string: ssh joins
+          # argv with spaces, so a bare "" arg (-p "") would vanish and sudo would take the next flag as its prompt
+          ssh ${user}@$h 'sudo -n true 2>/dev/null'
+          set s $status
+        end
+        switch $s
           case 0
           case 255; return 1
           case '*'
