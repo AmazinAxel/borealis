@@ -17,7 +17,8 @@
         (.context_window.current_usage // {} | (.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0))
       ] | @tsv')
       # one git, no awk: shortstat totals what numstat lists (binary files add 0)
-      add=0 del=0 st=$(git -C "$dir" diff --shortstat HEAD 2>/dev/null) || true
+      # exec: a redirect inside $( ) otherwise costs bash an extra fork
+      add=0 del=0 st=$(exec git -C "$dir" diff --shortstat HEAD 2>/dev/null) || true
       [[ $st =~ ([0-9]+)\ ins ]] && add=''${BASH_REMATCH[1]}
       [[ $st =~ ([0-9]+)\ del ]] && del=''${BASH_REMATCH[1]}
 
@@ -79,7 +80,7 @@
       shopt -s extglob
       l=''${left//$'\e'\[*([0-9;])m/}
 
-      size=""; [[ ''${COLUMNS:-} ]] || size=$({ stty size </dev/tty; } 2>/dev/null) || true
+      size=""; [[ ''${COLUMNS:-} ]] || size=$(exec 2>/dev/null stty size </dev/tty) || true
       cols=''${COLUMNS:-''${size#* }}
       cols=$(( ''${cols:-80} - 4 )) # room Claude keeps around the line
 
