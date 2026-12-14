@@ -24,17 +24,17 @@
   security.protectKernelImage = lib.mkDefault true; # no kexec or hibernation
 
   # fish without python (fish_config web UI, man page completion parser), from the cached build: no recompile.
-  # Copy it, point its self references at the copy, and null out the python3 path embedded in the binaries.
+  # Copy it, point its self references at the copy, and null out the python3 path embedded in the binaries
+  # (as remove-references-to does), all in one sed pass: each pass is ~1s under emulation on an aarch64 build.
   nixpkgs.overlays = [ (final: prev: {
-    fish = prev.runCommand prev.fish.name {
+    fish = let drop = [ prev.python3 prev.man-db prev.fish.doc ]; in prev.runCommand prev.fish.name {
       inherit (prev.fish) passthru meta;
-      nativeBuildInputs = [ prev.removeReferencesTo ];
-      disallowedReferences = [ prev.python3 prev.man-db prev.fish.doc ]; # docs are off on headless hosts
+      disallowedReferences = drop; # docs are off on headless hosts
     } ''
       cp -r --no-preserve=ownership ${prev.fish} $out
       chmod -R u+w $out
-      find $out -type f -exec sed -i 's|${prev.fish}|'$out'|g' {} +
-      find $out -type f -exec remove-references-to -t ${prev.python3} -t ${prev.man-db} -t ${prev.fish.doc} {} +
+      find $out -type f -exec sed -i -e 's|${prev.fish}|'$out'|g' \
+        -e 's#${lib.concatMapStringsSep "\\|" (p: builtins.substring 11 32 "${p}") drop}#${lib.fixedWidthString 32 "e" ""}#g' {} +
       sed -i 's|/nix/store/e\{32\}-[^ ]*||g' $out/nix-support/* # drop nulled propagated inputs (man-db)
     '';
     # shtab only runs fish in its tests: the stock fish keeps it (and nixos-rebuild-ng on top of it) cached
