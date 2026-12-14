@@ -1,61 +1,59 @@
-set -l persist /persist
-set -l dev (awk -v m=$persist '$5==m && $4=="/" {print $3; exit}' /proc/self/mountinfo)
-
 if test (id -u) -ne 0
     echo "use sudo persist-prune" >&2
     exit 1
 end
+set -l persist /persist
 
-set -g __pp_keep (awk -v d=$dev '$3==d && $4!="/" {sub(/^\//,"",$4); print $4}' /proc/self/mountinfo | sort -u)
-set -a __pp_keep nix swapfile lost+found
-set -g __pp_root $persist
+# what impermanence bind-mounts out of $persist: every other mount of its device, by its root in it
+set -l roots (awk -v m=$persist '
+    { dev[NR] = $3; root[NR] = $4 }
+    $5 == m && $4 == "/" && d == "" { d = $3 }
+    END {
+        if (d == "") exit 1
+        for (i = 1; i <= NR; i++) if (dev[i] == d && root[i] != "/") print substr(root[i], 2)
+    }' /proc/self/mountinfo)
+or begin
+    echo "$persist is not mounted" >&2
+    exit 1
+end
+# mountinfo writes space, tab and backslash as octal escapes: a persisted "My Games" must not look stale
+set -q roots[1]; and set roots (string replace -a -- '\040' ' ' $roots | string replace -a -- '\011' \t | string replace -a -- '\134' '\\')
+set -g __pp_keep $roots nix swapfile lost+found
 set -g __pp_stale
 
-function __pp_kept -a rel
-    contains -- $rel $__pp_keep; and return 0
-    for k in $__pp_keep
-        string match -q -- "$k/*" $rel; and return 0
-    end
-    return 1
-end
-
-function __pp_ancestor -a rel
-    for k in $__pp_keep
-        string match -q -- "$rel/*" $k; and return 0
-    end
-    return 1
-end
-
-function __pp_walk -a dir
-    for child in $dir/{*,.*}
-        test -L "$child"; and continue # never follow or delete symlinks
-        set -l rel (string replace -- $__pp_root/ '' $child)
-        if __pp_kept $rel
+# by path relative to $persist (no substitution per entry): a kept path is skipped whole, so nothing under one is ever
+# reached; a dir holding kept paths is walked; anything else is stale. Symlinks are never followed or deleted.
+function __pp_walk -a pre
+    for rel in $pre{*,.*}
+        test -L $rel; and continue
+        if contains -- $rel $__pp_keep
             continue
-        else if __pp_ancestor $rel
-            __pp_walk $child
+        else if string match -q -- "$rel/*" $__pp_keep
+            __pp_walk $rel/
         else
-            set -a __pp_stale $child
+            set -a __pp_stale $rel
         end
     end
 end
 
-__pp_walk $persist
+cd $persist; or exit 1
+__pp_walk ""
 
-if test (count $__pp_stale) -eq 0
+if not set -q __pp_stale[1]
     echo clean
     exit 0
 end
+set -l stale $persist/$__pp_stale
 
 echo
-du -sh $__pp_stale 2>/dev/null
+du -sh $stale 2>/dev/null
 echo
 
-read -l -P "Delete "(count $__pp_stale)" path(s)? [y/N] " ans
+read -l -P "Delete "(count $stale)" path(s)? [y/N] " ans
 switch $ans
     case y Y yes YES
-        for p in $__pp_stale
-            chattr -R -i $p 2>/dev/null
+        chattr -R -i $stale 2>/dev/null
+        for p in $stale
             rm -rf $p; and echo "removed $p"
         end
     case '*'
