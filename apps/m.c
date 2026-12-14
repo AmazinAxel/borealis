@@ -464,10 +464,11 @@ static int loopback(int fam, const void *addr) {
 	return fam == AF_INET ? b[0] == 127 : !memcmp(b, one, 16) || (!memcmp(b, v4, 12) && b[12] == 127);
 }
 // states 1-5, 8, 9, 11 (established through closing): the ones that move data. listen, time-wait and close carry no
-// counters to speak of, and 13 (bound-inactive) walks the whole bind hash: as much kernel time again as the dump itself
-static void sk_dump(int fam) {
-	struct { struct nlmsghdr nh; struct inet_diag_req_v2 r; } q = {{sizeof q, SOCK_DIAG_BY_FAMILY, NLM_F_REQUEST | NLM_F_DUMP, 0, 0},
-		{.sdiag_family = fam, .sdiag_protocol = IPPROTO_TCP, .idiag_ext = 1 << (INET_DIAG_INFO - 1), .idiag_states = 0xb3e}};
+// counters to speak of, and 13 (bound-inactive) walks the whole bind hash: as much kernel time again as the dump itself.
+// the old TCPDIAG_GETSOCK request dumps v4 and v6 (AF_UNSPEC) in one walk of the shared hash; SOCK_DIAG_BY_FAMILY takes two
+static void sk_dump(void) {
+	struct { struct nlmsghdr nh; struct inet_diag_req r; } q = {{sizeof q, TCPDIAG_GETSOCK, NLM_F_REQUEST | NLM_F_DUMP, 0, 0},
+		{.idiag_family = AF_UNSPEC, .idiag_ext = 1 << (INET_DIAG_INFO - 1), .idiag_states = 0xb3e}};
 	if (send(fd_diag, &q, sizeof q, 0) < 0) return;
 	static char b[1 << 16];
 	for (;;) {
@@ -477,7 +478,7 @@ static void sk_dump(int fam) {
 			if (hl < (int)sizeof *h || o + hl > n || h->nlmsg_type == NLMSG_DONE || h->nlmsg_type == NLMSG_ERROR) return;
 			o += (hl + 3) & ~3;
 			struct inet_diag_msg *m = (void *)((char *)h + NLMSG_HDRLEN);
-			if (hl < (int)(NLMSG_HDRLEN + sizeof *m) || !m->idiag_inode || loopback(fam, m->id.idiag_src)) continue;
+			if (hl < (int)(NLMSG_HDRLEN + sizeof *m) || !m->idiag_inode || loopback(m->idiag_family, m->id.idiag_src)) continue;
 			for (char *ap = (char *)(m + 1), *ae = (char *)h + hl; ap + sizeof(struct rtattr) <= ae;) {
 				struct rtattr *a = (void *)ap; int al = a->rta_len; if (al < (int)sizeof *a || ap + al > ae) break;
 				size_t pl = al - sizeof *a;
@@ -511,7 +512,7 @@ static void s_pnet(void) {
 	if (fd_diag < 0) return;
 	Sk *t = skp; skp = sk; sk = t; int c = skpcap; skpcap = skcap; skcap = c; nskp = nsk; nsk = 0;
 	int fresh = sk_ns != ns - 1, need = 0; sk_ns = ns; // fresh: previous counters stale, this tick is the baseline
-	sk_dump(AF_INET); sk_dump(AF_INET6); qsort(sk, nsk, sizeof *sk, skcmp);
+	sk_dump(); qsort(sk, nsk, sizeof *sk, skcmp);
 	for (int i = 0, j = 0; i < nsk; i++) {
 		Sk *s = &sk[i]; while (j < nskp && skp[j].ino < s->ino) j++;
 		s->drx = s->rx; s->dtx = s->tx; // new socket: everything it moved is new
