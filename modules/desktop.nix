@@ -176,6 +176,10 @@ in {
     scx-loader = { # sched_ext scheduler that favors interactive tasks
       enable = true;
       config.default_sched = "scx_lavd";
+      # only that scheduler: scx.rustscheds is 29 binaries in 228M, scx_lavd 13M of it
+      schedsPackages = [ (pkgs.runCommand "scx-lavd" { passthru.schedulers = [ "scx_lavd" ]; } ''
+        install -Dm555 -t $out/bin ${pkgs.scx.rustscheds}/bin/scx_lavd
+      '') ];
     };
 
     greetd = { # Autologin; enables graphical-desktop: pipewire (alsa, pulse), graphics, default fonts
