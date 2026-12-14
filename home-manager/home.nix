@@ -38,7 +38,7 @@
 
     userDirs = {
       enable = true;
-      createDirectories = true; # Auto-creates all directories
+      createDirectories = false; # modules/desktop.nix creates them with tmpfiles
       desktop = config.home.homeDirectory; # don't want this folder
       publicShare = null;
       templates = null;
