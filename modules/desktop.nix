@@ -40,10 +40,7 @@ in {
       wl-clipboard-rs # wl-copy/wl-paste: helix, claude image paste, yazi
 
       # Desktop applications
-      # gtk4paintablesink embeds video, else autovideosink opens a separate window
-      (gthumb.overrideAttrs (old: {
-        buildInputs = old.buildInputs ++ [ (gst_all_1.gst-plugins-rs.override { plugins = [ "gtk4" ]; }) ];
-      }))
+      gthumb # its gst-plugins-rs has gtk4paintablesink, which embeds video (else autovideosink opens a separate window)
       nemo-with-extensions
       nemo-fileroller
       file-roller
