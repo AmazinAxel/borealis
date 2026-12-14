@@ -37,7 +37,7 @@
   save = pkgs.writeShellScript "tmux-save" ''
     [ "$(${config.systemd.package}/bin/systemctl is-system-running)" = stopping ] && exit
     exec 9>/tmp/tmux-save-$UID; ${pkgs.util-linux}/bin/flock 9 # serialize: a slow older snapshot must not land last
-    out=$(tmux lsp -a -F $'#S\t#I\t#P\t#{window_layout}\t#{pane_current_path}\t#{pane_pid}' | while IFS=$'\t' read -r s w p layout dir pid; do
+    out=$(tmux -u lsp -a -F $'#S\t#I\t#P\t#{window_layout}\t#{pane_current_path}\t#{pane_pid}' | while IFS=$'\t' read -r s w p layout dir pid; do # -u: a client without a UTF-8 locale prints the tabs as _
       read -ra st < /proc/$pid/stat; fg=''${st[7]} cmd= # foreground process group of the pane's tty
       if [ "$fg" != "$pid" ] && mapfile -d "" -t a < /proc/$fg/cmdline 2>/dev/null; then
         n=''${a[0]##*/}; n=''${n#.}; a[0]=''${n%-wrapped*}; cmd=''${a[*]@Q} # bare name: store paths go stale
