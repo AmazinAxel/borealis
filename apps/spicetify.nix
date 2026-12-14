@@ -11,15 +11,7 @@ in {
     imports = [ borealis.spicetify-nix.homeManagerModules.default ];
 
     programs.spicetify = {
-      enable = true;
-
-      # fix wayland
-      spotifyPackage = pkgs.spotify.overrideAttrs (old: {
-        nativeBuildInputs = (old.nativeBuildInputs or []) ++ [ pkgs.makeWrapper ];
-        postFixup = (old.postFixup or "") + ''
-          wrapProgram $out/bin/spotify --unset DISPLAY
-        '';
-      });
+      enable = true; # wayland: nixpkgs' spotify wrapper unsets DISPLAY under NIXOS_OZONE_WL=1 (desktop.nix)
 
       theme = spicePkgs.themes.hazy;
 
