@@ -65,7 +65,15 @@ in {
     '' else ''
       exec nix shell "''${refs[@]}" "''${run[@]}"
     '');
-  }) ];
+  })
+  # completions for cdp and nde: in a vendor_completions.d dir (on fish_complete_path), loaded on the first tab after
+  # the command, not a complete call each at every interactive start
+  (pkgs.runCommandLocal "fish-completions" { } ''
+    mkdir -p $out/share/fish/vendor_completions.d; cd $_
+    echo 'complete -c cdp -f -a "(__proj_dirs)"' > cdp.fish
+    printf '%s\n' 'complete -c nde -f -a "(__fish_print_hostnames)"' 'complete -c nde -s s -d "switch live"' \
+      'complete -c nde -s r -d "reboot after"' 'complete -c nde -s u -d "pull, update flake.lock first"' > nde.fish
+  '') ];
 
   # every fish host, HM or not (headless servers have no HM): nord colors and the powerline prompt
   # autoloaded from /etc/fish/functions, only parsed when the prompt first draws
@@ -272,7 +280,7 @@ in {
   environment.etc."fish/functions/fetch.fish".text = "function fetch\n${builtins.replaceStrings [ "(stat " ] [ "(${pkgs.coreutils}/bin/stat " ]
     (builtins.readFile ../scripts/fetch.fish)}\nend\n";
   services.openssh.settings.PrintLastLog = false;
-  programs.fish.interactiveShellInit = lib.mkMerge [ (lib.mkAfter "set -q TMUX; or fetch") ''complete -c cdp -f -a "(__proj_dirs)"; complete -c nde -f -a "(__fish_print_hostnames)"; complete -c nde -s s -d "switch live"; complete -c nde -s r -d "reboot after"; complete -c nde -s u -d "pull, update flake.lock first"'' (lib.mkBefore ''
+  programs.fish.interactiveShellInit = lib.mkMerge [ (lib.mkAfter "set -q TMUX; or fetch") (lib.mkBefore ''
     set fish_greeting
     set fish_color_command ${nord.nord9}
     set fish_color_quote ${nord.nord14}
