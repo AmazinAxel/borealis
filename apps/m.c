@@ -73,7 +73,8 @@ static void out(const char *s, size_t n) { // utf-8 glyphs at the cursor, clippe
 	for (size_t i = 0; i < n;) {
 		unsigned char c = s[i]; int l = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
 		if (i + l > n) break;
-		if (cx >= 0 && cx < W && cy >= 0 && cy < H) { Cell *e = &back[cy * W + cx]; e->fg = cur_fg; e->bg = cur_bg; e->at = cur_at; e->n = l; memcpy(e->g, s + i, l); }
+		int ctl = c < 0x20 || c == 0x7f || (c == 0xC2 && (unsigned char)s[i + 1] < 0xA0); // control bytes (a process name can hold any) would move the terminal cursor and smear other rows: shown as ?
+		if (cx >= 0 && cx < W && cy >= 0 && cy < H) { Cell *e = &back[cy * W + cx]; e->fg = cur_fg; e->bg = cur_bg; e->at = cur_at; e->n = ctl ? 1 : l; memcpy(e->g, ctl ? "?" : s + i, ctl ? 1 : l); }
 		cx++; i += l;
 	}
 }
@@ -389,8 +390,8 @@ static P *ps, *pp; // current, previous (both pid-ascending: /proc lists pids in
 static int np, npp, pcap;
 static int proc_on, io_on, net_on, pns = -2; // ns of the last process scan: skipped while the proc box is hidden
 static int det, det_pid; // Enter: detail view of the selected process
-static void det_record(void);
-static int det_n; // samples in det_cpu/io/net
+static void det_record(int fresh);
+static int det_n, det_due; // samples in det_cpu/io/net; due: a new target, recorded before the next draw
 static void pclose_(P *p) { close(p->fd); if (p->iofd >= 0) close(p->iofd); if (p->cgfd >= 0) close(p->cgfd); }
 static int cgmode; // cgroup tree shown: processes read their cgroup
 static int cg_of(P *p, const P *prev); // its cgroup (index), from /proc/<pid>/cgroup
@@ -667,7 +668,7 @@ static void cg_reset(void) { if (det_pid < 0) det = 0; for (int c = 0; c < ncg; 
 
 static void sample(void) {
 	double t = now_s(); dt = ns ? t - last_t : 0; last_t = t;
-	s_cpu(); s_mem(); s_disks(); s_net(); if (gpu) s_gpu(); if (proc_on) { s_proc(); if (cgmode) s_cg(); if (net_on || det) s_pnet(); det_record(); }
+	s_cpu(); s_mem(); s_disks(); s_net(); if (gpu) s_gpu(); if (proc_on) { s_proc(); if (cgmode) s_cg(); if (net_on || det) s_pnet(); det_record(0); }
 	ns++;
 }
 
@@ -1024,18 +1025,19 @@ static void det_listen(int fam, int proto, unsigned states) { // its listening t
 		}
 	}
 }
-static void det_record(void) {
+static void det_record(int fresh) { // fresh: a new target, recorded right away from this tick's data, so it never waits for the next tick
 	if (det && det_pid < 0) { // a cgroup: cpu in hundredths of a percent
 		int c = cg_find(det_pid); if (c < 0) return;
 		CG *g = &cg[c]; int k = det_n++ & HM; if (det_n == 1) det_sent = det_recv = 0;
 		det_cpu[k] = (u64)(g->cpu * 100 + 0.5f); det_mem[k] = g->mem; det_io[k] = g->rr + g->wr; det_net[k] = g->nr + g->nt; det_up[k] = g->nt; det_dn[k] = g->nr;
-		det_sent += (u64)(g->nt * dt); det_recv += (u64)(g->nr * dt); return;
+		if (!fresh) det_sent += (u64)(g->nt * dt), det_recv += (u64)(g->nr * dt);
+		return;
 	}
 	int i = det ? find(det_pid) : -1; if (i < 0) return;
 	P *p = &ps[i]; int k = det_n++ & HM;
 	if (!k && det_n == 1) det_sent = det_recv = 0;
 	det_cpu[k] = (u64)MIN(p->cpu + 0.5f, 100); det_mem[k] = p->rss; det_io[k] = p->rr + p->wr; det_net[k] = p->nr + p->nt; det_up[k] = p->nt; det_dn[k] = p->nr;
-	det_sent += (u64)(p->nt * dt); det_recv += (u64)(p->nr * dt);
+	if (!fresh) det_sent += (u64)(p->nt * dt), det_recv += (u64)(p->nr * dt); // Σ since selected starts at 0
 	char path[32]; snprintf(path, sizeof path, "/proc/%d/fd", det_pid); det_fds = -1; // open files: unreadable for other users
 	DIR *d = opendir(path); struct dirent *e;
 	det_nino = 0; char l[64];
@@ -1270,7 +1272,7 @@ static void restore(void) { raw("\x1b[0m\x1b[?25h\x1b[?1049l", 18); flush(); tcs
 static void move_sel(int to) {
 	if (!ndl) return;
 	sel = MAX(0, MIN(to, ndl - 1)); prompt = 0;
-	int k = rkey(dl[sel]); if (sel_pid != k && det) det_pid = k, det_n = 0; // the detail follows the selection
+	int k = rkey(dl[sel]); if (sel_pid != k && det) det_pid = k, det_n = 0, det_due = 1; // the detail follows the selection
 	sel_pid = k;
 }
 static int key(const char *b, int n) { // returns 0 to quit
@@ -1326,7 +1328,7 @@ static int key(const char *b, int n) { // returns 0 to quit
 		case 't': if (sel >= 0 && sel_pid > 0) prompt = SIGTERM; break;
 		case 'K': if (sel >= 0 && sel_pid > 0) prompt = SIGKILL; break;
 		case 27: if (det) det = 0; else sel = -1; prompt = 0; break;
-		case 13: case 10: if (sel < 0) break; if (det && det_pid == sel_pid) det = 0; else det = 1, det_pid = sel_pid, det_n = 0; break;
+		case 13: case 10: if (sel < 0) break; if (det && det_pid == sel_pid) det = 0; else det = 1, det_pid = sel_pid, det_n = 0, det_due = 1; break;
 		}
 	}
 	return 1;
@@ -1349,15 +1351,25 @@ int main(void) {
 	struct pollfd pf[4] = {{0, POLLIN, 0}, {sfd, POLLIN, 0}, {tfd, POLLIN, 0}, {fd_mounts, POLLPRI, 0}};
 	for (int run = 1; run;) { // handle everything that's ready, then draw once
 		if (poll(pf, 4, -1) < 0) continue;
-		if (pf[3].revents & (POLLPRI | POLLERR)) { disks_scan(); layout(); }
+		if (pf[3].revents & (POLLPRI | POLLERR)) { disks_scan(); s_disks(); layout(); } // sizes now, not a tick later
 		if (pf[1].revents & POLLIN) { // drain: a drag queues many SIGWINCH, one redraw covers them
 			struct signalfd_siginfo si;
 			while (read(sfd, &si, sizeof si) == sizeof si) if (si.ssi_signo != SIGWINCH) run = 0;
 			term_size();
 		}
 		if (pf[2].revents & POLLIN) { u64 x; if (read(tfd, &x, sizeof x) > 0) { sample(); build(); layout(); } }
-		if (pf[0].revents & POLLIN) { char b[64]; int n = read(0, b, sizeof b); if (n <= 0 || !key(b, n)) run = 0; }
+		if (pf[0].revents & POLLIN) { // a key-repeat burst in one read, one draw; a sequence cut at the buffer end waits for its rest
+			static char b[4096]; static int kn; int n = read(0, b + kn, sizeof b - kn);
+			if (n <= 0) run = 0;
+			else {
+				n += kn; kn = 0;
+				if (n == (int)sizeof b) { int s = n - 1; while (s > n - 16 && b[s] != 27) s--; if (b[s] == 27 && !isalpha((unsigned char)b[n - 1]) && b[n - 1] != 126) kn = n - s; }
+				if (!key(b, n - kn)) run = 0;
+				else memmove(b, b + n - kn, kn);
+			}
+		}
 		if (pf[0].revents & (POLLHUP | POLLERR)) run = 0;
+		if (det_due) { det_due = 0; if (det && proc_on) det_record(1); } // once per burst, however many rows were passed
 		if (run) draw();
 	}
 	restore();
