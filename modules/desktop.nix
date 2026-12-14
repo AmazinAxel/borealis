@@ -1,5 +1,7 @@
 { borealis, pkgs, lib, config, ... }: let
   inherit (config.borealis) user;
+  inherit (config.users.users.${user}) home;
+  nord = import ../nord.nix;
   # greetd parses its config itself and rejects the """ strings nix emits for commands containing ", so no nested quotes
   sway = pkgs.writeShellScript "sway-session" "exec fish -lc 'exec sway'";
 in {
@@ -89,8 +91,8 @@ in {
 
   systemd = {
     tmpfiles.rules = [
-      "R! /home/${user}/*/.Trash-* - - - - -" # wipe trash in each persisted folder on boot
-      "z /persist${config.users.users.${user}.home}/.gnupg 0700 - - -" # impermanence mode only applies on creation
+      "R! ${home}/*/.Trash-* - - - - -" # wipe trash in each persisted folder on boot
+      "z /persist${home}/.gnupg 0700 - - -" # impermanence mode only applies on creation
     ];
     sleep.settings.Sleep.HibernateMode = "platform"; # ONLY POWER BUTTON FOR UNHIBERNATION
     oomd.enable = false; # earlyoom already handles OOM
@@ -102,7 +104,7 @@ in {
       # Speakers start at volume 0; headphone/bluetooth route volumes persist
       wireplumber.serviceConfig.ExecStartPre = "-${pkgs.gnused}/bin/sed -Ei '/:output:.*[Ss]peaker=/s/[0-9]+[.][0-9]+([],])/0.0\\\\1/g' %S/wireplumber/default-routes"; # \\\\ = systemd unescapes once
       # pinentry-bemenu reads BEMENU_OPTS from gpg-agent's env: nord colors, no wrapper process
-      gpg-agent.environment.BEMENU_OPTS = with (import ../nord.nix).hex;
+      gpg-agent.environment.BEMENU_OPTS = with nord.hex;
         "--fn 'monospace 11' --tb '${nord0}' --tf '${nord8}' --fb '${nord0}' --ff '${nord6}' --cb '${nord0}' --cf '${nord6}' --nb '${nord0}' --nf '${nord4}' --hb '${nord10}' --hf '${nord6}'";
     };
   };
@@ -140,7 +142,7 @@ in {
     };
   };
 
-  console.colors = with import ../nord.nix; [ # TTY
+  console.colors = with nord; [ # TTY
     "000000" # black (background)
     nord11 # red
     nord14 # green
