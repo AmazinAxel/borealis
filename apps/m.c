@@ -137,21 +137,17 @@ static void meter(int y, int x, int w, int pct, int g) {
 	for (int i = 0; i < w; i++) { fg(i < f ? gt[g][w > 1 ? i * 100 / (w - 1) : 100] : N2); out("■", 3); }
 }
 static const char *const ublk[9] = {" ", "▔", "🮂", "🮃", "▀", "🮄", "🮅", "🮆", "█"}; // upper eighths (U+1FB82..86: legacy computing)
-static void graph_down(int y, int x, int w, int h, const uint8_t *v, int g) { // hangs from the top row: upper blocks, background stays transparent
+// v: w values 0..100, oldest first. bars stand on the bottom row, or (down) hang from the top row in upper blocks,
+// background transparent. each cell colored by how far it reaches: smooth, not banded per row
+static void bars(int y, int x, int w, int h, const uint8_t *v, int g, int down) {
+	const char *const *gl = down ? ublk : blk;
 	for (int r = 0; r < h; r++) {
-		int base = r * 8; mv(y + r, x);
-		for (int i = 0; i < w; i++) {
-			int l = 1 + (v[i] * (h * 8 - 1) + 99) / 100 - base; l = l < 0 ? 0 : l > 8 ? 8 : l;
-			fg(gt[g][(base + MAX(l, 1)) * 100 / (h * 8)]); outs(ublk[l]); // color by how far the cell reaches
-		}
+		int base = (down ? r : h - 1 - r) * 8; mv(y + r, x);
+		for (int i = 0; i < w; i++) { int l = 1 + (v[i] * (h * 8 - 1) + 99) / 100 - base; l = l < 0 ? 0 : l > 8 ? 8 : l; fg(gt[g][(base + MAX(l, 1)) * 100 / (h * 8)]); outs(gl[l]); }
 	}
 }
-static void graph(int y, int x, int w, int h, const uint8_t *v, int g) { // v: w values 0..100, oldest first
-	for (int r = 0; r < h; r++) {
-		int base = (h - 1 - r) * 8; mv(y + r, x); // each cell colored by the height its top reaches: smooth, not banded per row
-		for (int i = 0; i < w; i++) { int l = 1 + (v[i] * (h * 8 - 1) + 99) / 100 - base; l = l < 0 ? 0 : l > 8 ? 8 : l; fg(gt[g][(base + MAX(l, 1)) * 100 / (h * 8)]); outs(blk[l]); }
-	}
-}
+static void graph(int y, int x, int w, int h, const uint8_t *v, int g) { bars(y, x, w, h, v, g, 0); }
+static void graph_down(int y, int x, int w, int h, const uint8_t *v, int g) { bars(y, x, w, h, v, g, 1); }
 static void spark(int y, int x, int w, const uint8_t *v, int g) {
 	mv(y, x);
 	for (int i = 0; i < w; i++) { int l = 1 + (v[i] * 7 + 99) / 100; /* ▁ baseline even at 0 */ fg(gt[g][v[i]]); outs(blk[l]); }
@@ -203,8 +199,8 @@ static void s_cpu(void) {
 	t = rnum(fd_freq); freq_mhz = t < 0 ? 0 : (int)(t / 1000);
 	upt = clk(CLOCK_BOOTTIME);
 }
-static int sysfs_name(const char *dir, char *b, int n) { // reads dir/name or dir/type
-	char p[300]; snprintf(p, sizeof p, "%s", dir); int fd = openr(p); int r = rd(fd, b, n); if (fd >= 0) close(fd);
+static int sysfs_name(const char *path, char *b, int n) { // a one-line sysfs file (hwmon name, thermal type), newline cut
+	int fd = openr(path), r = rd(fd, b, n); if (fd >= 0) close(fd);
 	if (r && b[r - 1] == '\n') b[--r] = 0;
 	return r;
 }
@@ -390,7 +386,8 @@ static int proc_on, io_on, net_on, pns = -2; // ns of the last process scan: ski
 static int det, det_pid; // Enter: detail view of the selected process
 static void det_record(void);
 static int det_n; // samples in det_cpu/io/net
-static void pclose_(P *p) { close(p->fd); if (p->iofd >= 0) close(p->iofd); }
+static void close2(int fd, int iofd) { if (fd >= 0) close(fd); if (iofd >= 0) close(iofd); }
+static void pclose_(P *p) { close2(p->fd, p->iofd); }
 static void proc_name(int df, const char *pid, const char *comm, char *out) { // full program name: comm is cut at 15, so argv[0]'s basename
 	char path[32], b[256]; snprintf(path, sizeof path, "%s/cmdline", pid);       // when it extends comm or comm is a nix wrapper; wrappers
 	int fd = openat(df, path, O_RDONLY | O_CLOEXEC), n = rd(fd, b, sizeof b); if (fd >= 0) close(fd); // (.x-wrapped_) shown as x
@@ -420,17 +417,15 @@ static void s_proc(void) {
 		if (j0 < npp && pp[j0].pid == pid) j = j0++;
 		char b[1024]; int fd = j >= 0 ? pp[j].fd : -1, iofd = j >= 0 ? pp[j].iofd : -1; ssize_t n = fd >= 0 ? pread(fd, b, sizeof b - 1, 0) : -1;
 		if (n <= 0) { // new pid, or the old one was reused
-			if (fd >= 0) close(fd);
-			if (iofd >= 0) close(iofd);
-			iofd = -1; j = -1;
+			close2(fd, iofd); iofd = -1; j = -1;
 			char path[32]; snprintf(path, sizeof path, "%s/stat", e->d_name);
 			if ((fd = openat(df, path, O_RDONLY | O_CLOEXEC)) < 0 || (n = pread(fd, b, sizeof b - 1, 0)) <= 0) { if (fd >= 0) close(fd); continue; }
 		}
 		b[n] = 0;
 		char *l = strchr(b, '('), *r = strrchr(b, ')'), *f[24]; int k = 0;
-		if (!l || !r) { close(fd); if (iofd >= 0) close(iofd); continue; }
+		if (!l || !r) { close2(fd, iofd); continue; }
 		for (char *s = r + 2; k < 24 && *s; s++) if (s == r + 2 || s[-1] == ' ') f[k++] = s; // field starts
-		if (k < 22 || dec(f[6]) & 0x00200000) { close(fd); if (iofd >= 0) close(iofd); if (k >= 22) kn[nkn++] = pid; continue; } // PF_KTHREAD: hidden
+		if (k < 22 || dec(f[6]) & 0x00200000) { close2(fd, iofd); if (k >= 22) kn[nkn++] = pid; continue; } // PF_KTHREAD: hidden
 		if (np == pcap) { pcap = pcap ? pcap * 2 : 1024; ps = realloc(ps, pcap * sizeof *ps); pp = realloc(pp, pcap * sizeof *pp); }
 		P *p = &ps[np++];
 		p->pid = pid; p->fd = fd; p->iofd = iofd; p->ppid = (int)dec(f[1]); p->st = *f[0];
@@ -650,12 +645,10 @@ static void layout(void) {
 
 // ── drawing ─────────────────────────────────────────────────────────────────────────────────────────
 static void hl(int n) { for (int i = 0; i < n; i++) out("─", 3); }
-static void box(int b) {
-	Rect r = R[b]; fg(N3);
-	mv(r.y, r.x); outs("┌"); hl(r.w - 2); outs("┐");
+static void box(Rect r) { // no titles
+	fg(N3); mv(r.y, r.x); outs("┌"); hl(r.w - 2); outs("┐");
 	for (int y = r.y + 1; y < r.y + r.h - 1; y++) { mv(y, r.x); outs("│"); mv(y, r.x + r.w - 1); outs("│"); }
 	mv(r.y + r.h - 1, r.x); outs("└"); hl(r.w - 2); outs("┘");
-	(void)b; // no titles
 }
 static void vsep(Rect r, int x) { fg(N3); mv(r.y, x); outs("┬"); for (int y = r.y + 1; y < r.y + r.h - 1; y++) { mv(y, x); outs("│"); } mv(r.y + r.h - 1, x); outs("┴"); }
 static void hsep(Rect r, int y) { fg(N3); mv(y, r.x); outs("├"); hl(r.w - 2); outs("┤"); }
@@ -666,6 +659,11 @@ static int blabel(int y, int *xe, int xmin, const char *s, uint32_t c) {
 	fg(c); text(y, *xe - n + 1, n, s); *xe -= n + 1; return 1;
 }
 static void ring(uint8_t *v, const uint8_t *r, int w) { for (int i = 0; i < w; i++) { int a = w - 1 - i; v[i] = a < ns ? r[(ns - 1 - a) & HM] : 0; } }
+// the last w of n samples in ring hs, scaled to their peak (pk: floor; 100 for percent), oldest first
+static void scale(uint8_t *v, int w, const u64 *hs, int n, u64 pk) {
+	for (int k = 0; k < MIN(w, n); k++) pk = MAX(pk, hs[(n - 1 - k) & HM]);
+	for (int k = 0; k < w; k++) { int a = w - 1 - k; v[k] = a < n ? (uint8_t)(hs[(n - 1 - a) & HM] * 100 / pk) : 0; }
+}
 // LAB ■■■■  23% 113°F 3.2GHz: percent, temp and extra sit in fixed-width slots, so the meter never resizes as they change
 static void head_row(int y, int x, int w, const char *lab, int pct, int temp, int g, const char *extra, uint32_t ec, int ewid) {
 	char t[32] = ""; if (temp >= 0) snprintf(t, sizeof t, "%d°F", temp_f(temp));
@@ -718,14 +716,14 @@ static void split_box(int b, int srows, int sw_min, void (*sec)(int, int, int, i
 	} else sec(ix, iy, iw, ih);
 }
 static void draw_cpu(void) {
-	Rect r = R[B_CPU]; box(B_CPU); char s[48];
+	Rect r = R[B_CPU]; box(r); char s[48];
 	int sec = (int)upt, d = sec / 86400; snprintf(s, sizeof s, d ? "%dd %02d:%02d:%02d" : "%.0d%02d:%02d:%02d", d, sec / 3600 % 24, sec / 60 % 60, sec % 60);
 	int n = cells(s); if (n + 4 <= r.w) { fg(N8); text(r.y + r.h - 1, r.x + (r.w - n) / 2, n, s); }
 	int cw = core_cell(), rows = MAX(1, r.h - 3), cols = (ncpu + rows - 1) / rows;
 	split_box(B_CPU, 1 + core_rows(r.w - 2), MAX(30, cols * (cw + 1) - 1), cpu_section, chist);
 }
 static void draw_gpu(void) {
-	box(B_GPU);
+	box(R[B_GPU]);
 	split_box(B_GPU, 2, 30, gpu_section, ghist);
 }
 static void mem_line(int y, int x, int w, const char *lab, u64 v, u64 tot) {
@@ -734,7 +732,7 @@ static void mem_line(int y, int x, int w, const char *lab, u64 v, u64 tot) {
 	fg(N4); rtext(y, x + w - 1, 5, s);
 }
 static void draw_mem(void) {
-	Rect r = R[B_MEM]; box(B_MEM);
+	Rect r = R[B_MEM]; box(r);
 	int ix = r.x + 1, iy = r.y + 1, iw = r.w - 2, ih = r.h - 2, side = iw >= 48 && nd, mw = side ? iw / 2 : iw;
 	int nm = MIN(mem_rows(), ih), y = iy; // priority: avail, pressure, swap
 	int psi = psi_on() && nm > 1, swp = sw_tot && nm > 1 + psi; char s[48];
@@ -768,12 +766,7 @@ static void draw_mem(void) {
 			rw_s(a, d->rr, d->wr); snprintf(rt, sizeof rt, "%s  %4s", a, t); // fixed width: the graph never shifts
 			int rw = cells(rt), nw = MIN(cells(d->name), MAX(1, dw / 3)), spw = MIN(dw - nw - rw - 2, HN);
 			fg(N7); text(y, dx, nw, d->name); fg(N4); rtext(y, dx + dw - 1, dw, rt);
-			if (spw >= 4) {
-				u64 pk = 1000000; uint8_t v[HN];
-				for (int k = 0; k < MIN(spw, ns); k++) pk = MAX(pk, d->ioh[(ns - 1 - k) & HM]);
-				for (int k = 0; k < spw; k++) { int ag = spw - 1 - k; v[k] = ag < ns ? (uint8_t)(d->ioh[(ns - 1 - ag) & HM] * 100 / pk) : 0; }
-				spark(y, dx + nw + 1, spw, v, G_USE);
-			}
+			if (spw >= 4) { uint8_t v[HN]; scale(v, spw, d->ioh, ns, 1000000); spark(y, dx + nw + 1, spw, v, G_USE); }
 			meter(y + 1, dx, dw - 6, pct, G_USE); fg(N4); rtext(y + 1, dx + dw - 1, 5, u); y += 2;
 		} else { fg(N7); text(y, dx, 5, d->name); if (dw > 12) meter(y, dx + 6, dw - 12, pct, G_USE); fg(N4); rtext(y, dx + dw - 1, 5, u); y++; }
 	}
@@ -795,16 +788,14 @@ static void net_stats(int x, int y, int w, int h, int k) {
 	}
 }
 static void draw_net(void) {
-	Rect r = R[B_NET]; box(B_NET);
+	Rect r = R[B_NET]; box(r);
 	int ix = r.x + 1, iy = r.y + 1, iw = r.w - 2, ih = r.h - 2, uh = ih / 2, sw = 0;
 	if (ih < 6 && iw >= 18 + 1 + 16) { sw = 18; vsep(r, ix + sw); } // short box: stats in their own column, left of the graph
 	int gx = ix + (sw ? sw + 1 : 0), gw = MIN(iw - (sw ? sw + 1 : 0), HN);
 	uint8_t v[HN]; const u64 *hs[2] = {uph, dnh};
 	for (int k = 0; k < 2; k++) {
 		int gy = k ? iy + uh : iy, gh = k ? ih - uh : uh; if (gh <= 0) continue;
-		u64 peak = 10000;
-		for (int i = 0; i < MIN(gw, ns); i++) peak = MAX(peak, hs[k][(ns - 1 - i) & HM]);
-		for (int i = 0; i < gw; i++) { int a = gw - 1 - i; v[i] = a < ns ? (uint8_t)(hs[k][(ns - 1 - a) & HM] * 100 / peak) : 0; }
+		scale(v, gw, hs[k], ns, 10000);
 		if (k) graph_down(gy, gx, gw, gh, v, G_DN); else graph(gy, gx, gw, gh, v, G_UP);
 	}
 	net_stats(ix, iy, sw ? sw : iw, uh, 0); net_stats(ix, iy + uh, sw ? sw : iw, ih - uh, 1);
@@ -834,10 +825,7 @@ static void det_record(void) {
 	if (d) { det_fds = 0; while ((e = readdir(d))) det_fds += e->d_name[0] != '.'; closedir(d); }
 }
 #define DVW 15 // value slot (widest: net "↑ 3.2K/s Σ 12M") right of the detail graphs: one width, so the graphs line up
-static void det_scale(uint8_t *v, int gw, const u64 *hs, u64 pk) { // history since selected, scaled to its peak (pk: floor; 100 for percent)
-	for (int k = 0; k < MIN(gw, det_n); k++) pk = MAX(pk, hs[(det_n - 1 - k) & HM]);
-	for (int k = 0; k < gw; k++) { int a = gw - 1 - k; v[k] = a < det_n ? (uint8_t)(hs[(det_n - 1 - a) & HM] * 100 / pk) : 0; }
-}
+static void det_scale(uint8_t *v, int gw, const u64 *hs, u64 pk) { scale(v, gw, hs, det_n, pk); } // history since selected
 // cpu/mem, like the cpu/gpu boxes: graph rows, then LAB ■■■■ value; a single row keeps LAB graph value
 static void det_meter(int y, int x, int w, int h, const char *lab, const u64 *hs, u64 pk, int pct, const char *val, uint32_t vc) {
 	uint8_t v[HN]; int yb = y + h - 1;
@@ -886,7 +874,7 @@ static void detail(int x, int y, int w, int h) { // Enter: the selected process 
 	det_netg(gy, x, w, 1 + full, p->nt, p->nr);
 }
 static void draw_proc(void) {
-	Rect r = R[B_PROC]; box(B_PROC);
+	Rect r = R[B_PROC]; box(r);
 	int ix = r.x + 1, iy = r.y + 1, iw = r.w - 2, ih = r.h - 2;
 	char s[96]; int xe = r.x + r.w - 2;
 	if (det) { // detail on top when the list keeps 5+ rows
@@ -944,15 +932,14 @@ static void draw_proc(void) {
 	if (sigmenu && sel >= 0) { // s: signal menu over the list, titled with the target
 		int mw = MAX(18, MIN(cells(ps[dl[sel]].name) + 4, r.w - 2)), mh = NSIG_M + 2, mx = r.x + MAX(1, (r.w - mw) / 2), my = r.y + MAX(1, (r.h - mh) / 2);
 		if (mh > r.h - 2) mh = r.h - 2;
-		fg(N3); mv(my, mx); outs("┌"); for (int i = 0; i < mw - 2; i++) outs("─"); outs("┐");
+		box((Rect){mx, my, mw, mh});
 		for (int i = 0; i < mh - 2; i++) {
-			int on = i == sig_i, y = my + 1 + i; fg(N3); mv(y, mx); outs("│");
-			bg(on ? N3 : N1); cur_at = on; mv(y, mx + 1); erase(mw - 2);
+			int on = i == sig_i, y = my + 1 + i;
+			bg(on ? N3 : N1); cur_at = on; fg(N3); mv(y, mx + 1); erase(mw - 2); // padding in the border's color: no color switch at the edges
 			fg(on ? N6 : N9); snprintf(s, sizeof s, " %2d ", sigs[i].n); text(y, mx + 1, 4, s);
 			fg(sigs[i].n == SIGKILL ? N11 : on ? N6 : N4); text(y, mx + 5, mw - 6, sigs[i].name);
-			bg(DEF); cur_at = 0; fg(N3); mv(y, mx + mw - 1); outs("│");
+			bg(DEF); cur_at = 0;
 		}
-		mv(my + mh - 1, mx); outs("└"); for (int i = 0; i < mw - 2; i++) outs("─"); outs("┘");
 		cur_at = 1; fg(N7); text(my, mx + 2, mw - 4, ps[dl[sel]].name); cur_at = 0;
 	}
 	else if (filtering || filt[0]) { snprintf(s, sizeof s, "/%s%s", filt, filtering ? "█" : ""); fg(N6); text(yb, xl, xe - xl, s); }
