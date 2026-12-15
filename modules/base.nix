@@ -130,7 +130,7 @@ in {
   '');
 
   nixpkgs.config.allowUnfree = true;
-  # gc after every deploy (ns, nde; the build host after each deploy it built): keep 14 days of generations to roll back
+  # gc after every deploy (nde; the build host after each deploy it built): keep 14 days of generations to roll back
   # to (boot deploys need the running one in the menu), then trim what it freed. No timers. Runs in the background so
   # no deploy waits on it (journalctl -u deploy-gc); restart: a deploy mid-gc reruns it against the newest roots.
   # Nix gc is safe beside builds/copies (temp roots) and to interrupt (reboot right after a boot deploy).
@@ -150,7 +150,7 @@ in {
     '';
   };
   security.sudo-rs.extraRules = [{ groups = [ "wheel" ]; commands = [{ command = "/etc/deploy-gc"; options = [ "NOPASSWD" ]; }]; }]; # nde: no second password prompt
-  # hosts that build for others: ns/nde point /nix/var/nix/gcroots/hosts/<host> at that host's latest system, so gc here
+  # hosts that build for others: nde points /nix/var/nix/gcroots/hosts/<host> at that host's latest system, so gc here
   # keeps exactly one closure per host (the next deploy repoints it, the old one becomes garbage)
   systemd.tmpfiles.rules = lib.mkIf (config.borealis.buildHost == null || config.borealis.buildHost == config.networking.hostName)
     [ "d /nix/var/nix/gcroots/hosts 0755 ${user} - -" ];

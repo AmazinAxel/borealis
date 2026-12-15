@@ -11,6 +11,21 @@ in {
       enable = true;
       setAsDefaultBrowser = true;
       nativeMessagingHosts = [ pkgs.passff-host ]; # pass store integration
+      # PassFF reads managed storage (locks these in its options page); only non-default prefs
+      policies."3rdparty".Extensions."passff@invicem.pro" = {
+        autoFill = true;
+        autoSubmit = true;
+        checkDomain = 0;
+        contextMenu = false;
+        enterBehavior = 2;
+        shiftEnterBehavior = 3;
+        indexMetaUrls = true;
+        markFillable = false;
+        showNewPassButton = false;
+        showStatus = false;
+        submitFillable = false;
+        tbMenuShortcut = "Ctrl+Y";
+      };
 
       profiles.default = {
         settings = { # Other settings are managed by Mozilla settings sync
