@@ -1,5 +1,6 @@
 { pkgs, ... }: let
   nord = import ../nord.nix;
+  # ANSI palette: shell, tmux, yazi and scripts use color names, so each theme's palette below is what they show
   nordColors = with nord; {
     regular0 = nord0; # Black
     regular1 = nord11; # Red
@@ -9,7 +10,23 @@
     regular5 = nord15; # Magenta
     regular6 = nord9; # Cyan
     regular7 = nord6; # White
+    bright0 = nord3; # dim text: comments, autosuggestions
+    bright1 = nord12; # orange
+    bright2 = nord14;
+    bright3 = nord13;
+    bright4 = nord10;
+    bright5 = nord15;
+    bright6 = nord8;
+    bright7 = nord6;
   };
+  # on Snow Storm: pale yellow/green/frost are ~1.5:1, so those take a darker step (as gnome-text-editor's Nord Light)
+  lightColors = nordColors // (with nord; {
+    regular2 = "6f8f57"; bright2 = "6f8f57"; # nord14 darkened
+    regular3 = nord12; bright3 = nord12; # yellow → orange
+    regular6 = nord10; bright6 = nord10; # frost → deep frost
+    bright0 = "7b88a1"; # dim, still ~3.5:1 on nord6
+    bright1 = "b46950"; # nord12 darkened
+  });
 in {
   programs.foot = {
     enable = true;
@@ -36,10 +53,10 @@ in {
         background = nordColors.regular0; # black
       };
 
-      colors-light = nordColors // {
+      colors-light = lightColors // {
         alpha = 0.9;
         foreground = nordColors.regular0; # black
-        background = nordColors.regular7; # white
+        background = nord.nord6; # Snow Storm
       };
     };
   };

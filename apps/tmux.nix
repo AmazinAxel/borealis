@@ -121,7 +121,7 @@ in {
       bind -T copy-mode-vi y send -X copy-selection-and-cancel
 
       set -g status-interval 0 # no periodic redraw
-      set -g status-style "bg=default,fg=${nord.nord4}"
+      set -g status-style "bg=default,fg=default"
       set -g status-left "#[bg=${nord.nord4},fg=${nord.nord3}] ${host}#S #[bg=${nord.nord10},fg=${nord.nord4}]#[bg=#{?#{==:#{window_index},#{base-index}},${nord.nord9},default},fg=${nord.nord10}]"
       set -g status-left-length 50 # default 10 truncates session names
       set -g status-right ""

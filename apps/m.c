@@ -108,6 +108,18 @@ static void sgr(int bgnd, uint32_t c) {
 	char *p = ob + on; __builtin_memcpy(p, bgnd ? "\x1b[48;2;" : "\x1b[38;2;", 7);
 	p = num(p + 7, c >> 16); *p++ = ';'; p = num(p, c >> 8 & 255); *p++ = ';'; p = num(p, c & 255); *p++ = 'm'; on = p - ob;
 }
+// light terminal background (OSC 11 at start): light grays on the default background become Polar Night, by lightness
+static int light;
+static uint32_t ink(const Cell *b) {
+	uint32_t c = b->fg;
+	if (!light || c == DEF || b->bg != DEF || b->at & 2) return c;
+	int r = c >> 16, g = c >> 8 & 255, l = c & 255, hi = MAX(r, MAX(g, l)), lo = MIN(r, MIN(g, l)), y = (2 * r + 5 * g + l) / 8;
+	if (hi - lo > 0x30 || y < 0x60) return c; // colored or already dark: readable as is
+	int t = (y - 0x60) * 256 / (0xef - 0x60); t = MIN(t, 256);
+	uint32_t a = 0x4c566a, z = 0x2e3440, o = 0; // nord3 → nord0
+	for (int s = 0; s < 24; s += 8) { int x = a >> s & 255, w = z >> s & 255; o |= (uint32_t)(x + (w - x) * t / 256) << s; }
+	return o;
+}
 static void frame_begin(void) {
 	if (gw != W || gh != H) { // resized: fresh buffers, front all unsent so every cell repaints
 		gw = W; gh = H; free(back); free(front);
@@ -131,7 +143,7 @@ static void frame_end(void) {
 			char *p = ob + on; *p++ = 27; *p++ = '['; p = num(p, y + 1); *p++ = ';'; p = num(p, x + 1); *p++ = 'H'; on = p - ob;
 		}
 		if (b->at != tat) { raw("\x1b[22;27m", 9); if (b->at & 1) raw("\x1b[1m", 4); if (b->at & 2) raw("\x1b[7m", 4); tat = b->at; }
-		if (!blank && b->fg != tf) { sgr(0, b->fg); tf = b->fg; }
+		uint32_t ef = ink(b); if (!blank && ef != tf) { sgr(0, ef); tf = ef; }
 		if (b->bg != tb) { sgr(1, b->bg); tb = b->bg; }
 		if (on + 4 > sizeof ob) flush();
 		__builtin_memcpy(ob + on, b->g, 4); on += b->n; *f = *b; ty = y; tx = x + 1; // all 4 bytes (a constant-size copy), n of them kept
@@ -1418,6 +1430,16 @@ int main(void) {
 	struct itimerspec it = {{1, 0}, {1, 0}}; timerfd_settime(tfd, 0, &it, 0);
 	tcgetattr(0, &tio0); struct termios t = tio0; cfmakeraw(&t); tcsetattr(0, TCSAFLUSH, &t);
 	raw("\x1b[?1049h\x1b[?25l", 14);
+	{ // background color (OSC 11), then DA1: every terminal answers DA1, so its reply ends the wait even without OSC 11
+		raw("\x1b]11;?\x1b\\\x1b[c", 11); flush();
+		char r[256]; int n = 0, k;
+		while (n < (int)sizeof r - 1 && (k = read(0, r + n, sizeof r - 1 - n)) > 0) { n += k; r[n] = 0; char *d = strstr(r, "\x1b[?"); if (d && strchr(d, 'c')) break; }
+		r[n] = 0; char *p = strstr(r, "rgb:"); unsigned R, G, B;
+		if (p && sscanf(p + 4, "%x/%x/%x", &R, &G, &B) == 3) { // 1-4 hex digits per channel: scale by the red one's width
+			int d = strcspn(p + 4, "/"), m = (1 << 4 * MIN(MAX(d, 1), 4)) - 1;
+			light = (2 * R + 5 * G + B) * 2 > 8 * (unsigned)m;
+		}
+	}
 	term_size(); sample(); build(); layout(); draw();
 	struct pollfd pf[4] = {{0, POLLIN, 0}, {sfd, POLLIN, 0}, {tfd, POLLIN, 0}, {fd_mounts, POLLPRI, 0}};
 	for (int run = 1; run;) { // handle everything that's ready, then draw once
