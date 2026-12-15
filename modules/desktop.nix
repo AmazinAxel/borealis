@@ -65,7 +65,6 @@ in {
           "Projects"
 
           # keys
-          ".ssh"
           { directory = ".gnupg"; mode = "0700"; }
           ".password-store"
 
