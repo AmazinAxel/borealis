@@ -55,6 +55,7 @@ in {
 
     users.${user}.directories = [
       ".local/share/git" # github login
+      { directory = ".ssh"; mode = "0700"; } # ssh keys, on every impermanent host
     ];
   };
 }
