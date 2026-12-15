@@ -980,7 +980,7 @@ static void draw_net(void) {
 		int gy = k ? iy + uh : iy, gh = k ? ih - uh : uh; if (gh <= 0) continue;
 		u64 peak = 10000;
 		for (int i = 0; i < MIN(gw, ns); i++) peak = MAX(peak, hs[k][(ns - 1 - i) & HM]);
-		for (int i = 0; i < gw; i++) { int a = gw - 1 - i; v[i] = a < ns ? (uint8_t)(hs[k][(ns - 1 - a) & HM] * 100 / peak) : 0; }
+		for (int i = 0; i < gw; i++) { int a = gw - 1 - i; v[i] = a < ns ? (uint8_t)((hs[k][(ns - 1 - a) & HM] * 100 + peak - 1) / peak) /* round up: any traffic shows */ : 0; }
 		if (k) graph_down(gy, gx, gw, gh, v, G_DN); else graph(gy, gx, gw, gh, v, G_UP);
 	}
 	net_stats(ix, iy, sw ? sw : iw, uh, 0); net_stats(ix, iy + uh, sw ? sw : iw, ih - uh, 1);
@@ -1064,7 +1064,7 @@ static void det_record(int fresh) { // fresh: a new target, recorded right away 
 #define DVW 15 // value slot (widest: net "↑ 3.2K/s Σ 12M") right of the detail graphs: one width, so the graphs line up
 static void det_scale(uint8_t *v, int gw, const u64 *hs, u64 pk) { // history since selected, scaled to its peak (pk: floor; 100 for percent)
 	for (int k = 0; k < MIN(gw, det_n); k++) pk = MAX(pk, hs[(det_n - 1 - k) & HM]);
-	for (int k = 0; k < gw; k++) { int a = gw - 1 - k; v[k] = a < det_n ? (uint8_t)(hs[(det_n - 1 - a) & HM] * 100 / pk) : 0; }
+	for (int k = 0; k < gw; k++) { int a = gw - 1 - k; v[k] = a < det_n ? (uint8_t)((hs[(det_n - 1 - a) & HM] * 100 + pk - 1) / pk) : 0; }
 }
 // cpu/mem, like the cpu/gpu boxes: graph rows, then LAB ■■■■ value; a single row keeps LAB graph value
 static void det_meter(int y, int x, int w, int h, const char *lab, const u64 *hs, u64 pk, int pct, const char *val, uint32_t vc) {
