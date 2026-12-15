@@ -6,10 +6,12 @@
   # greetd parses its config itself and rejects the """ strings nix emits for commands containing ", so no nested quotes
   sway = pkgs.writeShellScript "sway-session" "exec fish -lc 'exec sway'";
 in {
-  imports = [ ./tmpfs-root.nix ];
+  imports = [ ./tmpfs-root.nix ../apps/yazi.nix ../apps/tmux.nix ../apps/gitui.nix ../apps/helix.nix ../apps/zen.nix ../apps/gnome-text-editor.nix ]; # every desktop: yazi, tmux (Win+N types `f ` in it), gitui, helix, browser, GUI editor
 
   # Cachy kernel
-  nixpkgs.overlays = [ borealis.nix-cachyos-kernel.overlays.pinned ];
+  nixpkgs.overlays = [ borealis.nix-cachyos-kernel.overlays.pinned (final: prev: {
+    pass = prev.pass.override { git = final.gitMinimal; x11Support = false; }; # full git: +78M perl modules, docs
+  }) ];
   nix.settings = { # cachyos kernel cache, desktops only
     extra-substituters = [ "https://cache.lantian.pub/lantian" ];
     extra-trusted-public-keys = [ "lantian:WVGO7vsRMSEN+h7Lp7kv6SAmrkEXgUGbbXm7jMDjBuQ=" ];
@@ -36,18 +38,14 @@ in {
   environment = {
     systemPackages = with pkgs; [
       # Desktop services
-      # password management: base.nix's git-minimal for pass git (full git adds 78M: perl modules, docs), no X11
+      # password management: pass (overlay above: git-minimal, no X11; passff-host gets the same one)
       # clipboard/passmenu (pass -c picks wl-copy, from wl-clipboard-rs, under Wayland either way; flurry has its own picker)
-      (pass.override { git = gitMinimal; x11Support = false; })
+      pass
       xdg-terminal-exec # open in terminals
       wl-clipboard-rs # wl-copy/wl-paste: helix, claude image paste, yazi
 
       # Desktop applications
       gthumb # its gst-plugins-rs has gtk4paintablesink, which embeds video (else autovideosink opens a separate window)
-      # nemo loads extensions only from its wrapper's NEMO_EXTENSION_DIR, so nemo-fileroller (compress/extract in the
-      # context menu) has to be one of them: as a separate system package it was never loaded
-      (nemo-with-extensions.override { extensions = [ nemo-fileroller ]; })
-      file-roller
     ];
     persistence."/persist" = {
       directories = [
@@ -77,9 +75,6 @@ in {
           ".local/share/flurry-sideview"
           ".local/state/flurry" # last sync time, bluetooth order
           ".local/state/wireplumber" # per-route volumes (speaker zeroed each start below)
-        ] ++ lib.optionals (!lib.elem "nvidia" config.services.xserver.videoDrivers) [ # GPU cache
-          ".cache/mesa_shader_cache"
-          ".cache/mesa_shader_cache_db"
         ];
       };
     };

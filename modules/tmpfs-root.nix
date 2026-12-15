@@ -28,6 +28,7 @@ in {
   # tmpfs /etc: keep the password files on /persist so uids and passwords survive reboot, and wait for those bind mounts.
   # passwd replaces the /etc/shadow symlink with a tmpfs file, so copy it back: sudo passwd $USER; sudo cp /etc/shadow /var/lib/nixos/shadow
   services.userborn.passwordFilesLocation = "/var/lib/nixos";
+  services.journald.settings.Journal.Storage = lib.mkDefault "volatile"; # RAM only: no journal on /persist (SD wear)
   systemd.services = lib.genAttrs [ "userborn" "userborn-import-legacy" ] (_: {
     unitConfig.RequiresMountsFor = [ "/var/lib/nixos" "/var/lib/userborn" ];
   });
@@ -46,7 +47,7 @@ in {
       "/var/lib/nixos" # uid/gid map, userborn passwd/group/shadow
       "/var/lib/userborn" # else the legacy uid-map import reruns every boot
       "/root/.cache/nix" # flake cache
-    ] ++ lib.optional ((config.services.journald.settings.Journal.Storage or null) != "volatile") "/var/log/journal" # logs survive reboot
+    ] # no /var/log/journal: journald is volatile (above)
       ++ lib.optional config.networking.wireless.iwd.enable "/var/lib/iwd"; # saved wifi networks
     files = [
       "/etc/machine-id" # stable id

@@ -69,9 +69,7 @@
         titlebar = false;
         border = 3;
         commands = map (criteria: { inherit criteria; command = "floating enable"; }) [
-          { app_id = "nemo"; } # file browser
           { app_id = "foot-float"; } # terminal
-          { app_id = "org.gnome.FileRoller"; } # file extraction dialogs
           { app_id = "org.gnome.gthumb"; } # image viewer
           { app_id = "xdg-desktop-portal-gtk"; } # file chooser from an app
         ];
