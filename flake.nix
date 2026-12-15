@@ -71,7 +71,15 @@
     persist = keyed "impermanence" [ inputs.impermanence.nixosModules.impermanence ];
     base = { key = "borealis"; _module.args.borealis = inputs; imports = [ persist ./modules/base.nix ]; };
     hm = keyed "home-manager" [ inputs.home-manager.nixosModules.home-manager ./modules/home-manager.nix ];
-    lanzaboote = keyed "lanzaboote" [ inputs.lanzaboote.nixosModules.lanzaboote ];
+    lanzaboote = keyed "lanzaboote" [ (inputs.lanzaboote + "/nix/modules/lanzaboote.nix") ({ pkgs, lib, ... }: {
+      # its flake module builds lzbt from nixpkgs.legacyPackages: a second nixpkgs instance evaluated per desktop
+      # (~0.65M thunks). Same nixpkgs (follows), same packages expression, the host's pkgs.
+      boot.lanzaboote.package = lib.mkDefault (import (inputs.lanzaboote + "/nix/packages") {
+        inherit pkgs;
+        inherit (inputs) rust-overlay;
+        crane = inputs.lanzaboote.inputs.crane.mkLib pkgs;
+      }).lzbt;
+    }) ];
     profile = imports: { imports = [ base hm ] ++ imports; };
   in {
     nixosModules = {
@@ -82,9 +90,10 @@
       pi = profile [ ./modules/pi.nix (inputs.nixos-raspberrypi + "/modules/system/boot/loader/raspberrypi") (inputs.nixos-raspberrypi + "/modules/configtxt-config.nix") ];
       headless = keyed "headless" [ ./modules/headless.nix ]; # servers: minimal closure + hardening, included in pi
       tmpfs-root = keyed "tmpfs-root" [ ./modules/tmpfs-root.nix ];
-    } // lib.mapAttrs' (file: _: let app = lib.removeSuffix ".nix" file; in # opt-in apps, with a profile
-      lib.nameValuePair app (keyed app [ hm ./apps/${file} ]) # hm: apps configure through home-manager; keyed, so imported once
-    ) (lib.filterAttrs (file: _: lib.hasSuffix ".nix" file) (builtins.readDir ./apps)); # skip patches next to their app
+    } // lib.mapAttrs' (file: _: let app = lib.removeSuffix ".nix" file; in # opt-in apps
+      # hm (keyed, so imported once) only for apps that configure through it: tmux, tailscale, mesh... keep servers HM-less
+      lib.nameValuePair app (keyed app (lib.optional (lib.hasInfix "home-manager.users" (builtins.readFile ./apps/${file})) hm ++ [ ./apps/${file} ]))
+    ) (lib.filterAttrs (file: _: lib.hasSuffix ".nix" file) (builtins.readDir ./apps)); # skip sources next to their app (m.c, mesh-connect.c)
 
     templates.default = {
       path = ./templates/default;

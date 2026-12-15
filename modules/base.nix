@@ -1,7 +1,36 @@
 { pkgs, lib, config, ... }: let
   inherit (config.borealis) user;
+  # nixpkgs' pre-switch-checks script, same text, checked with bash -n instead of shellcheck: shellcheck is haskell, and
+  # its drvPath alone evaluates the whole ghc bootstrap (~250k thunks, a fifth of a server's eval cpu). Its checks
+  # (no-nix-channel, switchInhibitors) are nixpkgs' own, linted upstream. The option is readOnly with a default, so
+  # this declaration adds an apply that replaces it (the default is then never evaluated; a nixpkgs apply would clash
+  # loudly here, not silently).
+  preSwitchChecks = { options.system.preSwitchChecksScript = lib.mkOption {
+    apply = _: lib.getExe (pkgs.writeShellApplication {
+      name = "pre-switch-checks";
+      text = lib.concatLines (lib.mapAttrsToList (name: text: ''
+        # pre-switch check ${name}
+        #
+        # Run with errexit in a subshell that is not part of an `if`/`||`
+        # condition, so that `set -e` is actually honoured inside the
+        # check body.
+        set +e
+        (
+          set -e
+          ${text}
+        ) >&2
+        _rc=$?
+        set -e
+        if [ "$_rc" -ne 0 ]; then
+          echo "Pre-switch check '${name}' failed" >&2
+          exit 1
+        fi
+      '') config.system.preSwitchChecks);
+      checkPhase = ''${pkgs.stdenv.shellDryRun} "$target"'';
+    });
+  }; };
 in {
-  imports = [ ./options.nix ./hardening.nix ./fish.nix ];
+  imports = [ ./options.nix ./hardening.nix ./fish.nix preSwitchChecks ];
 
   # Perlless (from nixpkgs profiles/perlless.nix): users and /etc without the perl activation scripts
   system = {
@@ -63,27 +92,17 @@ in {
     };
   };
 
-  systemd.network = {
+  systemd.network = let
+    dhcp = type: metric: extra: {
+      matchConfig.Type = type;
+      networkConfig = { DHCP = "yes"; IPv6AcceptRA = true; } // extra;
+      dhcpV4Config = { UseMTU = true; RouteMetric = metric; }; # MTU: avoid fragmentation
+      ipv6AcceptRAConfig.RouteMetric = metric;
+    };
+  in {
     # ethernet and USB tethering beat wifi when both are up (DHCP/RA routes default to metric 1024 each)
-    networks."20-wired" = {
-      matchConfig.Type = "ether";
-      networkConfig = {
-        DHCP = "yes";
-        IPv6AcceptRA = true;
-      };
-      dhcpV4Config = { UseMTU = true; RouteMetric = 100; }; # MTU: avoid fragmentation
-      ipv6AcceptRAConfig.RouteMetric = 100;
-    };
-    networks."25-wireless" = {
-      matchConfig.Type = "wlan";
-      networkConfig = {
-        DHCP = "yes";
-        IPv6AcceptRA = true;
-        IgnoreCarrierLoss = "5s"; # tolerate short wifi drops
-      };
-      dhcpV4Config = { UseMTU = true; RouteMetric = 600; };
-      ipv6AcceptRAConfig.RouteMetric = 600;
-    };
+    networks."20-wired" = dhcp "ether" 100 { };
+    networks."25-wireless" = dhcp "wlan" 600 { IgnoreCarrierLoss = "5s"; }; # tolerate short wifi drops
     wait-online = {
       timeout = 10; # Dont prolong boot for too long
       anyInterface = true; # an unplugged ethernet port or tether must not hold boot until the timeout
@@ -99,6 +118,7 @@ in {
         init.defaultBranch = "main";
         credential.helper = "store --file=${config.users.users.${user}.home}/.local/share/git/credentials";
         push.autoSetupRemote = true;
+        rebase.autoStash = true; # glr, gsy, nde -u, projects-sync: a dirty tree is stashed around the rebase instead of aborting it
       };
     };
     fish = {

@@ -8,9 +8,9 @@
   # pre-approved auth key), and any state to keep (etc/ssh host keys, var/lib/{tailscale,wireguard,nixos}).
   rpi = config.boot.loader.raspberry-pi;
   outer = config;
-  boards = { # mainline device tree -> the name the firmware loads for that board
-    "02" = { dtb = "bcm2837-rpi-zero-2-w.dtb"; as = "bcm2710-rpi-zero-2-w.dtb"; };
-    "4" = { dtb = "bcm2711-rpi-4-b.dtb"; as = "bcm2711-rpi-4-b.dtb"; };
+  boards = { # mainline device tree -> the name the firmware loads for that board; fw: the boot firmware it can load
+    "02" = { dtb = "bcm2837-rpi-zero-2-w.dtb"; as = "bcm2710-rpi-zero-2-w.dtb"; fw = "bootcode.bin start.elf start_*.elf fixup.dat fixup_*.dat"; };
+    "4" = { dtb = "bcm2711-rpi-4-b.dtb"; as = "bcm2711-rpi-4-b.dtb"; fw = "start4*.elf fixup4*.dat"; }; # bootcode is in its EEPROM
   };
   board = boards.${rpi.variant};
 in {
@@ -22,6 +22,13 @@ in {
     enable = true;
     bootloader = "kernel";
     configurationLimit = 2; # + the default one: ~100M each (mainline Image is uncompressed)
+    # only this board's boot firmware (start*.elf, fixup*.dat): the full package is 77M, mostly vendor kernels and
+    # device trees that are never used here (mainline kernel, the generation's device tree). Copied on every deploy
+    firmwarePackage = pkgs.runCommandLocal "${pkgs.raspberrypifw.name}-${rpi.variant}" { } ''
+      mkdir -p $out/share/raspberrypi/boot
+      cd ${pkgs.raspberrypifw}/share/raspberrypi/boot
+      cp ${board.fw} $out/share/raspberrypi/boot/
+    '';
   };
   # FAT has no journal: files are written beside and renamed (nixos-raspberrypi), then flushed before the switch finishes
   system.build.installBootLoader = lib.mkForce (pkgs.writeShellScript "install-bootloader" ''
@@ -64,7 +71,6 @@ in {
       includeDefaultModules = false; # SD controller, ext4 and vfat are built in; root needs only this
       availableKernelModules = [ "mmc_block" ];
       systemd = {
-        tpm2.enable = false; # no TPM
         settings.Manager.RuntimeWatchdogSec = "15s"; # a hung initrd resets the board too
         # a failed initrd (bad card read after a power cut) reboots to retry instead of waiting at a locked console
         services.emergency.serviceConfig.ExecStart = [ "" "${config.boot.initrd.systemd.package}/bin/systemctl --force reboot" ];
@@ -90,7 +96,6 @@ in {
     RebootWatchdogSec = "15s";
   };
   systemd.enableEmergencyMode = false; # a failed unit at boot carries on (ssh still comes up) instead of a dead shell
-  systemd.tpm2.enable = false;
   systemd.network.wait-online.timeout = lib.mkForce 30; # brcmfmac probes ~25s into boot: the shared 10s always failed
 
   networking.wireless.iwd.settings.DriverQuirks = {
@@ -102,7 +107,9 @@ in {
 
   # first boot joins the tailnet with a one-off key from the card (ssh is tailnet-only); skipped once logged in or without it
   services.tailscale.authKeyFile = "/persist/secrets/tailscale-key";
-  systemd.services.tailscaled-autoconnect.unitConfig.ConditionPathExists = "/persist/secrets/tailscale-key";
+  systemd.services.tailscaled-autoconnect = lib.mkIf config.services.tailscale.enable { # else this alone is a bare unit
+    unitConfig.ConditionPathExists = config.services.tailscale.authKeyFile;
+  };
 
   # the logs of the boot before a watchdog reset, panic or power cut are the only clue to it; 20M cap (base.nix)
   services.journald.settings.Journal.Storage = lib.mkForce "persistent";

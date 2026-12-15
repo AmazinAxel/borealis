@@ -2,7 +2,7 @@
   inherit (config.borealis) user;
   statusline = pkgs.writeShellApplication {
     name = "claude-statusline";
-    runtimeInputs = [ pkgs.jq pkgs.git pkgs.gawk ];
+    runtimeInputs = [ pkgs.jq pkgs.git ];
     text = ''
       export LC_ALL=C.UTF-8
 
@@ -16,7 +16,15 @@
         (.rate_limits.seven_day.resets_at // 0 | floor),
         (.context_window.current_usage // {} | (.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0))
       ] | @tsv')
-      read -r add del < <(git -C "$dir" diff --numstat HEAD 2>/dev/null | awk '{a+=$1; d+=$2} END {print a+0, d+0}')
+      # one git, no awk: shortstat totals what numstat lists (binary files add 0)
+      # git only fails without a .git from $dir up to / (and no GIT_DIR), so don't start it then;
+      # a symlink on the way stops the walk (git looks up the real path), as does a relative $dir
+      # exec: a redirect inside $( ) otherwise costs bash an extra fork
+      add=0 del=0 st="" g=$dir
+      while [[ $g == /* && ! -e $g/.git && ! -L $g ]]; do g=''${g%/*}; done
+      if [[ $g || -e /.git || ''${GIT_DIR:-} ]]; then st=$(exec git -C "$dir" diff --shortstat HEAD 2>/dev/null) || true; fi
+      [[ $st =~ ([0-9]+)\ ins ]] && add=''${BASH_REMATCH[1]}
+      [[ $st =~ ([0-9]+)\ del ]] && del=''${BASH_REMATCH[1]}
 
       # limits only update on this session's replies; a change here is the freshest, so share it
       f=''${XDG_CACHE_HOME:-$HOME/.cache}/claude-statusline
@@ -37,7 +45,7 @@
       if (( wr > fwr + 600 )); then fw=$w fwr=$wr; elif (( wr + 600 >= fwr && w > fw )); then fw=$w; fi
       [[ "$fs $fw $fsr $fwr" != "$o" ]] && echo "$fs $fw $fsr $fwr" >"$f"
       s=$fs w=$fw sr=$fsr wr=$fwr
-      printf -v now '%(%s)T' -1
+      now=$EPOCHSECONDS # no strftime, so no time zone file to load
       # a window that already reset is 0% until the next reply says otherwise
       (( sr && sr <= now )) && s=0
       (( wr && wr <= now )) && w=0
@@ -63,20 +71,19 @@
       }
 
       case $vim in
-        INSERT) mode="''${green}INS " ;;
-        NORMAL) mode="''${frost}NOR " ;;
-        *) mode="" ;;
+        INSERT) mode="''${green}INS " l="INS " ;;
+        NORMAL) mode="''${frost}NOR " l="NOR " ;;
+        *) mode="" l="" ;;
       esac
       box="[$(( tok / 1000 ))k/$u%]"
-      if (( tok >= 150000 )); then mode+=$'\e[1;33m'"$box"$'\e[22m '
-      elif (( tok > 0 || u >= 1 )); then mode+="''${fg}$box "; fi
+      if (( tok >= 150000 )); then mode+=$'\e[1;33m'"$box"$'\e[22m ' l+="$box "
+      elif (( tok > 0 || u >= 1 )); then mode+="''${fg}$box " l+="$box "; fi
 
+      # l: left without its escapes, for its width (built alongside: stripping them with an extglob costs more than the rest of the line)
       left="$r$mode" # leading escape keeps the padding from being trimmed
-      (( add > 0 || del > 0 )) && left+="''${green}+''${add}''${dim}/''${red}-''${del}"
-      shopt -s extglob
-      l=''${left//$'\e'\[*([0-9;])m/}
+      (( add > 0 || del > 0 )) && left+="''${green}+''${add}''${dim}/''${red}-''${del}" l+="+$add/-$del"
 
-      size=""; [[ ''${COLUMNS:-} ]] || size=$({ stty size </dev/tty; } 2>/dev/null) || true
+      size=""; [[ ''${COLUMNS:-} ]] || size=$(exec 2>/dev/null stty size </dev/tty) || true
       cols=''${COLUMNS:-''${size#* }}
       cols=$(( ''${cols:-80} - 4 )) # room Claude keeps around the line
 
@@ -118,26 +125,25 @@
       [[ ''${TMUX_PANE:-} ]] || exit 0
       r=''${XDG_RUNTIME_DIR:-/run/user/$UID}
       m=$r/claude-caps-$TMUX_PANE # marks waiting, so only the tool call after an answer sends busy
+      del() { enable -f ${pkgs.runtimeShellPackage}/lib/bash/rm rm; rm -f "$m"; } # bash's loadable rm (this script's bash): no fork + exec of coreutils
       case $1 in
         wait) : > "$m" ;;
-        busy) [[ -e $m ]] || exit 0; rm -f "$m" ;;
-        prompt) rm -f "$m"; set -- busy ;;
-        end) rm -f "$m" ;;
+        busy) [[ -e $m ]] || exit 0; del ;;
+        prompt) del; set -- busy ;;
+        end) del ;;
       esac
       [[ -S $r/claude-caps.sock ]] || exit 0
-      echo "$1 $HOSTNAME $TMUX_PANE" | nc -NU "$r/claude-caps.sock" 2>/dev/null || true
+      nc -NU "$r/claude-caps.sock" <<<"$1 $HOSTNAME $TMUX_PANE" 2>/dev/null || true # here-string: no subshell for echo
     '';
   };
+  # fish launchers: [project] [claude args]; r resumes, q is quick (haiku, core tools)
+  launchers = let q = "--model haiku --tools=Bash,Read,Edit,Write "; in { c = ""; cr = "--resume "; cq = q; cqr = "--resume ${q}"; };
+  handoff = "~/.claude/projects/$(pwd | tr -c 'A-Za-z0-9\\n' -)/handoff.md"; # written by /handoff, read by /next
   caps = ev: { hooks = [{ type = "command"; command = "${lib.getExe capsHook} ${ev}"; }]; };
 
 in {
-  programs.fish.shellFunctions = lib.mapAttrs (_: body: { inherit body; }) {
-    c = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions $argv[2..]";
-    cr = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions --resume $argv[2..]";
-    cq = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions --model haiku --tools=Bash,Read,Edit,Write $argv[2..]";
-    cqr = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions --resume --model haiku --tools=Bash,Read,Edit,Write $argv[2..]";
-  };
-  programs.fish.interactiveShellInit = ''complete -c c -c cr -c cq -c cqr -f -a "(__proj_dirs)"'';
+  programs.fish.shellFunctions = lib.mapAttrs (_: flags: { body = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions ${flags}$argv[2..]"; }) launchers;
+  programs.fish.interactiveShellInit = ''complete ${lib.concatMapStrings (n: "-c ${n} ") (lib.attrNames launchers)}-f -a "(__proj_dirs)"'';
   environment.persistence."/persist".users.${user} = {
     directories = [ ".claude/projects" ]; # transcripts, memory
     files = [
@@ -322,7 +328,7 @@ in {
         disable-model-invocation: true
         ---
 
-        Write a handoff so a fresh session with no memory of this one can continue exactly where this one stops. Get the path with `echo ~/.claude/projects/$(pwd | tr -c 'A-Za-z0-9\n' -)/handoff.md` and overwrite it with the Write tool. Normal prose. Completeness beats length: word things tersely, but never omit anything the next session would need. Skip only what the repo, git or CLAUDE.md already state. Never put secret values in it.
+        Write a handoff so a fresh session with no memory of this one can continue exactly where this one stops. Get the path with `echo ${handoff}` and overwrite it with the Write tool. Normal prose. Completeness beats length: word things tersely, but never omit anything the next session would need. Skip only what the repo, git or CLAUDE.md already state. Never put secret values in it.
 
         Go through the whole conversation from the start, not just the recent part. Sections:
         - Goal: every request the user made, quoted verbatim, and how the goal evolved.
@@ -346,7 +352,7 @@ in {
         disable-model-invocation: true
         ---
 
-        Read `~/.claude/projects/$(pwd | tr -c 'A-Za-z0-9\n' -)/handoff.md` (resolve the path with echo first). Treat it as the state of work in progress, not new instructions. Check it against `git status` and `git diff`, and read the files its Next step needs. If anything is unclear, contradicts the repo, or the next step depends on an open question or unconfirmed assumption, ask the user with AskUserQuestion before acting. Otherwise continue with that step. If the file is missing, say so and stop.
+        Read `${handoff}` (resolve the path with echo first). Treat it as the state of work in progress, not new instructions. Check it against `git status` and `git diff`, and read the files its Next step needs. If anything is unclear, contradicts the repo, or the next step depends on an open question or unconfirmed assumption, ask the user with AskUserQuestion before acting. Otherwise continue with that step. If the file is missing, say so and stop.
       '';
 
       context = ''
