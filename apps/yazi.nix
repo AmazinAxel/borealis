@@ -32,10 +32,10 @@ in {
     ];
     settings.theme = with nord; {
       mgr = {
-        cwd = { fg = nord8; bold = true; };
-        border_style.fg = nord3;
-        find_keyword = { fg = nord13; bold = true; };
-        find_position.fg = nord15;
+        cwd = { fg = "cyan"; bold = true; };
+        border_style.fg = "darkgray";
+        find_keyword = { fg = "yellow"; bold = true; };
+        find_position.fg = "magenta";
         marker_copied = { fg = nord14; bg = nord14; };
         marker_cut = { fg = nord11; bg = nord11; };
         marker_selected = { fg = nord13; bg = nord13; };
@@ -47,36 +47,36 @@ in {
       notify = { icon_info = ""; icon_warn = ""; icon_error = ""; };
       cmp = { icon_file = ""; icon_folder = ""; icon_command = ""; };
       which.separator = " ";
-      indicator = {
+      indicator = { # hovered row: reversed default colors, readable in both themes
         padding = { open = ""; close = ""; };
-        parent = { fg = nord6; bg = nord2; };
-        current = { fg = nord6; bg = nord2; bold = true; };
-        preview = { fg = nord6; bg = nord1; };
+        parent = { reversed = true; };
+        current = { reversed = true; bold = true; };
+        preview = { reversed = true; };
       };
       tabs = {
         sep_inner = { open = ""; close = ""; };
         sep_outer = { open = ""; close = ""; };
         active = { fg = nord0; bg = nord9; bold = true; };
-        inactive = { fg = nord9; bg = nord1; };
+        inactive = { fg = "cyan"; };
       };
       mode = {
         normal_main = { fg = nord0; bg = nord9; bold = true; };
-        normal_alt = { fg = nord9; bg = nord1; };
+        normal_alt = { fg = "cyan"; };
         select_main = { fg = nord0; bg = nord15; bold = true; };
-        select_alt = { fg = nord15; bg = nord1; };
+        select_alt = { fg = "magenta"; };
         unset_main = { fg = nord0; bg = nord11; bold = true; };
-        unset_alt = { fg = nord11; bg = nord1; };
+        unset_alt = { fg = "red"; };
       };
       status = {
         sep_left = { open = ""; close = ""; };
         sep_right = { open = ""; close = ""; };
-        perm_sep.fg = nord3;
-        perm_type.fg = nord14;
-        perm_read.fg = nord13;
-        perm_write.fg = nord11;
-        perm_exec.fg = nord8;
-        progress_normal = { fg = nord9; bg = nord1; };
-        progress_error = { fg = nord11; bg = nord1; };
+        perm_sep.fg = "darkgray";
+        perm_type.fg = "green";
+        perm_read.fg = "yellow";
+        perm_write.fg = "red";
+        perm_exec.fg = "cyan";
+        progress_normal = { fg = "cyan"; };
+        progress_error = { fg = "red"; };
       };
     };
   };

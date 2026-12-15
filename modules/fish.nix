@@ -277,26 +277,26 @@ in {
   services.openssh.settings.PrintLastLog = false;
   programs.fish.interactiveShellInit = lib.mkMerge [ (lib.mkAfter "set -q TMUX; or fetch") (lib.mkBefore ''
     set fish_greeting
-    set fish_color_command ${nord.nord9}
-    set fish_color_quote ${nord.nord14}
-    set fish_color_redirection ${nord.nord9}
-    set fish_color_end ${nord.nord6}
-    set fish_color_error ${nord.nord11}
+    set fish_color_command cyan
+    set fish_color_quote green
+    set fish_color_redirection cyan
+    set fish_color_end normal
+    set fish_color_error red
     set fish_color_param normal
-    set fish_color_comment ${nord.nord3}
-    set fish_color_match ${nord.nord8}
-    set fish_color_search_match ${nord.nord8}
-    set fish_color_operator ${nord.nord9}
-    set fish_color_escape ${nord.nord13}
-    set fish_color_cwd ${nord.nord8}
-    set fish_color_autosuggestion ${nord.nord6}
+    set fish_color_comment brblack
+    set fish_color_match cyan
+    set fish_color_search_match cyan
+    set fish_color_operator cyan
+    set fish_color_escape yellow
+    set fish_color_cwd cyan
+    set fish_color_autosuggestion brblack
     set fish_color_user normal
-    set fish_color_host ${nord.nord9}
-    set fish_color_cancel ${nord.nord15}
-    set fish_pager_color_prefix ${nord.nord13}
-    set fish_pager_color_completion ${nord.nord6}
-    set fish_pager_color_description ${nord.nord10}
-    set fish_pager_color_progress ${nord.nord12}
-    set fish_pager_color_secondary ${nord.nord1}
+    set fish_color_host cyan
+    set fish_color_cancel magenta
+    set fish_pager_color_prefix yellow
+    set fish_pager_color_completion normal
+    set fish_pager_color_description blue
+    set fish_pager_color_progress brred
+    set fish_pager_color_secondary normal
   '') ];
 }
