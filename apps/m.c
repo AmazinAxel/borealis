@@ -890,7 +890,7 @@ static void layout(void) {
 	}
 	if (m && n && !HAS(b, B_PROC) && W >= 52) { R[B_MEM] = (Rect){1, y, W / 2, h}; R[B_NET] = (Rect){1 + W / 2, y, W - W / 2, h}; return; }
 	if (lw < 50) mn = 2 + mem_rows() + (nd ? 1 + 2 * nd : 0); // narrow mem stacks its disks below
-	int mh = m && n ? MAX(7, MIN(mn, h - 5)) : h;
+	int mh = m && n ? MAX(MIN(mn, 7), MIN(mn, h - 5)) : h;
 	if (m) R[B_MEM] = (Rect){x, y, lw, mh};
 	if (n) R[B_NET] = (Rect){x, m ? y + mh : y, lw, m ? h - mh : h};
 }
@@ -1018,8 +1018,8 @@ static void draw_mem(void) {
 		int pct = d->tot ? (int)(d->used * 100 / d->tot) : 0;
 		if (two) { // name, io graph (read+write per second), rate, size / usage meter, used
 			rw_s(a, d->rr, d->wr); if (d->itot) snprintf(rt, sizeof rt, "%s  %4s i%3d%%", a, t, (int)(d->iused * 100 / d->itot)); else snprintf(rt, sizeof rt, "%s  %4s      ", a, t); // i: inodes used (none on btrfs) // fixed width: the graph never shifts
-			int rw = cells(rt), nw = MIN(cells(d->name), MAX(1, dw / 3)), spw = MIN(dw - nw - rw - 2, HN);
-			fg(N7); text(y, dx, nw, d->name); fg(N4); rtext(y, dx + dw - 1, dw, rt);
+			int rw = cells(rt), nw = MIN(cells(d->name), MAX(1, MIN(dw / 3, dw - rw - 1))), spw = MIN(dw - nw - rw - 2, HN);
+			fg(N7); text(y, dx, nw, d->name); fg(N4); rtext(y, dx + dw - 1, dw - nw - 1, rt);
 			if (spw >= 4) { uint8_t v[HN]; scale(v, spw, d->ioh, ns, 1000000, 0); spark(y, dx + nw + 1, spw, v, G_USE); }
 			meter(y + 1, dx, dw - 6, pct, G_USE); fg(N4); rtext(y + 1, dx + dw - 1, 5, u); y += 2;
 		} else { fg(N7); text(y, dx, 5, d->name); if (dw > 12) meter(y, dx + 6, dw - 12, pct, G_USE); fg(N4); rtext(y, dx + dw - 1, 5, u); y++; }
@@ -1032,12 +1032,16 @@ static void net_stats(int x, int y, int w, int h, int k) {
 	size_s(a, k ? n_dn : n_up); snprintf(s[0], 48, "%s %s/s", k ? "↓" : "↑", a);
 	size_s(a, k ? n_rx : n_tx); snprintf(s[1], 48, "Σ %s", a);
 	size_s(a, k ? n_dnk : n_upk); snprintf(s[2], 48, "%s %s/s", k ? "⤓" : "⤒", a);
-	int n = MIN(h, 3);
-	for (int i = 0; i < n; i++) {
-		int yy = k ? y + h - 1 - i : y + i, xx = x;
-		for (int j = i; j < (i == n - 1 ? 3 : i + 1); j++) { // last line: the leftovers, if they fit
-			int l = cells(s[j]); if (j > i && xx + l > x + w) break;
-			fg(c[j]); xx += text(yy, xx, x + w - xx, s[j]) + 2;
+	int n = MIN(h, 3), bw = 0;
+	for (int pass = 0; pass < 2; pass++) { // pass 0: widest line; then blank a box one cell wider so the graph never touches the text
+		if (pass) { static const char sp[] = "                                                                "; for (int i = 0; i < n; i++) text(k ? y + h - 1 - i : y + i, x, MIN(bw + 1, w), sp); }
+		for (int i = 0; i < n; i++) {
+			int yy = k ? y + h - 1 - i : y + i, xx = x;
+			for (int j = i; j < (i == n - 1 ? 3 : i + 1); j++) { // last line: the leftovers, if they fit
+				int l = cells(s[j]); if (j > i && xx + l > x + w) break;
+				if (pass) { fg(c[j]); text(yy, xx, x + w - xx, s[j]); }
+				bw = MAX(bw, xx + MIN(l, x + w - xx) - x); xx += l + 2;
+			}
 		}
 	}
 }
