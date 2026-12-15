@@ -14,18 +14,16 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Nix
         uses: DeterminateSystems/determinate-nix-action@v3
 
       - name: Update flake lock
         id: update
-        uses: DeterminateSystems/update-flake-lock@v23
+        uses: DeterminateSystems/update-flake-lock@v29
         with:
-          pr-title: "chore: update flake lock"
-        env:
-          GH_TOKEN: ${{ github.token }}
+          pr-title: "chore: update flake lock" # token defaults to github.token
 
       - name: Merge PR
         if: ${{ steps.update.outputs.pull-request-number != '' }}

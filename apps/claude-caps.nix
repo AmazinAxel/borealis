@@ -14,6 +14,7 @@
         open) exec tmux new -e CLAUDE_CAPS=1 \; send-keys "$2 " ;; # $2: c, cq, cr, cqr
       esac
       shopt -s nullglob extglob
+      enable -f ${pkgs.runtimeShellPackage}/lib/bash/rm rm # bash's loadable rm (this script's bash): no fork + exec per delete
       d=$XDG_RUNTIME_DIR/claude-caps # w/: waiting, a/: last prompted, s/: watched ssh pids; files hold the ssh pid
       [[ -d $d/s ]] || mkdir -p "$d/w" "$d/a" "$d/s"
       lock() { exec 9>"$d/lock"; flock 9; }
@@ -76,7 +77,7 @@
           [[ $host == "$HOSTNAME" ]] || { peer=''${2#*-} peer=''${peer%-*}; }
           lock
           case $ev in
-            wait) o=-; [[ -e $d/w/$k ]] && { read -r o < "$d/w/$k" || :; }; [[ $o == "$peer" ]] || echo "$peer" > "$d/w/$k" # mtime = waiting since
+            wait) o=-; read -r o 2>/dev/null < "$d/w/$k" || :; [[ $o == "$peer" ]] || echo "$peer" > "$d/w/$k" # mtime = waiting since
               panes; if resolve "$d/w/$k" && [[ $p ]] && looking "$p"; then rm -f "$d/w/$k"; fi ;; # already on screen
             busy) rm -f "$d/w/$k"; echo "$peer" > "$d/a/$k" ;;
             end) rm -f "$d/w/$k" "$d/a/$k" ;;
@@ -87,20 +88,20 @@
             systemd-run --user --collect -q -u "claude-caps-ssh-$peer" "$0" gone "$peer" || true
           fi
           led ;;
-        gone) waitpid "$2" 2>/dev/null || true; rm -f "$d/s/$2"; w=("$d"/w/*); (( ''${#w[@]} )) || exit 0; lock; led ;; # nothing waits: LED already off
+        gone) waitpid "$2" 2>/dev/null || true; rm -f "$d/s/$2" ;& # then as sync
+        sync) w=("$d"/w/*); (( ''${#w[@]} )) || exit 0; lock; led ;; # nothing waits: LED already off
         seen) # tmux pane-focus-in, $2 = the pane: whatever it shows no longer waits on you
           for f in "$d"/w/*; do k=''${f##*/}; [[ $k == "$HOSTNAME$2" || ''${k%\%*} != "$HOSTNAME" ]] && break; f=; done # only its own entry or remote ones (via ssh) can match
           [[ ''${f:-} ]] || exit 0
           lock; panes
           for f in "$d"/w/*; do if resolve "$f" && [[ $p == "$2" ]]; then rm -f "$f"; fi; done
           led ;;
-        sync) w=("$d"/w/*); (( ''${#w[@]} )) || exit 0; lock; led ;;
         focus)
           lock; panes
-          bytime w; ws=("''${s[@]}")
-          j=; [[ -e $d/j ]] && { read -r j < "$d/j" || :; }
+          bytime w
+          j=; read -r j 2>/dev/null < "$d/j" || :
           t="" first="" seen=""
-          for k in "''${ws[@]}"; do # oldest first, the one after the last jump
+          for k in "''${s[@]}"; do # oldest first, the one after the last jump
             resolve "$d/w/$k" && [[ $p ]] || continue
             [[ $first ]] || first="$k $p"
             [[ $seen ]] && { t="$k $p"; break; }
@@ -108,8 +109,8 @@
           done
           t=''${t:-$first}
           if [[ ! $t ]]; then
-            bytime a; as=(); for ((i = ''${#s[@]} - 1; i >= 0; i--)); do as+=("''${s[i]}"); done # newest first
-            for k in "''${as[@]}"; do resolve "$d/a/$k" && [[ $p ]] && { t="$k $p"; break; }; done
+            bytime a
+            for ((i = ''${#s[@]} - 1; i >= 0; i--)); do k=''${s[i]}; resolve "$d/a/$k" && [[ $p ]] && { t="$k $p"; break; }; done # newest first
           fi
           exec 9>&-
           [[ $t ]] || exit 0
@@ -163,11 +164,12 @@ in {
       end
     '';
 
-    programs.tmux.extraConfig = lib.mkAfter (''
+    programs.tmux.extraConfig = let
+      onWait = hook: cmd: "set-hook -ga ${hook} \"if -F '#{@caps_wait}' \\\"run -b '${exe} ${cmd}'\\\"\"\n"; # runs only while something waits
+    in lib.mkAfter (''
       set -g set-titles on
       set -g set-titles-string "#{client_tty}"
-      set-hook -ga pane-focus-in "if -F '#{@caps_wait}' \"run -b '${exe} seen #{pane_id}'\""
-    '' + lib.concatMapStrings (h: "set-hook -ga ${h} \"if -F '#{@caps_wait}' \\\"run -b '${exe} sync'\\\"\"\n") [ "client-attached" "client-detached" "session-closed" ]);
+    '' + onWait "pane-focus-in" "seen #{pane_id}" + lib.concatMapStrings (h: onWait h "sync") [ "client-attached" "client-detached" "session-closed" ]);
 
     home-manager.users.${user} = {
       systemd.user.sockets.claude-caps = {

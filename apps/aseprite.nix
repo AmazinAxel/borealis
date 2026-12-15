@@ -16,8 +16,11 @@ in {
       recursive = true; # or breaks build!!
     };
 
+    # aseprite keeps the value once set: start python (crudini) only when [theme] lacks it (boot runs this too)
     home.activation.asepriteTheme = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
-      run ${pkgs.crudini}/bin/crudini --set "$HOME/.config/aseprite/aseprite.ini" theme selected Nord
+      ini=$HOME/.config/aseprite/aseprite.ini
+      sed -n '/^\[theme\]/,/^\[/p' "$ini" 2>/dev/null | grep -x 'selected = Nord' >/dev/null \
+        || run ${pkgs.crudini}/bin/crudini --set "$ini" theme selected Nord
     '';
   };
 }

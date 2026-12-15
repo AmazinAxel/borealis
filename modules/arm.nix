@@ -5,16 +5,16 @@ in {
   imports = [ ./tmpfs-root.nix ./slim.nix ];
 
   boot = {
-    loader = lib.mkIf (!pi) { # u-boot extlinux boot
-      grub.enable = false;
-      generic-extlinux-compatible = {
-        enable = true;
-        configurationLimit = 2;
-      };
+    loader.generic-extlinux-compatible = lib.mkIf (!pi) { # u-boot extlinux boot (grub is off in base.nix)
+      enable = true;
+      configurationLimit = 2;
     };
 
     supportedFilesystems = lib.mkForce [ "ext4" ]; # dont build zfs!!
     initrd.supportedFilesystems = lib.mkForce [ "ext4" ];
+    # compressed under emulation on an x86 build host: zstd's default -10 took ~11s there for a ~60M initrd, this ~2s
+    # for a 3% bigger file (~0.7M more for the firmware to read at boot); same output for any thread count
+    initrd.compressorArgs = [ "-6" "-T0" ];
 
     kernel.sysctl = {
       "vm.dirty_background_bytes" = 32 * 1024 * 1024; # start background writeback

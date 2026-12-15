@@ -1,5 +1,8 @@
 { borealis, pkgs, lib, config, ... }: let
   inherit (config.borealis) user;
+  inherit (config.users.users.${user}) home;
+  nord = import ../nord.nix;
+  fonts = import ../home-manager/fonts.nix pkgs;
   # greetd parses its config itself and rejects the """ strings nix emits for commands containing ", so no nested quotes
   sway = pkgs.writeShellScript "sway-session" "exec fish -lc 'exec sway'";
 in {
@@ -33,17 +36,17 @@ in {
   environment = {
     systemPackages = with pkgs; [
       # Desktop services
-      pass # password management
+      # password management: base.nix's git-minimal for pass git (full git adds 78M: perl modules, docs), no X11
+      # clipboard/passmenu (pass -c picks wl-copy, from wl-clipboard-rs, under Wayland either way; flurry has its own picker)
+      (pass.override { git = gitMinimal; x11Support = false; })
       xdg-terminal-exec # open in terminals
       wl-clipboard-rs # wl-copy/wl-paste: helix, claude image paste, yazi
 
       # Desktop applications
-      # gtk4paintablesink embeds video, else autovideosink opens a separate window
-      (gthumb.overrideAttrs (old: {
-        buildInputs = old.buildInputs ++ [ (gst_all_1.gst-plugins-rs.override { plugins = [ "gtk4" ]; }) ];
-      }))
-      nemo-with-extensions
-      nemo-fileroller
+      gthumb # its gst-plugins-rs has gtk4paintablesink, which embeds video (else autovideosink opens a separate window)
+      # nemo loads extensions only from its wrapper's NEMO_EXTENSION_DIR, so nemo-fileroller (compress/extract in the
+      # context menu) has to be one of them: as a separate system package it was never loaded
+      (nemo-with-extensions.override { extensions = [ nemo-fileroller ]; })
       file-roller
     ];
     persistence."/persist" = {
@@ -89,9 +92,11 @@ in {
 
   systemd = {
     tmpfiles.rules = [
-      "R! /home/${user}/*/.Trash-* - - - - -" # wipe trash in each persisted folder on boot
-      "z /persist${config.users.users.${user}.home}/.gnupg 0700 - - -" # impermanence mode only applies on creation
-    ];
+      "R! ${home}/*/.Trash-* - - - - -" # wipe trash in each persisted folder on boot
+      "z /persist${home}/.gnupg 0700 - - -" # impermanence mode only applies on creation
+    ] # xdg user dirs here, not in HM activation (createDirectories is off in home.nix): ~10 ms less before greetd
+      ++ map (d: "d ${d} 0755 ${user} ${config.users.users.${user}.group} -") (with config.home-manager.users.${user}.xdg.userDirs;
+        lib.filter (d: d != null && d != home) ([ documents download music pictures videos ] ++ lib.attrValues extraConfig));
     sleep.settings.Sleep.HibernateMode = "platform"; # ONLY POWER BUTTON FOR UNHIBERNATION
     oomd.enable = false; # earlyoom already handles OOM
     tpm2.enable = false; # no TPM unlock, faster boot!
@@ -102,7 +107,7 @@ in {
       # Speakers start at volume 0; headphone/bluetooth route volumes persist
       wireplumber.serviceConfig.ExecStartPre = "-${pkgs.gnused}/bin/sed -Ei '/:output:.*[Ss]peaker=/s/[0-9]+[.][0-9]+([],])/0.0\\\\1/g' %S/wireplumber/default-routes"; # \\\\ = systemd unescapes once
       # pinentry-bemenu reads BEMENU_OPTS from gpg-agent's env: nord colors, no wrapper process
-      gpg-agent.environment.BEMENU_OPTS = with (import ../nord.nix).hex;
+      gpg-agent.environment.BEMENU_OPTS = with nord.hex;
         "--fn 'monospace 11' --tb '${nord0}' --tf '${nord8}' --fb '${nord0}' --ff '${nord6}' --cb '${nord0}' --cf '${nord6}' --nb '${nord0}' --nf '${nord4}' --hb '${nord10}' --hf '${nord6}'";
     };
   };
@@ -110,15 +115,8 @@ in {
   fonts = {
     enableDefaultPackages = false; # drops noto cjk, unifont, freefont, gyre (~155M)
     packages = with pkgs; [
-      # reduce font size
-      (runCommand "iosevka-nerd-font-mono" {} ''
-        mkdir -p $out/share/fonts/truetype
-        cp ${nerd-fonts.iosevka}/share/fonts/truetype/NerdFonts/Iosevka/IosevkaNerdFontMono-{Regular,Bold,Italic,BoldItalic}.ttf $out/share/fonts/truetype/
-      '')
-      # one variable ttc covers SC/TC/HK/JP/KR, drops the mono ttc
-      (runCommand "noto-sans-cjk" {} ''
-        install -Dm444 -t $out/share/fonts/opentype ${noto-fonts-cjk-sans}/share/fonts/opentype/noto-cjk/NotoSansCJK-VF.otf.ttc
-      '')
+      fonts.iosevka-mono
+      fonts.noto-sans-cjk
       dejavu_fonts # fallback sans/serif
       liberation_ttf # metric-compatible Arial/Times for web pages
       noto-fonts-color-emoji
@@ -128,7 +126,15 @@ in {
   services.fstrim.enable = false;
 
   programs = {
-    dconf.enable = true; # For hm
+    dconf = {
+      enable = true;
+      # HM's dconf.settings (GTK theme, cursor, font, apps' prefs) as a system database, compiled at build time: HM
+      # would dbus-run-session + dconf load on every boot, before greetd (HM's dconf is off in gtk.nix). The user
+      # database on tmpfs ~/.config starts empty each boot and still takes runtime changes over these.
+      # HM writes bare Nix ints as int32 (cursor-size); NixOS wants them marked
+      profiles.user.databases = let int32 = v: if lib.isInt v then lib.gvariant.mkInt32 v else if lib.isList v then map int32 v else v; in
+        [ { settings = lib.mapAttrs (_: lib.mapAttrs (_: int32)) config.home-manager.users.${user}.dconf.settings; } ];
+    };
     gpu-screen-recorder.enable = true; # Clipping & recording software
     gnupg.agent = { # passff unlocks need a GUI pinentry; bemenu hides typed input entirely (GTK ones show dots)
       enable = true;
@@ -140,7 +146,7 @@ in {
     };
   };
 
-  console.colors = with import ../nord.nix; [ # TTY
+  console.colors = with nord; [ # TTY
     "000000" # black (background)
     nord11 # red
     nord14 # green
@@ -174,10 +180,15 @@ in {
 
     # Prevent crashes
     earlyoom.enable = true;
+    earlyoom.package = pkgs.earlyoom.override { withManpage = false; }; # its man page is pandoc (~480 drvs at eval, docs are off)
     speechd.enable = false; # unused TTS daemon, browsers spawn it
     scx-loader = { # sched_ext scheduler that favors interactive tasks
       enable = true;
       config.default_sched = "scx_lavd";
+      # only that scheduler: scx.rustscheds is 29 binaries in 228M, scx_lavd 13M of it
+      schedsPackages = [ (pkgs.runCommand "scx-lavd" { passthru.schedulers = [ "scx_lavd" ]; } ''
+        install -Dm555 -t $out/bin ${pkgs.scx.rustscheds}/bin/scx_lavd
+      '') ];
     };
 
     greetd = { # Autologin; enables graphical-desktop: pipewire (alsa, pulse), graphics, default fonts

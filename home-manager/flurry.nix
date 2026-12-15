@@ -20,21 +20,21 @@
         floating = [ "footclient" "--app-id" "foot-float" ];
         tiledWith = [ "foot" "nemo" ];
       };
-      fonts = with pkgs; [
-        (runCommand "sora" { } "install -Dm444 -t $out/share/fonts/truetype ${./fonts}/Sora-*.ttf")
+      fonts = with pkgs; let trimmed = import ./fonts.nix pkgs; in [
+        trimmed.sora
         # setting fonts replaces flurry's default list
         nerd-fonts.iosevka
         noto-fonts-color-emoji
-        # same derivation as desktop.nix's (same store path): variable ttc, SC/TC/HK/JP/KR
-        (runCommand "noto-sans-cjk" {} ''
-          install -Dm444 -t $out/share/fonts/opentype ${noto-fonts-cjk-sans}/share/fonts/opentype/noto-cjk/NotoSansCJK-VF.otf.ttc
-        '')
-        # fancy-letter names (math alphanumerics), dingbats, misc symbols: ~1.2M of the 50M package
-        (runCommand "noto-symbols" {} ''
-          install -Dm444 -t $out/share/fonts/opentype ${noto-fonts}/share/fonts/noto/{NotoSansMath-Regular.otf,NotoSansSymbols2-Regular.otf,NotoSansSymbols.ttf}
-        '')
+        trimmed.noto-sans-cjk # the system's: variable ttc, SC/TC/HK/JP/KR
+        trimmed.noto-symbols
         dejavu_fonts
       ];
     };
+  };
+  # flurry's module builds from its flake's nixpkgs.legacyPackages, a second nixpkgs evaluation per host (~0.6M
+  # thunks) of the same nixpkgs (follows): the same expression from this host's pkgs gives the same package
+  programs.flurry.package = pkgs.callPackage "${borealis.flurry}/package.nix" {
+    inherit (borealis.flurry.packages.${pkgs.stdenv.hostPlatform.system}) sideview;
+    settings = lib.filterAttrs (_: v: v != null) config.programs.flurry.settings;
   };
 }

@@ -1,4 +1,4 @@
-{ pkgs, config, ... }: {
+{ pkgs, lib, config, ... }: {
   imports = [
     ./sway/keybinds.nix
     ./sway/sway.nix
@@ -12,6 +12,10 @@
   ];
 
   home = {
+    # With useUserPackages this step only removes a home-manager-path that a standalone HM put in the nix-env
+    # profile, which a tmpfs home never has; it ran nix-env -q (~20 ms) on every boot, before greetd
+    activation.installPackages = lib.mkForce (lib.hm.dag.entryAfter [ "writeBoundary" ] "");
+
     # Global cursor
     pointerCursor = {
       enable = true;
@@ -34,7 +38,7 @@
 
     userDirs = {
       enable = true;
-      createDirectories = true; # Auto-creates all directories
+      createDirectories = false; # modules/desktop.nix creates them with tmpfiles
       desktop = config.home.homeDirectory; # don't want this folder
       publicShare = null;
       templates = null;
