@@ -124,7 +124,7 @@ in {
       noto-fonts-color-emoji
     ];
   };
-  # ns/nde trim after their gc (/etc/deploy-gc): nothing on a timer
+  # nde trims after its gc (/etc/deploy-gc): nothing on a timer
   services.fstrim.enable = false;
 
   programs = {
