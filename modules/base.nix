@@ -35,8 +35,8 @@ in {
   # Perlless (from nixpkgs profiles/perlless.nix): users and /etc without the perl activation scripts
   system = {
     etc.overlay.enable = lib.mkDefault true;
-    tools = lib.genAttrs [ "nixos-generate-config" "nixos-install" "nixos-enter" "nixos-option" "nixos-build-vms" ]
-      (_: { enable = lib.mkDefault false; }); # never install from here, nixos-generate-config pulls perl
+    tools = lib.genAttrs [ "nixos-rebuild" "nixos-generate-config" "nixos-install" "nixos-enter" "nixos-option" "nixos-build-vms" ]
+      (_: { enable = lib.mkDefault false; }); # never install from here (nixos-generate-config pulls perl); ns/nde replace nixos-rebuild
   };
   services.userborn.enable = lib.mkDefault true;
   boot.loader.grub.enable = lib.mkDefault false;
