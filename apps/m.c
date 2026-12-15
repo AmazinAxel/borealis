@@ -912,9 +912,10 @@ static int blabel(int y, int *xe, int xmin, const char *s, uint32_t c) {
 }
 static void ring(uint8_t *v, const uint8_t *r, int w) { for (int i = 0; i < w; i++) { int a = w - 1 - i; v[i] = a < ns ? r[(ns - 1 - a) & HM] : 0; } }
 // the last w of n samples in ring hs, scaled to their peak (pk: floor; 100 for percent), oldest first
-static void scale(uint8_t *v, int w, const u64 *hs, int n, u64 pk) {
+static void scale(uint8_t *v, int w, const u64 *hs, int n, u64 pk, int up) { // up: round up, so any traffic shows
 	for (int k = 0; k < MIN(w, n); k++) pk = MAX(pk, hs[(n - 1 - k) & HM]);
-	for (int k = 0; k < w; k++) { int a = w - 1 - k; v[k] = a < n ? (uint8_t)(hs[(n - 1 - a) & HM] * 100 / pk) : 0; }
+	u64 r = up ? pk - 1 : 0;
+	for (int k = 0; k < w; k++) { int a = w - 1 - k; v[k] = a < n ? (uint8_t)((hs[(n - 1 - a) & HM] * 100 + r) / pk) : 0; }
 }
 // LAB ■■■■  23% 113°F 3.2GHz: percent, temp and extra sit in fixed-width slots, so the meter never resizes as they change
 static void head_row(int y, int x, int w, const char *lab, int pct, int temp, int g, const char *extra, uint32_t ec, int ewid) {
@@ -1019,7 +1020,7 @@ static void draw_mem(void) {
 			rw_s(a, d->rr, d->wr); if (d->itot) snprintf(rt, sizeof rt, "%s  %4s i%3d%%", a, t, (int)(d->iused * 100 / d->itot)); else snprintf(rt, sizeof rt, "%s  %4s      ", a, t); // i: inodes used (none on btrfs) // fixed width: the graph never shifts
 			int rw = cells(rt), nw = MIN(cells(d->name), MAX(1, dw / 3)), spw = MIN(dw - nw - rw - 2, HN);
 			fg(N7); text(y, dx, nw, d->name); fg(N4); rtext(y, dx + dw - 1, dw, rt);
-			if (spw >= 4) { uint8_t v[HN]; scale(v, spw, d->ioh, ns, 1000000); spark(y, dx + nw + 1, spw, v, G_USE); }
+			if (spw >= 4) { uint8_t v[HN]; scale(v, spw, d->ioh, ns, 1000000, 0); spark(y, dx + nw + 1, spw, v, G_USE); }
 			meter(y + 1, dx, dw - 6, pct, G_USE); fg(N4); rtext(y + 1, dx + dw - 1, 5, u); y += 2;
 		} else { fg(N7); text(y, dx, 5, d->name); if (dw > 12) meter(y, dx + 6, dw - 12, pct, G_USE); fg(N4); rtext(y, dx + dw - 1, 5, u); y++; }
 	}
@@ -1048,7 +1049,7 @@ static void draw_net(void) {
 	uint8_t v[HN]; const u64 *hs[2] = {uph, dnh};
 	for (int k = 0; k < 2; k++) {
 		int gy = k ? iy + uh : iy, gh = k ? ih - uh : uh; if (gh <= 0) continue;
-		scale(v, gw, hs[k], ns, 10000);
+		scale(v, gw, hs[k], ns, 10000, 1);
 		if (k) graph_down(gy, gx, gw, gh, v, G_DN); else graph(gy, gx, gw, gh, v, G_UP);
 	}
 	net_stats(ix, iy, sw ? sw : iw, uh, 0); net_stats(ix, iy + uh, sw ? sw : iw, ih - uh, 1);
@@ -1131,7 +1132,7 @@ static void det_record(int fresh) { // fresh: a new target, recorded right away 
 	char *v = sn > 0 ? strstr(sb, "VmSwap:") : 0; if (v) det_swap = strtoull(v + 7, 0, 10) * 1024;
 }
 #define DVW 15 // value slot (widest: net "↑ 3.2K/s Σ 12M") right of the detail graphs: one width, so the graphs line up
-static void det_scale(uint8_t *v, int gw, const u64 *hs, u64 pk) { scale(v, gw, hs, det_n, pk); } // history since selected
+static void det_scale(uint8_t *v, int gw, const u64 *hs, u64 pk) { scale(v, gw, hs, det_n, pk, 1); } // history since selected, rounded up
 // cpu/mem, like the cpu/gpu boxes: graph rows, then LAB ■■■■ value; a single row keeps LAB graph value
 static void det_meter(int y, int x, int w, int h, const char *lab, const u64 *hs, u64 pk, int pct, const char *val, uint32_t vc) {
 	uint8_t v[HN]; int yb = y + h - 1;
