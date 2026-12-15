@@ -9,7 +9,6 @@
 in {
   environment.persistence."/persist".users.${user}.directories = [
     ".local/share/PrismLauncher"
-    ".cache/qtshadercache-x86_64-little_endian-lp64"
   ];
 
   home-manager.users.${user} = hm: let

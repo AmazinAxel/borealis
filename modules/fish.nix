@@ -135,29 +135,12 @@ in {
     end
   '';
   programs.fish.shellFunctions = lib.mapAttrs (_: cmd: { body = "${cmd} $argv"; modifiers.wraps = cmd; }) {
-    g = "git";
-    ga = "git add -A";
-    gl = "git pull";
-    glr = "git pull --rebase";
-    gp = "git push";
-    gs = "git stash";
-    gsp = "git stash pop";
-    gd = "git diff";
-    gdh = "git diff HEAD";
-    gc = "git commit -v";
-    gac = "git add -A && git commit -v";
-    gu = "git reset"; # unstage everything
-    guc = "git reset HEAD~"; # undo last commit
-
     n = "nix";
     nfu = "nix flake update";
     nb = "nix build";
     nd = "nix develop";
     nfc = "nix flake check";
   } // lib.mapAttrs (_: body: { inherit body; }) {
-    gcm = ''git commit -m "$argv"'';
-    gacm = ''git add -A && git commit -m "$argv"'';
-    gsy = "git pull --rebase -q; or return; test (git rev-list --count '@{u}..HEAD' 2>/dev/null; or echo 1) -gt 0; and git push -q"; # sync: pull, then push only if ahead (skips a no-op push round trip)
     cdp = "cd ~/Projects/\"$argv[1]\"";
     __cdp_arg = "if set -q argv[1]; cdp $argv[1]; end";
     __proj_dirs = "set -l d ~/Projects/(commandline -ct)*/; set -q d[1]; and string replace -- ~/Projects/ '' $d"; # one call, not one per dir; no match: no stdin read

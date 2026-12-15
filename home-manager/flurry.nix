@@ -4,10 +4,10 @@
   programs.flurry = {
     enable = true;
     settings = {
-      fileManager = [ "nemo" ];
+      fileManager = [ "footclient" "yazi" ]; # folder reminders open yazi there
       imageViewer = [ "gthumb" ];
       vpn = lib.mkIf (osConfig.systemd.services ? wg-exit) { unit = "wg-exit.service"; interface = "wgx"; }; # apps/mesh.nix exit node
-      # Mod+Enter: float over workspaces with apps other than foot/nemo
+      # Mod+Enter: float over workspaces with apps other than foot
       # Mod+B: foot's server switches palettes on SIGUSR1/SIGUSR2
       theme = {
         dark = "Graphite-Dark-nord";
@@ -18,7 +18,7 @@
       terminal = {
         command = [ "footclient" ];
         floating = [ "footclient" "--app-id" "foot-float" ];
-        tiledWith = [ "foot" "nemo" ];
+        tiledWith = [ "foot" ];
       };
       fonts = with pkgs; let trimmed = import ./fonts.nix pkgs; in [
         trimmed.sora

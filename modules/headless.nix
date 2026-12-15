@@ -2,10 +2,9 @@
   # Servers: smallest closure for fast remote deploys, plus hardening with a small speed cost
   imports = [ ./slim.nix ];
   system.forbiddenDependenciesRegexes = [ "perl" ]; # fail the build if perl sneaks back in (desktop apps need it)
-  boot.enableContainers = false; # nixos-container pulls perl
-  # nor machinectl/importctl image pulls (importd: gnupg and its libraries in the closure)
-  systemd.suppressedSystemUnits = [ "systemd-importd.service" "systemd-importd.socket" ];
   # su's X11 cookie forwarding: xauth and the X11 libraries on a server without X
+  systemd.suppressedSystemUnits = [ "systemd-backlight@.service" ]; # no screen: no brightness to restore
+  systemd.coredump.enable = false; # nobody debugs crash dumps on a server (and / is tmpfs)
   security.pam.services = lib.genAttrs [ "su" "su-l" ] (_: { forwardXAuth = lib.mkForce false; });
   services.lvm.enable = false;
   fonts.fontconfig.enable = false;

@@ -2,9 +2,6 @@
   xdg.mimeApps = {
     enable = true;
     defaultApplications = lib.concatMapAttrs (app: mimes: lib.genAttrs mimes (_: app)) {
-      "org.gnome.FileRoller.desktop" = [
-        "application/zip"
-      ];
       "org.gnome.gthumb.desktop" = [
         "image/png"
         "image/apng"

@@ -111,8 +111,6 @@ in {
     unitConfig.ConditionPathExists = config.services.tailscale.authKeyFile;
   };
 
-  # the logs of the boot before a watchdog reset, panic or power cut are the only clue to it; 20M cap (base.nix)
-  services.journald.settings.Journal.Storage = lib.mkForce "persistent";
   # no RTC: keep the last known time across power cuts, so the clock never starts before the last shutdown
   environment.persistence."/persist".directories = [ "/var/lib/systemd/timesync" ];
 

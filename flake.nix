@@ -87,7 +87,7 @@
       desktop = profile [ lanzaboote ./modules/desktop.nix ];
       laptop = profile [ lanzaboote ./modules/laptop.nix ];
       arm = profile [ ./modules/arm.nix ];
-      pi = profile [ ./modules/pi.nix (inputs.nixos-raspberrypi + "/modules/system/boot/loader/raspberrypi") (inputs.nixos-raspberrypi + "/modules/configtxt-config.nix") ];
+      pi = { imports = [ base ./modules/pi.nix (inputs.nixos-raspberrypi + "/modules/system/boot/loader/raspberrypi") (inputs.nixos-raspberrypi + "/modules/configtxt-config.nix") ]; }; # headless: no HM
       headless = keyed "headless" [ ./modules/headless.nix ]; # servers: minimal closure + hardening, included in pi
       tmpfs-root = keyed "tmpfs-root" [ ./modules/tmpfs-root.nix ];
     } // lib.mapAttrs' (file: _: let app = lib.removeSuffix ".nix" file; in # opt-in apps

@@ -2,7 +2,7 @@
   inherit (config.borealis) user;
   statusline = pkgs.writeShellApplication {
     name = "claude-statusline";
-    runtimeInputs = [ pkgs.jq pkgs.git ];
+    runtimeInputs = [ pkgs.jq pkgs.gitMinimal ]; # gitMinimal: full git drags perl + docs (~75M)
     text = ''
       export LC_ALL=C.UTF-8
 

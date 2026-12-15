@@ -83,7 +83,7 @@ in {
       "${mod}+Z" = "nop flurry toggleStatus";
 
       "${mod}+V" = "nop flurry toggle clipboard";
-      # Enter = select entry, C = copy 2nd entry, E = edit image with swappy, G = open in gthumb, M = compress video, N = show in nemo, W = wipe clipboard
+      # Enter = select entry, C = copy 2nd entry, E = edit image with swappy, G = open in gthumb, M = compress video, N = show in the file manager (yazi), W = wipe clipboard
 
       "${mod}+r" = "mode resize";
       "${mod}+shift+R" = "nop flurry record";

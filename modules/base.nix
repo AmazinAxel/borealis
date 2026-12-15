@@ -111,24 +111,22 @@ in {
   };
 
   programs = {
-    git = {
-      enable = true;
-      package = pkgs.gitMinimal;
-      config = {
-        init.defaultBranch = "main";
-        credential.helper = "store --file=${config.users.users.${user}.home}/.local/share/git/credentials";
-        push.autoSetupRemote = true;
-        rebase.autoStash = true; # glr, gsy, nde -u, projects-sync: a dirty tree is stashed around the rebase instead of aborting it
-      };
-    };
     fish = {
       enable = true;
       useBabelfish = true; # env scripts translated at build, no bash spawn per shell
     };
   };
   i18n.supportedLocales = [ "en_US.UTF-8/UTF-8" ]; # glibc-locales: ~3M, not 223M
+  boot.enableContainers = false; # no nspawn/nixos-container (nixos-container pulls perl)
+  # no machinectl/importctl image pulls (importd: gnupg in the closure)
+  # vsock sshd: VMs only, no host is one; lastlog2-import: one-off migration from the old lastlog
+  systemd.suppressedSystemUnits = [ "systemd-importd.service" "systemd-importd.socket" "sshd-vsock.socket" "sshd-vsock@.service" "lastlog2-import.service" ];
+  programs.bash.completion.enable = false; # fish everywhere; also drops nix-bash-completions
+  # nix.nix and the nftables firewall add these unconditionally: nix-info (bug-report helper), nixos-firewall-tool, emptied;
   # every FHS env (steam, steam-run, ...) bundles full glibcLocales (222M): give them the system set instead
   nixpkgs.overlays = [ (final: prev: {
+    nix-info = final.emptyDirectory;
+    nixos-firewall-tool = final.emptyDirectory;
     buildFHSEnv = prev.buildFHSEnv.override {
       callPackage = fn: args: final.callPackage fn (args // { pkgs = final // { glibcLocales = config.i18n.glibcLocales; }; });
     };
@@ -214,8 +212,13 @@ in {
   };
   environment = {
     defaultPackages = lib.mkForce [];
-    # Rust coreutils/find/diff shadow the GNU core packages (lower priority) on PATH; GNU-only tools
-    # (diff3, sdiff, locate) fall through. Store paths still use GNU (stdenv, systemd), no closure win.
+    # core packages minus GNU coreutils/find/diff (uutils below), cpio, patch, netcat (libressl), host (bind):
+    # replaces NixOS's list and network-interfaces' additions (one merged option, so all of it)
+    corePackages = lib.mkForce (with pkgs; [
+      acl attr bashInteractive bzip2 curl gawk getent getconf gnugrep gnused gnutar gzip xz less libcap ncurses
+      mkpasswd procps su time util-linux which zstd stdenv.cc.libc
+      hostname-debian iproute2 iputils openssh
+    ]);
     systemPackages = with pkgs; [ uutils-coreutils-noprefix uutils-findutils uutils-diffutils ];
     persistence."/persist".enable = lib.mkDefault false; # apps add paths, tmpfs-root hosts enable it
   };
