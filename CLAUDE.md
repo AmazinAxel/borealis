@@ -4,7 +4,7 @@ Opinionated NixOS + home-manager base others import. Public repo: no private inf
 
 ## Wiring
 - `flake.nix`: `nixosModules.{default,desktop,laptop,arm,pi}` profiles (all but default include HM + impermanence); `base` sets `_module.args.borealis = inputs`. Upstream modules (HM, impermanence, lanzaboote) are imported in flake.nix, keyed, since `imports` can't use module args. `templates.default`.
-- `modules/options.nix`: `borealis.user` (required), `borealis.flake` (default `~/Projects/flake`, used by `ns`/`nde`). Use `config.borealis.user`, never a literal name.
+- `modules/options.nix`: `borealis.user` (required), `borealis.flake` (default `~/Projects/flake`, used by `nde`). Use `config.borealis.user`, never a literal name.
 - `modules/base.nix`: every host (sysctl, networkd/iwd, nix settings); imports `hardening.nix` (zero-cost hardening, sudo-rs, ssh key-only).
 - `modules/desktop.nix`: cachyos kernel, lanzaboote, sway, `screenshot`; imports `tmpfs-root.nix` (HM via flake profile), HM `home-manager/home.nix`.
 - `modules/laptop.nix`: desktop + bluetooth + tlp, HM `home-manager/laptop.nix`.
@@ -16,5 +16,5 @@ Opinionated NixOS + home-manager base others import. Public repo: no private inf
 One file per program, all imported in `home.nix`. `sway/{sway,keybinds}.nix`, `flurry.nix` (enables flurry). Paths via `config.home.homeDirectory` / `config.xdg.userDirs`.
 
 ## Other
-- `nord.nix`: palette. `scripts/`: fish utils (fetch: every fish host via modules/fish.nix; persist-prune); gc + trim after every ns/nde: `/etc/deploy-gc` in base.nix starts the background `deploy-gc` unit (passwordless sudo rule), on the target and the build host. ns/nde (`nde [-s] [-r] [host...]`, `ns` = `nde -s`; several hosts in parallel): no nixos-rebuild; one `nix eval` of all hosts + one `nix build`, each rooted at `/nix/var/nix/gcroots/hosts/<host>` (build host keeps exactly each host's latest closure, keep-outputs keeps its build deps), nix-env --set + switch-to-configuration; one shared ssh master (`$XDG_RUNTIME_DIR/ssh-%C`, also nsp).
+- `nord.nix`: palette. `scripts/`: fish utils (fetch: every fish host via modules/fish.nix; persist-prune); gc + trim after every nde: `/etc/deploy-gc` in base.nix starts the background `deploy-gc` unit (passwordless sudo rule), on the target and the build host. nde (`nde [-s] [-r] [-u] [host...]`; several hosts in parallel): no nixos-rebuild; one `nix eval` of all hosts + one `nix build`, each rooted at `/nix/var/nix/gcroots/hosts/<host>` (build host keeps exactly each host's latest closure, keep-outputs keeps its build deps), nix-env --set + switch-to-configuration; one shared ssh master (`$XDG_RUNTIME_DIR/ssh-%C`, also nsp).
 - Verify from snowflake: `nix eval --no-write-lock-file --override-input borealis git+file:///home/alec/Projects/borealis .#nixosConfigurations.<host>.config.<changed option>`.
