@@ -5,8 +5,9 @@
   #   wg1 hub:   every host and phone to the hub, which forwards between them. Always up: `<host>-relay`
   #              reaches a host whose direct path failed, phones (no wgautomesh) live here only.
   #   wgx exit:  wg-exit.service (flurry's VPN button) sends all traffic out through the hub.
-  # Bootstrap: deploy, put `sudo cat /var/lib/wireguard/key.pub` into peers.<host>.pubkey, deploy again. Every host
-  # needs the same gossip secret in /var/lib/wireguard/gossip (root 0600, e.g. `head -c32 /dev/urandom | base64`).
+  # New host: add peers.<host>.id, `nde <host>`, then `mesh-enroll <host>` (desktops): it copies the gossip secret
+  # (/var/lib/wireguard/gossip, root 0600; made on the first run) to the host if missing, writes its public key into
+  # <borealis.flake>/mesh-keys.json (read via keysFile) and redeploys every enrolled host live.
   cfg = config.borealis.mesh;
   name = config.networking.hostName;
   me = cfg.peers.${name};
@@ -38,6 +39,7 @@ in {
   options.borealis.mesh = with lib; {
     hub = mkOption { type = types.str; }; # peer reachable from anywhere (public address or UDP tunnel): relay, exit node
     externalInterface = mkOption { type = types.nullOr types.str; default = null; }; # hub's uplink for exit NAT
+    keysFile = mkOption { type = types.nullOr types.path; default = null; }; # { host = pubkey; } written by mesh-enroll: set ./mesh-keys.json at the flake root
     peers = mkOption {
       type = types.attrsOf (types.submodule ({ config, ... }: {
         options = {
@@ -55,7 +57,9 @@ in {
     };
   };
 
-  config = {
+  config = lib.mkMerge [ (lib.mkIf (cfg.keysFile != null) {
+    borealis.mesh.peers = lib.mapAttrs (_: k: { pubkey = lib.mkDefault k; }) (lib.importJSON cfg.keysFile);
+  }) {
     assertions = [
       { assertion = cfg.peers ? ${name} && !me.mobile; message = "borealis.mesh.peers.${name} missing or mobile"; }
       { assertion = hub.pubkey != null -> hub.endpoints.hub != null; message = "borealis.mesh.peers.${cfg.hub}: endpoint or endpoints.hub unset"; } # keyless hub: nobody peers with it yet
@@ -80,11 +84,13 @@ in {
         chgrp systemd-network ${dir} # networkd reads the key as systemd-network
         wg genkey > ${key}.new
         wg pubkey < ${key}.new > ${key}.pub
+        chmod 751 ${dir}; chmod 644 ${key}.pub # public: mesh-enroll reads it and checks for the gossip file without sudo
         chgrp systemd-network ${key}.new
         mv ${key}.new ${key}
       '';
     };
-    environment.persistence."/persist".directories = [{ directory = dir; group = "systemd-network"; mode = "0750"; }];
+    environment.persistence."/persist".directories = [{ directory = dir; group = "systemd-network"; mode = "0751"; }];
+    systemd.tmpfiles.rules = [ "z ${dir} 0751 - systemd-network -" "z ${key}.pub 0644 - - -" ]; # hosts keyed before 0751
 
     systemd.network = {
       netdevs = {
@@ -195,5 +201,40 @@ in {
       allowedTCPPorts = lib.mkIf config.services.openssh.enable config.services.openssh.ports;
       allowedUDPPorts = lib.optional (i == "wg0") config.services.wgautomesh.settings.gossip_port; # gossip runs over the mesh
     });
-  };
+  }
+  # mesh-enroll [host...] (default: every non-mobile peer): per host, copy this host's gossip secret over if it has none
+  # (a user-only file in its runtime dir, moved into place by one sudo), read its public key (0644, no sudo), and write
+  # it into mesh-keys.json; then, if any key changed, `nde -s` every enrolled host so each peers with the new one
+  (lib.mkIf (config.services.greetd.enable || name == config.borealis.buildHost) (let # where the flake is checked out
+    jq = "${pkgs.jq}/bin/jq";
+    keys = "${config.borealis.flake}/mesh-keys.json";
+    install = "sudo sh -c 'install -m 600 -o root -g root \\\"\\$1\\\" ${dir}/gossip && rm \\\"\\$1\\\"; systemctl restart wgautomesh 2>/dev/null; true' sh \\\"\\$XDG_RUNTIME_DIR/mesh-gossip\\\"";
+  in {
+    environment.etc."fish/functions/mesh-enroll.fish".text = ''
+      function mesh-enroll --description 'copy the mesh gossip secret, collect public keys, redeploy'
+        set -l hosts $argv; set -q hosts[1]; or set hosts ${toString (lib.attrNames (lib.filterAttrs (_: p: !p.mobile) cfg.peers))}
+        test -e ${keys}; or echo '{}' > ${keys}; or return
+        sudo test -e ${dir}/gossip; or sudo sh -c 'umask 077; head -c32 /dev/urandom | base64 > ${dir}/gossip'; or return
+        set -l secret (sudo cat ${dir}/gossip); or return
+        set -l changed
+        for h in $hosts
+          set -l run ssh -t ${config.borealis.user}@$h; test $h = ${name}; and set run fish -c
+          if not $run "test -e ${dir}/gossip"
+            echo "$h: copying gossip secret" >&2
+            printf '%s\n' $secret | $run 'umask 077; cat > $XDG_RUNTIME_DIR/mesh-gossip'; and $run "${install}"; or begin; echo "$h: gossip copy failed" >&2; continue; end
+          end
+          set -l pub ($run "cat ${key}.pub" | string trim); test -n "$pub"; or begin; echo "$h: no key yet, nde it first" >&2; continue; end
+          test "$pub" = (${jq} -r --arg h $h '.[$h] // ""' ${keys}); and continue
+          ${jq} --arg h $h --arg k $pub '.[$h] = $k' ${keys} > ${keys}.new; and mv ${keys}.new ${keys}; or return
+          set -a changed $h
+        end
+        set -q changed[1]; or begin; echo "no new keys" >&2; return; end
+        echo "new keys: $changed" >&2
+        git -C ${config.borealis.flake} add -N mesh-keys.json
+        set -l enrolled (${jq} -r 'keys[]' ${keys})
+        for m in ${toString (lib.attrNames (lib.filterAttrs (_: p: p.mobile) cfg.peers))}; set enrolled (string match -v -- $m $enrolled); end # phones: no nde
+        nde -s $enrolled
+      end
+    '';
+  })) ];
 }
