@@ -22,6 +22,9 @@
     "randomize_kstack_offset=on"
     "page_alloc.shuffle=1"
     "debugfs=off"
+    # THP here is madvise-only and nothing on a server madvises, yet khugepaged still raises min_free_kbytes
+    # for them at boot: 44 MB of a 2 GB host kept free instead of the kernel's 5.4 (512 MB: 25 instead of 2.8)
+    "transparent_hugepage=never"
   ] ++ lib.optional pkgs.stdenv.hostPlatform.isx86_64 "vsyscall=none";
   boot.kernel.sysctl = lib.mapAttrs (_: lib.mkOverride 900) {
     "net.core.bpf_jit_harden" = 2;
@@ -29,8 +32,20 @@
     "kernel.perf_event_paranoid" = 3;
     "kernel.io_uring_disabled" = 2; # large attack surface, nothing here uses it
     "vm.unprivileged_userfaultfd" = 0;
+  } // lib.optionalAttrs config.zramSwap.enable {
+    # base.nix's 125 (desktop zram tuning) puts 1.25 % of RAM between watermarks: under pressure kswapd keeps up to
+    # min + 2.5 % free, 54 MB of a 2 GB host that no process or cache gets (92 with the THP reserve). The kernel's 10:
+    # 9 MB. Measured, 2 GB 1 vCPU VM. The cost: kswapd wakes later, so a burst of allocations reclaims (compresses to
+    # zram) in the allocating process, on a small server's cores that kswapd would have used anyway
+    "vm.watermark_scale_factor" = lib.mkOverride 900 10;
   };
   security.protectKernelImage = lib.mkDefault true; # no kexec or hibernation
+  # The framebuffer console blinks its cursor 5 times a second even with nobody watching. On a VM's emulated display
+  # (bochs/virtio DRM) each blink is a redraw and a damage flush: about half of an idle server's wakeups. Measured,
+  # 1 vCPU VM: 71 context switches/s to 38, busy 1.3 % to 0.9 %. The cursor stays visible, it just doesn't blink
+  services.udev.extraRules = ''
+    ACTION=="add", SUBSYSTEM=="graphics", KERNEL=="fb[0-9]*", RUN+="${pkgs.runtimeShell} -c 'echo 0 > /sys/class/graphics/fbcon/cursor_blink'"
+  '';
 
   # fish without python (fish_config web UI, man page completion parser), from the cached build: no recompile.
   # Copy it, point its self references at the copy, and null out the python3 path embedded in the binaries
