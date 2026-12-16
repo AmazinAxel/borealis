@@ -76,7 +76,7 @@ in {
       "vm.swappiness" = 180;
       "vm.page-cluster" = 0;
       "vm.watermark_boost_factor" = 0;
-      "vm.watermark_scale_factor" = 125;
+      "vm.watermark_scale_factor" = lib.mkOverride 950 125; # kswapd starts early, swap compresses in the background (headless.nix: not on servers)
     };
   };
 
