@@ -1,0 +1,20 @@
+diff --git a/yazi-adapter/src/drivers/sixel.rs b/yazi-adapter/src/drivers/sixel.rs
+index e019bf3..5082720 100644
+--- a/yazi-adapter/src/drivers/sixel.rs
++++ b/yazi-adapter/src/drivers/sixel.rs
+@@ -24,10 +24,14 @@ impl Sixel {
+ 		let area = Image::pixel_area((img.width(), img.height()), max);
+ 		let b = Self::encode(img).await?;
+ 
+-		ADAPTOR.image_hide()?;
++		// erase the old image and draw the new one as one synchronized update (DEC 2026): written outside
++		// the frame, a terminal that draws on arrival showed the gap and half-written images
++		Emulator::move_lock((0, 0), |w| Ok(w.write_all(b"\x1b[?2026h")?))?;
++		ADAPTOR.image_hide()?; // on error the terminal ends the update itself (its sync timeout)
+ 		ADAPTOR.shown_store(area);
+ 		Emulator::move_lock((area.x, area.y), |w| {
+ 			w.write_all(&b)?;
++			w.write_all(b"\x1b[?2026l")?;
+ 			Ok(area)
+ 		})
+ 	}

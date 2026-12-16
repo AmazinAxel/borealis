@@ -31,7 +31,8 @@
       "monitor.bluez.properties" = {
         "bluez5.codecs" = [ "sbc_xq" "sbc" "aac" "msbc" ];
         "bluez5.enable-sbc-xq" = true;
-        "bluez5.hw-volume" = [ "a2dp_sink" ];
+        # software volume: with AVRCP absolute volume the buds push their own level on connect, overriding the restore
+        "bluez5.hw-volume" = [ ];
       };
 
       "device.profile.priority.rules" = [{ # higher quality

@@ -1,0 +1,60 @@
+diff --git a/yazi-fm/src/which/cand.rs b/yazi-fm/src/which/cand.rs
+index f6db60c..000dbbd 100644
+--- a/yazi-fm/src/which/cand.rs
++++ b/yazi-fm/src/which/cand.rs
+@@ -4,10 +4,11 @@ use yazi_config::{THEME, keymap::Chord};
+ pub(super) struct Cand<'a> {
+ 	cand:  &'a Chord,
+ 	times: usize,
++	kw:    usize,
+ }
+ 
+ impl<'a> Cand<'a> {
+-	pub(super) fn new(cand: &'a Chord, times: usize) -> Self { Self { times, cand } }
++	pub(super) fn new(cand: &'a Chord, times: usize, kw: usize) -> Self { Self { times, cand, kw } }
+ 
+ 	fn keys(&self) -> Vec<String> {
+ 		self.cand.on[self.times..].iter().map(ToString::to_string).collect()
+@@ -21,7 +22,7 @@ impl Widget for Cand<'_> {
+ 		let separator = &**THEME.which.separator.load();
+ 
+ 		// Padding
+-		spans.push(Span::raw(" ".repeat(10usize.saturating_sub(keys.join("").len()))));
++		spans.push(Span::raw(" ".repeat((self.kw + 1).saturating_sub(keys.join("").len()))));
+ 
+ 		// First key
+ 		spans.push(Span::styled(keys[0].clone(), THEME.which.cand.get()));
+diff --git a/yazi-fm/src/which/which.rs b/yazi-fm/src/which/which.rs
+index 456d2d8..c81c88b 100644
+--- a/yazi-fm/src/which/which.rs
++++ b/yazi-fm/src/which/which.rs
+@@ -24,7 +24,10 @@ impl Widget for Which<'_> {
+ 			return;
+ 		}
+ 
+-		let cols = THEME.which.cols.get() as usize;
++		// keys padded to the longest one, not a fixed 10; as many columns as fit (up to the theme's) with room for 24-char descriptions
++		let kw = which.cands.iter().map(|c| c.on[which.times..].iter().map(ToString::to_string).collect::<String>().len()).max().unwrap_or(1);
++		let avail = area.width.saturating_sub(PADDING_X * 2 + 2) as usize;
++		let cols = (avail / (kw + 1 + 2 + 24)).clamp(1, THEME.which.cols.get() as usize);
+ 		let height = area.height.min(which.cands.len().div_ceil(cols) as u16 + PADDING_Y * 2);
+ 		let area = Rect {
+ 			x: PADDING_X.min(area.width),
+@@ -41,7 +44,7 @@ impl Widget for Which<'_> {
+ 		Clear::default().render(area, buf);
+ 		let block = Block::bordered()
+ 			.style(THEME.which.mask.get())
+-			.border_type(BorderType::Rounded)
++			.border_type(BorderType::Plain)
+ 			.border_style(THEME.which.border.get());
+ 		block.as_ref().render(area, buf);
+ 
+@@ -62,7 +65,7 @@ impl Widget for Which<'_> {
+ 					break;
+ 				};
+ 
+-				Cand::new(cand, which.times).render(Rect { y: chunk.y + y, height: 1, ..*chunk }, buf);
++				Cand::new(cand, which.times, kw).render(Rect { y: chunk.y + y, height: 1, ..*chunk }, buf);
+ 			}
+ 		}
+ 	}

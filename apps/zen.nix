@@ -18,7 +18,7 @@ in {
       nativeMessagingHosts = [ pkgs.passff-host ]; # pass store integration
       # PassFF reads managed storage (locks these in its options page); only non-default prefs
       policies."3rdparty".Extensions."passff@invicem.pro" = {
-        autoFill = true;
+        autoFill = false; # true decrypts on page load -> pinentry prompt
         autoSubmit = true;
         checkDomain = 0;
         contextMenu = false;

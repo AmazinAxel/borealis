@@ -100,9 +100,6 @@ in {
     user.services = {
       # Speakers start at volume 0; headphone/bluetooth route volumes persist
       wireplumber.serviceConfig.ExecStartPre = "-${pkgs.gnused}/bin/sed -Ei '/:output:.*[Ss]peaker=/s/[0-9]+[.][0-9]+([],])/0.0\\\\1/g' %S/wireplumber/default-routes"; # \\\\ = systemd unescapes once
-      # pinentry-bemenu reads BEMENU_OPTS from gpg-agent's env: nord colors, no wrapper process
-      gpg-agent.environment.BEMENU_OPTS = with nord.hex;
-        "--fn 'monospace 11' --tb '${nord0}' --tf '${nord8}' --fb '${nord0}' --ff '${nord6}' --cb '${nord0}' --cf '${nord6}' --nb '${nord0}' --nf '${nord4}' --hb '${nord10}' --hf '${nord6}'";
     };
   };
 
@@ -130,9 +127,10 @@ in {
         [ { settings = lib.mapAttrs (_: lib.mapAttrs (_: int32)) config.home-manager.users.${user}.dconf.settings; } ];
     };
     gpu-screen-recorder.enable = true; # Clipping & recording software
-    gnupg.agent = { # passff unlocks need a GUI pinentry; bemenu hides typed input entirely (GTK ones show dots)
+    gnupg.agent = { # passff unlocks: flurry asks in a dimmed modal (pinentry-flurry forwards to the running shell)
       enable = true;
-      pinentryPackage = pkgs.pinentry-bemenu;
+      pinentryPackage = null;
+      settings.pinentry-program = "${config.home-manager.users.${user}.programs.flurry.package}/bin/pinentry-flurry";
     };
     ssh = { # passphrase asked once per login, then cached
       startAgent = true;
@@ -203,6 +201,15 @@ in {
     rtkit.enable = true; # better audio latency
     pam.services.flurry-auth.nodelay = true; # handle our own delays
   };
+  # yazi in a floating foot (sway rule for foot-float); suggested: opens where the app asked
+  environment.etc."xdg/xdg-desktop-portal-termfilechooser/config".text = ''
+    [filechooser]
+    cmd=${pkgs.xdg-desktop-portal-termfilechooser}/share/xdg-desktop-portal-termfilechooser/yazi-wrapper.sh
+    default_dir=$HOME
+    env=TERMCMD=footclient -a foot-float
+    open_mode=suggested
+    save_mode=suggested
+  '';
 
   # Since we dont use the sway nix module we have to set the portal explicitly for things like flatpak and screensharing to work
   xdg.portal = {
@@ -213,11 +220,12 @@ in {
         chooser_cmd = "${pkgs.slurp}/bin/slurp -f %o -or";
       };
     };
-    extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+    extraPortals = [ pkgs.xdg-desktop-portal-gtk pkgs.xdg-desktop-portal-termfilechooser ];
     config.sway = {
       default = [ "gtk" "wlr" ];
       "org.freedesktop.impl.portal.Screenshot" = [ "wlr" ];
       "org.freedesktop.impl.portal.ScreenCast" = [ "wlr" ];
+      "org.freedesktop.impl.portal.FileChooser" = [ "termfilechooser" ]; # portal open/save dialogs (browsers, flatpaks) are yazi
     };
   };
 }
