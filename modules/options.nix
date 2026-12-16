@@ -9,6 +9,10 @@
       type = lib.types.listOf lib.types.str;
       default = [ ];
     };
+    buildHostCaches = lib.mkOption { # the build host's harmonia, by each path to it (the mesh adds its relay): nix tries them in order
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+    };
     buildHost = lib.mkOption { # nde, nsp build here over ssh instead of locally
       type = lib.types.nullOr lib.types.str;
       default = null;
@@ -24,8 +28,9 @@
       networking.firewall.interfaces = lib.genAttrs config.borealis.tailnet (_: { allowedTCPPorts = [ 5000 ]; });
     })
     (lib.mkIf (config.borealis.buildHost != config.networking.hostName) {
+      borealis.buildHostCaches = lib.mkBefore [ "http://${config.borealis.buildHost}:5000" ];
       nix.settings = {
-        extra-substituters = [ "http://${config.borealis.buildHost}:5000" ]; # harmonia, priority 50: after cache.nixos.org (40), so CDN for public paths, build host only for its own builds
+        extra-substituters = config.borealis.buildHostCaches; # harmonia, priority 50: after cache.nixos.org (40), so CDN for public paths, build host only for its own builds
         connect-timeout = 5; # build host asleep/away: give up fast instead of curl's 300s
       };
       # nde and nsp evaluate on the build host: no nixpkgs source (~210M), registry entry or nixos-rebuild here

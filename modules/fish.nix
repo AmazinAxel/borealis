@@ -4,7 +4,6 @@
   host = config.networking.hostName;
   remote = buildHost != null && buildHost != host;
   ssh = "${user}@${buildHost}";
-  cache = "http://${buildHost}:5000"; # harmonia (options.nix); signatures checked on copy
   roots = "/nix/var/nix/gcroots/hosts"; # on the build host (base.nix): one root per host, repointed each deploy
   bh = lib.optionalString remote "ssh ${ssh} "; # prefix: run on the build host
   rq = lib.optionalString remote "\\'"; # fish \': a literal ', quoting a build-host arg for the sh that ssh runs it in
@@ -61,7 +60,7 @@ in {
       batch=(); [[ -t 0 ]] || batch=(-o BatchMode=yes) # tty: ask the key passphrase once (AddKeysToAgent caches it); scripts/claude fail fast
       out=$(ssh "''${batch[@]}" ${ssh} nix build --no-link --print-out-paths "''${refs[@]}")
       mapfile -t paths <<<"$out"
-      nix copy --from ${cache} "''${paths[@]}"
+      nix-store -r "''${paths[@]}" >/dev/null # the daemon substitutes: CDN for public paths, then each build host cache path (direct, relay)
       exec nix shell "''${paths[@]}" "''${run[@]}"
     '' else ''
       exec nix shell "''${refs[@]}" "''${run[@]}"
@@ -237,7 +236,7 @@ in {
             set i (math $i + 1)
             if test $h = ${host}
     '' + lib.optionalString remote ''
-              ${job} nix copy --from ${cache} $syss[$i] >&2 &; set -a pids $last_pid
+              ${job} nix-store -r $syss[$i] >/dev/null &; set -a pids $last_pid # daemon substitution: CDN, then borealis.buildHostCaches in order
     '' + ''
             else if test $h != "${toString buildHost}"
               ${job} ${copy} $syss[$i] >&2 &; set -a pids $last_pid
