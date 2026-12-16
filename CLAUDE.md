@@ -4,7 +4,7 @@ Opinionated NixOS + home-manager base others import. Public repo: no private inf
 
 ## Wiring
 - `flake.nix`: `nixosModules.{default,desktop,laptop,arm,pi}` profiles (desktop, laptop, arm include HM; default and pi do not; impermanence is in `base`); `base` sets `_module.args.borealis = inputs`. Upstream modules (HM, impermanence, lanzaboote) are imported in flake.nix, keyed, since `imports` can't use module args. `templates.default`.
-- `modules/options.nix`: `borealis.user` (required), `borealis.flake` (default `~/Projects/flake`, used by `nde`). Use `config.borealis.user`, never a literal name.
+- `modules/options.nix`: `borealis.user` (required), `borealis.flake` (default `~/Projects/flake`, used by `nde`), `borealis.buildHostCaches` (harmonia URLs non-build hosts substitute from, in order; mesh appends `<buildHost>-relay`). Use `config.borealis.user`, never a literal name.
 - `modules/base.nix`: every host (sysctl, networkd/iwd, nix settings); imports `hardening.nix` (zero-cost hardening, sudo-rs, ssh key-only).
 - `modules/desktop.nix`: cachyos kernel, lanzaboote, sway, `screenshot`, fonts (`home-manager/fonts.nix`), HM `dconf.settings` compiled into a system dconf DB; imports `tmpfs-root.nix` + `apps/{yazi,tmux,gitui (also git + its aliases; servers have none),helix,zen,gnome-text-editor}.nix` (every desktop; Win+N types `f ` in tmux) (HM via flake profile), HM `home-manager/home.nix`.
 - `modules/laptop.nix`: desktop + bluetooth + tlp, HM `home-manager/laptop.nix`.
