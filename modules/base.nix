@@ -34,7 +34,7 @@ in {
 
   # Perlless (from nixpkgs profiles/perlless.nix): users and /etc without the perl activation scripts
   system = {
-    etc.overlay.enable = lib.mkDefault true;
+    etc.overlay.enable = lib.mkDefault true; # needs EROFS_FS in the kernel: a custom kernel without it (alechandheld linux-h700) fails boot at /run/nixos-etc-metadata, so set this false there
     tools = lib.genAttrs [ "nixos-rebuild" "nixos-generate-config" "nixos-install" "nixos-enter" "nixos-option" "nixos-build-vms" ]
       (_: { enable = lib.mkDefault false; }); # never install from here (nixos-generate-config pulls perl); ns/nde replace nixos-rebuild
   };
