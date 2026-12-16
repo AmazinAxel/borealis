@@ -1,6 +1,6 @@
 { config, lib, pkgs, ... }: let
   nord = import ../nord.nix;
-  inherit (config.borealis) buildHost user flake;
+  inherit (config.borealis) buildHost user flake deploy;
   host = config.networking.hostName;
   remote = buildHost != null && buildHost != host;
   ssh = "${user}@${buildHost}";
@@ -72,7 +72,7 @@ in {
     mkdir -p $out/share/fish/vendor_completions.d; cd $_
     echo 'complete -c cdp -f -a "(__proj_dirs)"' > cdp.fish
     printf '%s\n' 'complete -c nde -f -a "(__fish_print_hostnames)"' 'complete -c nde -s s -d "switch live"' \
-      'complete -c nde -s r -d "reboot after"' 'complete -c nde -s u -d "pull, update flake.lock first"' > nde.fish
+      'complete -c nde -s a -d "all hosts"' 'complete -c nde -s r -d "reboot after"' 'complete -c nde -s u -d "pull, update flake.lock first"' > nde.fish
   '') ];
 
   # every fish host, HM or not (headless servers have no HM): nord colors and the powerline prompt
@@ -143,8 +143,9 @@ in {
     cdp = "cd ~/Projects/\"$argv[1]\"";
     __cdp_arg = "if set -q argv[1]; cdp $argv[1]; end";
     __proj_dirs = "set -l d ~/Projects/(commandline -ct)*/; set -q d[1]; and string replace -- ~/Projects/ '' $d"; # one call, not one per dir; no match: no stdin read
-    # nde [-s] [-r] [-u] [host...]: deploy those flake hosts (default: this one) to those machines, all in parallel; boot entry
-    # by default, -s switches live, -r reboots after, -u pulls the flake repo and updates its flake.lock first (no push). No nixos-rebuild, no python:
+    # nde [-a] [-s] [-r] [-u] [host...]: deploy those flake hosts (default: this one; -a every borealis.deploy host) in parallel; each its
+    # borealis.deploy action (boot entry when unset), or for all: -s switches live, -r reboots after; unreachable ones skipped, named at the end.
+    # -u pulls the flake repo and updates its flake.lock first (no push). No nixos-rebuild, no python:
     # 1. every prompt first: per target its ssh master (key passphrase, host key; reused by every
     #    later step) and sudo password (checked now, kept in this function, fed over stdin at the end, never in argv), then this host's sudo
     # 2. one nix build of all hosts (one eval, nixpkgs shared; a clean tree's eval cache skips it) in one call (with -u's
@@ -160,13 +161,13 @@ in {
     # deploy-gc returns at once (background unit, base.nix) on each target and once on the build host. fish can't
     # background a block or get a job's status, so each parallel step is one sh that leaves $fail/<host> on failure
     nde = ''
-      argparse s r u -- $argv; or return 1
-      set -l hosts (path sort -u -- $argv); set -q hosts[1]; or set hosts ${host}
+      argparse a s r u -- $argv; or return 1
+      set -l hosts $argv; set -q _flag_a; and set -a hosts ${toString (lib.attrNames deploy)}
+      set hosts (path sort -u -- $hosts); set -q hosts[1]; or set hosts ${host}
       set -l others (string match -v -- ${host} $hosts)
-      set -l act boot; set -q _flag_s; and set act switch
-      set -l rb; set -q _flag_r; and set rb " && systemd-run --on-active=1 --quiet /run/current-system/sw/bin/systemctl reboot"
-      set -l self (contains -i -- ${host} $hosts) # index of this host, if deployed
       set -l pws
+      set -l online # targets that answered; the rest are skipped and named at the end
+      set -l offline
       # key passphrase first and locally, before any network wait: only if a target has no live ssh master and the agent is empty
       set -l cold
       set -l bhs${lib.optionalString remote " ${buildHost}"} # remote build host: its master opened up front too
@@ -183,7 +184,7 @@ in {
         set -l extra; for h in $bhs; contains -- $h $cold; and not contains -- $h $others; and set extra $h; end
         set sst (sh -c 'n=$1; shift; i=0
           for d; do i=$((i+1)); c=true; [ $i -le $n ] && c="sudo -n true 2>/dev/null"
-            ssh -n -o BatchMode=yes "$d" "$c" 2>/dev/null & eval "p$i=\$!"; done
+            ssh -n -o BatchMode=yes -o ConnectTimeout=5 "$d" "$c" 2>/dev/null & eval "p$i=\$!"; done
           i=0; for d; do i=$((i+1)); eval "wait \$p$i"; s=$?; [ $i -gt $n ] || echo $s; done' sh (count $others) ${user}@$others ${user}@$extra)
       end
       # a live master (just opened above, or kept from earlier) needs no round trip
@@ -196,12 +197,12 @@ in {
         if test "$s" = "" -o "$s" = 255
           # one round trip: opens the master and checks sudo; 255 = ssh failed. Remote args go as one string: ssh joins
           # argv with spaces, so a bare "" arg (-p "") would vanish and sudo would take the next flag as its prompt
-          ssh ${user}@$h 'sudo -n true 2>/dev/null'
+          ssh -o ConnectTimeout=5 ${user}@$h 'sudo -n true 2>/dev/null'
           set s $status
         end
         switch $s
           case 0
-          case 255; return 1
+          case 255; set -a offline $h; continue
           case '*'
             stty -echo </dev/tty # fish read draws its own echo (● with -s), so read via head with tty echo off
             printf "[sudo: authenticate] Password for ${user}@$h: " >/dev/tty; set pw (head -n1 </dev/tty)
@@ -210,10 +211,27 @@ in {
             printf '%s\n' $pw | ssh ${user}@$h "sudo -S -p ''' -v"; or return
         end
         set -a pws "$pw"
+        set -a online $h
+      end
+      set others $online
+      set hosts (for h in $hosts; contains -- $h $offline; or echo $h; end)
+      set -l off; set -q offline[1]; and set off (string join ", " -- $offline)" "(set -q offline[2]; and echo are; or echo is)" offline"
+      if not set -q hosts[1]; echo $off >&2; return 1; end
+      set -l self (contains -i -- ${host} $hosts) # index of this host, if deployed
+      # per host: -s/-r for all, else its borealis.deploy default (boot when unset)
+      set -l acts; set -l rbs
+      for h in $hosts
+        set -l d (string replace -f -- "$h=" "" ${lib.concatStringsSep " " (lib.mapAttrsToList (h: a: "${h}=${a}") deploy)}); set -q d[1]; or set d boot
+        if set -q _flag_s; or set -q _flag_r
+          set d boot; set -q _flag_s; and set d switch; set -q _flag_r; and set -a d reboot
+        end
+        set -l act boot; contains switch $d; and set act switch; set -a acts $act
+        if contains reboot $d; set -a rbs " && systemd-run --on-active=1 --quiet /run/current-system/sw/bin/systemctl reboot"; else; set -a rbs ""; end
       end
       set -l reader cat # this host: its root shell, asked last so sudo's timestamp can't lapse during the targets' prompts
       if set -q self[1]
         sudo -v; or return
+        set -l act $acts[$self]; set -l rb $rbs[$self]
         set reader sudo sh -c "read -r sys && ${activate "\\\"\\$sys\\\""}"
       end
       set -l fail (mktemp -d)
@@ -252,6 +270,7 @@ in {
             test $h = ${host}; and continue
             set j (math $j + 1)
             test -e $fail/$h; and continue
+            set -l act $acts[$i]; set -l rb $rbs[$i]
             printf '%s\n' $pws[$j] | ${job} ssh ${user}@$h "sudo -S -p ''' sh -c '${activate "$syss[$i]"}'" >&2 &; set -a pids $last_pid
           end
           wait $pids
@@ -261,6 +280,7 @@ in {
       set -l st $pipestatus
       set -q self[1]; and test $st[2] -ne 0; and true >$fail/${host}
       set -l bad $fail/*
+      set -q off[1]; and echo $off >&2
       rm -r $fail
       if set -q bad[1]
         echo "Deployment of "(path basename -- $bad | string join ", ")" failed" >&2

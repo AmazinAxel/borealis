@@ -13,6 +13,10 @@
       type = lib.types.listOf lib.types.str;
       default = [ ];
     };
+    deploy = lib.mkOption { # nde: default action per host when no -s/-r; -a deploys every host named here
+      type = lib.types.attrsOf (lib.types.enum [ "boot" "switch" "reboot" ]);
+      default = { };
+    };
     buildHost = lib.mkOption { # nde, nsp build here over ssh instead of locally
       type = lib.types.nullOr lib.types.str;
       default = null;
