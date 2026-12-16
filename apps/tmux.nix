@@ -43,7 +43,7 @@
         n=''${a[0]##*/}; n=''${n#.}; a[0]=''${n%-wrapped*}; cmd=''${a[*]@Q} # bare name: store paths go stale
       fi
       printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$s" "$w" "$p" "$layout" "$dir" "$cmd"
-    done) && echo "$out" > ${state} # one write, so concurrent hooks can't interleave
+    done) && echo "$out" > ${state}.tmp && mv ${state}.tmp ${state} # atomic rename: concurrent hooks can't interleave, and a restore mid-read keeps its old copy (an in-place rewrite fed it a line tail as a session name)
   '';
   restore = pkgs.writeShellScript "tmux-restore" ''
     [ -f ${state} ] || exec tmux set -gu @restoring
