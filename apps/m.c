@@ -879,6 +879,7 @@ static int fits(unsigned s) {
 static int core_cell(void) { int d = 1; for (int n = ncpu - 1; n >= 10; n /= 10) d++; return 1 + d + 1 + 3 + 1 + 4; } // C12 ▁▂▃ 100%
 static int core_rows(int w) { int cols = MAX(1, MIN(ncpu, (w + 1) / (core_cell() + 1))); return (ncpu + cols - 1) / cols; }
 static int mem_rows(void) { return 1 + !!sw_tot + psi_on(); } // avail, swap with its io, pressure
+static int side_rows(void) { int nm = mem_rows(), r = nm; while (MIN(nd, r / 2) + MAX(0, (r - nm) / 2) < nd) r++; return r; } // disks two rows each, right column then under mem
 static void layout(void) {
 	unsigned s = conf & avail;
 	int order[4] = {B_PROC, B_NET, B_GPU, B_MEM}, k = 0, o[5];
@@ -895,7 +896,7 @@ static void layout(void) {
 	if (b) for (int d = bh - (H - ch - gh); d > 0; d--) { if (gh > 5) gh--; else if (ch > 6) ch--; }
 	R[B_CPU] = (Rect){1, 1, W, ch}; R[B_GPU] = (Rect){1, 1 + ch, W, gh};
 	int y = 1 + ch + gh, h = H - y + 1, m = HAS(b, B_MEM), n = HAS(b, B_NET);
-	int mn = 2 + MAX(mem_rows(), 2 * nd), x = 1, lw = W;
+	int mn = 2 + side_rows(), x = 1, lw = W;
 	if (HAS(b, B_PROC)) {
 		if (m || n) lw = MAX(26, MIN(W * 45 / 100, W - 30));
 		R[B_PROC] = (Rect){m || n ? lw + 1 : 1, y, m || n ? W - lw : W, h};
@@ -997,6 +998,20 @@ static void mem_line(int y, int x, int w, const char *lab, u64 v, u64 tot) {
 	fg(N9); text(y, x, 5, lab); if (w > 12) meter(y, x + 6, w - 12, pct, G_USE);
 	fg(N4); rtext(y, x + w - 1, 5, s);
 }
+static void draw_disks(int i0, int i1, int dx, int dy, int dw, int dh) { // disks [i0, i1): two rows each when they fit, else one
+	int two = dh >= 2 * (i1 - i0);
+	for (int i = i0, y = dy; i < i1 && y < dy + dh; i++) {
+		Disk *d = &dk[i]; char u[16], t[16], a[48], rt[64]; size_s(u, d->used); size_s(t, d->tot);
+		int pct = d->tot ? (int)(d->used * 100 / d->tot) : 0;
+		if (two) { // name, io graph (read+write per second), rate, size / usage meter, used
+			rw_s(a, d->rr, d->wr); if (d->itot) snprintf(rt, sizeof rt, "%s  %4s i%3d%%", a, t, (int)(d->iused * 100 / d->itot)); else snprintf(rt, sizeof rt, "%s  %4s      ", a, t); // i: inodes used (none on btrfs) // fixed width: the graph never shifts
+			int rw = cells(rt), nw = MIN(cells(d->name), MAX(1, MIN(dw / 3, dw - rw - 1))), spw = MIN(dw - nw - rw - 2, HN);
+			fg(N7); text(y, dx, nw, d->name); fg(N4); rtext(y, dx + dw - 1, dw - nw - 1, rt);
+			if (spw >= 4) { uint8_t v[HN]; scale(v, spw, d->ioh, ns, 1000000, 0); spark(y, dx + nw + 1, spw, v, G_USE); }
+			meter(y + 1, dx, dw - 6, pct, G_USE); fg(N4); rtext(y + 1, dx + dw - 1, 5, u); y += 2;
+		} else { fg(N7); text(y, dx, 5, d->name); if (dw > 12) meter(y, dx + 6, dw - 12, pct, G_USE); fg(N4); rtext(y, dx + dw - 1, 5, u); y++; }
+	}
+}
 static void draw_mem(void) {
 	Rect r = R[B_MEM]; box(r);
 	int ix = r.x + 1, iy = r.y + 1, iw = r.w - 2, ih = r.h - 2, side = iw >= 48 && nd, mw = side ? iw / 2 : iw;
@@ -1021,21 +1036,12 @@ static void draw_mem(void) {
 		y++;
 	}
 	if (!nd) return;
-	int dx = ix, dy, dw = iw, dh;
-	if (side) { vsep(r, ix + mw); dx = ix + mw + 1; dw = iw - mw - 1; dy = iy; dh = ih; }
-	else { if (ih - nm < 2) return; hsep(r, iy + nm); dy = iy + nm + 1; dh = ih - nm - 1; }
-	int two = dh >= 2 * nd;
-	for (int i = 0, y = dy; i < nd && y < dy + dh; i++) {
-		Disk *d = &dk[i]; char u[16], t[16], a[48], rt[64]; size_s(u, d->used); size_s(t, d->tot);
-		int pct = d->tot ? (int)(d->used * 100 / d->tot) : 0;
-		if (two) { // name, io graph (read+write per second), rate, size / usage meter, used
-			rw_s(a, d->rr, d->wr); if (d->itot) snprintf(rt, sizeof rt, "%s  %4s i%3d%%", a, t, (int)(d->iused * 100 / d->itot)); else snprintf(rt, sizeof rt, "%s  %4s      ", a, t); // i: inodes used (none on btrfs) // fixed width: the graph never shifts
-			int rw = cells(rt), nw = MIN(cells(d->name), MAX(1, MIN(dw / 3, dw - rw - 1))), spw = MIN(dw - nw - rw - 2, HN);
-			fg(N7); text(y, dx, nw, d->name); fg(N4); rtext(y, dx + dw - 1, dw - nw - 1, rt);
-			if (spw >= 4) { uint8_t v[HN]; scale(v, spw, d->ioh, ns, 1000000, 0); spark(y, dx + nw + 1, spw, v, G_USE); }
-			meter(y + 1, dx, dw - 6, pct, G_USE); fg(N4); rtext(y + 1, dx + dw - 1, 5, u); y += 2;
-		} else { fg(N7); text(y, dx, 5, d->name); if (dw > 12) meter(y, dx + 6, dw - 12, pct, G_USE); fg(N4); rtext(y, dx + dw - 1, 5, u); y++; }
-	}
+	if (side) { // right column first; disks it can't fit two rows each continue on the left, under avail/swap/psi
+		vsep(r, ix + mw); int rd = MIN(nd, ih / 2), lh = ih - nm;
+		if (rd < nd && lh < 2 * (nd - rd)) rd = nd; // left too short: all on the right, one row each
+		draw_disks(0, rd, ix + mw + 1, iy, iw - mw - 1, ih);
+		if (rd < nd) draw_disks(rd, nd, ix, iy + nm, mw, lh);
+	} else if (ih - nm >= 2) { hsep(r, iy + nm); draw_disks(0, nd, ix, iy + nm + 1, iw, ih - nm - 1); }
 }
 // rate, total, peak: up hangs from the top row, down stands on the bottom row; short of rows, the rest joins the last line
 static void net_stats(int x, int y, int w, int h, int k) {
