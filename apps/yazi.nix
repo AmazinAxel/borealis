@@ -70,7 +70,7 @@ in {
     settings.vfs = lib.mkIf (hosts != { }) { # none: no vfs.toml at all
       sftp = lib.genAttrs (lib.attrValues hosts) (host: { kind = "sftp"; inherit host; user = config.borealis.user; port = 22; });
     };
-    settings.keymap.mgr.prepend_keymap = lib.mapAttrsToList (key: host: { on = [ "g" key ]; run = "cd sftp://${host}/home/${config.borealis.user}"; desc = host; }) hosts ++ [
+    settings.keymap.mgr.prepend_keymap = lib.mapAttrsToList (key: host: { on = [ "g" key ]; run = "cd sftp://${host}//home/${config.borealis.user}"; desc = host; }) hosts ++ [
       { on = "C"; run = "plugin ouch"; desc = "Compress"; }
       { on = "l"; run = "plugin smart-enter"; desc = "Enter dir or open file"; }
       { on = "<Enter>"; run = "plugin smart-enter"; desc = "Enter dir or open file"; }
