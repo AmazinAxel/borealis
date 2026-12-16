@@ -10,7 +10,7 @@
   outer = config;
   boards = { # mainline device tree -> the name the firmware loads for that board; fw: the boot firmware it can load
     "02" = { dtb = "bcm2837-rpi-zero-2-w.dtb"; as = "bcm2710-rpi-zero-2-w.dtb"; fw = "bootcode.bin start.elf start_*.elf fixup.dat fixup_*.dat"; };
-    "4" = { dtb = "bcm2711-rpi-4-b.dtb"; as = "bcm2711-rpi-4-b.dtb"; fw = "start4*.elf fixup4*.dat"; }; # bootcode is in its EEPROM
+    "4" = { dtb = "bcm2711-rpi-4-b.dtb"; as = "bcm2711-rpi-4-b.dtb"; fw = "bootcode.bin start4*.elf fixup4*.dat"; }; # bootcode: unused (EEPROM), but the populate script copies it unconditionally
   };
   board = boards.${rpi.variant};
 in {
