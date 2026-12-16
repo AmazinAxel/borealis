@@ -187,7 +187,10 @@ in {
   nixpkgs.flake.setNixPath = false; # no NIX_PATH: no <nixpkgs> or nix-shell users, flakes and nsp only
 
   services = {
-    journald.settings.Journal.SystemMaxUse = "20M";
+    # The same cap for a journal kept in RAM (tmpfs-root hosts: Storage=volatile, /run/log/journal), which SystemMaxUse
+    # doesn't cover: there journald's default is a tenth of /run, itself a quarter of the RAM (51 MB of a 2 GB host,
+    # 400 MB of 16 GB), all of it memory nothing else can use
+    journald.settings.Journal = { SystemMaxUse = "20M"; RuntimeMaxUse = "20M"; };
     logrotate.enable = lib.mkDefault false; # journald only, no log files
 
     resolved = {
