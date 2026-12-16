@@ -1,8 +1,9 @@
 { pkgs, lib, ... }: let
   # never loaded: old or rare protocols and filesystems, a common source of kernel bugs
   unused = [
-    "dccp" "sctp" "rds" "tipc" "n-hdlc" "ax25" "netrom" "x25" "rose" "decnet" "econet" "af_802154" "ipx" "appletalk"
-    "psnap" "p8023" "p8022" "can" "atm"
+    "dccp" "sctp" "rds" "tipc" "n-hdlc" "ax25" "netrom" "x25" "rose" "decnet" "econet" "ieee802154_socket" "ipx"
+    "appletalk" "psnap" "p8023" "p8022" "can" "atm" "rxrpc" "kcm" "smc" "phonet" "llc2"
+    "l2tp_ip" "l2tp_ip6" # L2TPv3 over bare IP: any user's socket(AF_INET, SOCK_DGRAM, 115) loads it (L2TP VPNs use UDP)
     "cramfs" "freevxfs" "jffs2" "hfs" "hfsplus" "udf"
     "firewire-core" "firewire-ohci" "firewire-sbp2"
   ];
