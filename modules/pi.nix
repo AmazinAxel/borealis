@@ -101,6 +101,7 @@ in {
   networking.wireless.iwd.settings.DriverQuirks = {
     DefaultInterface = "brcmfmac"; # don't recreate wlan0
     PowerSaveDisable = "brcmfmac"; # stops network drops
+    SaeDisable = "brcmfmac"; # Pi 4 firmware advertises WPA3 (SAE) offload that fails: join WPA2/3 networks over WPA2
   };
   hardware.firmware = [ pkgs.raspberrypiWirelessFirmware ]; # needed for wifi to work
   hardware.wirelessRegulatoryDatabase = true; # "failed to load regulatory.db"
