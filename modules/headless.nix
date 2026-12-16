@@ -25,6 +25,10 @@
     # THP here is madvise-only and nothing on a server madvises, yet khugepaged still raises min_free_kbytes
     # for them at boot: 44 MB of a 2 GB host kept free instead of the kernel's 5.4 (512 MB: 25 instead of 2.8)
     "transparent_hugepage=never"
+    # KFENCE (kernel heap bug detector) samples an allocation every 100 ms and its timer wakes an idle CPU to do it:
+    # 10 wakeups/s, a third of what was left on an idle 1 vCPU VM (37 to 25 context switches/s). Deferrable: it
+    # samples whenever the CPU is awake anyway, so a busy server is checked as often as before
+    "kfence.deferrable=1"
   ] ++ lib.optional pkgs.stdenv.hostPlatform.isx86_64 "vsyscall=none";
   boot.kernel.sysctl = lib.mapAttrs (_: lib.mkOverride 900) {
     "net.core.bpf_jit_harden" = 2;
