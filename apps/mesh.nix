@@ -110,11 +110,16 @@ in {
       '';
     };
     environment.persistence."/persist".directories = [{ directory = dir; group = "systemd-network"; mode = "0751"; }];
+    environment.systemPackages = [ wgBin ]; # `sudo wg show`, the runbooks' `wg set`
     systemd.tmpfiles.rules = [ "z ${dir} 0751 - systemd-network -" "z ${key}.pub 0644 - - -" ]; # hosts keyed before 0751
 
     systemd.network = {
       netdevs = {
-        "50-wg0" = netdev "wg0" { ListenPort = port.mesh; }; # peers come from wgautomesh
+        "50-wg0" = netdev "wg0" { ListenPort = port.mesh; } // {
+          # keys + AllowedIPs here, endpoints from wgautomesh. It only sets AllowedIPs while (re)configuring a peer and
+          # skips peers with a fresh handshake, so ones lost (networkd restart on deploy) would never come back
+          wireguardPeers = lib.mapAttrsToList (_: p: { PublicKey = p.pubkey; AllowedIPs = [ "${ip4 0 p}/32" ]; }) (removeAttrs hosts [ name ]);
+        };
         "50-wg1" = netdev "wg1" ({ RouteTable = "off"; } // lib.optionalAttrs isHub { ListenPort = port.hub; }) // {
           wireguardPeers = if isHub then fromHub 1 others else toHub hub.endpoints.hub true [ "10.77.1.0/24" "fd77:1::/64" ]; # relayed sources only: the hub cannot pose as a wg0 address
         };
