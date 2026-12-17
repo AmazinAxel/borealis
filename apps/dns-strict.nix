@@ -1,4 +1,4 @@
-{ lib, ... }: {
+{ config, lib, ... }: {
   # Hosts that never meet a captive portal (servers, home boxes; headless.nix imports it). Never on a roaming desktop:
   # a portal that only allows its own DNS would leave it with no DNS at all.
   services.resolved.settings.Resolve.DNSOverTLS = lib.mkForce "yes"; # authenticated (opportunistic skips the cert check)
@@ -14,7 +14,7 @@
       chain output {
         type filter hook output priority 0; policy accept;
         oifname "lo" accept
-        meta skuid "systemd-resolve" accept
+        meta skuid ${toString config.users.users.systemd-resolve.uid} accept # numeric: the build-time ruleset check has no such user
         meta l4proto { tcp, udp } th dport { 53, 853 } drop
       }
     '';
