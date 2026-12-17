@@ -1,5 +1,5 @@
 { config, pkgs, lib, ... }: let
-  # Caps Lock = Claude button. LED: off = nothing waits on you, on = one session does, blinking = 2+ (attached sessions only). Focusing its pane (tmux pane-focus-in) clears it; one already on screen never lights it.
+  # Caps Lock = Claude button. LED: off = nothing waits on you, on = one session does, blinking = 2+ (attached sessions only). Focusing its tmux session (any pane, pane-focus-in) clears it; one already on screen never lights it.
   # Caps: oldest waiting session (again: next one), else the last one you prompted, else nothing.
   # Ctrl+Caps: new session, Shift+Caps: resume; flurry's terminal (tiled or floating, its rule) runs `open`: tmux with `c `/`cr ` typed, pick a project. Sessions keep tmux's numeric name until the cd names them (restore skips numeric names).
   # Claude's hooks (claude.nix, every host) write "<wait|busy|end> <host> <pane>" to $XDG_RUNTIME_DIR/claude-caps.sock:
@@ -27,10 +27,10 @@
         done
       }
 
-      declare -A att=() byPid=(); listed=
+      declare -A att=() byPid=() ses=(); listed=
       panes() {
         [[ $listed ]] && return; listed=1; local id a pid
-        while read -r id a pid; do att[$id]=$a byPid[$pid]=$id; done < <(tmux list-panes -a -F '#{pane_id} #{session_attached} #{pane_pid}' 2>/dev/null)
+        while read -r id a pid sid; do att[$id]=$a byPid[$pid]=$id ses[$id]=$sid; done < <(tmux list-panes -a -F '#{pane_id} #{session_attached} #{pane_pid} #{session_id}' 2>/dev/null)
       }
 
       # entry $1 counts: 0; p = local pane showing it, "" if none. Drops entries whose pane or ssh is gone.
@@ -53,9 +53,9 @@
         (( ''${att[$p]} > 0 ))
       }
 
-      # pane $1 is on screen: the current pane of a focused client
+      # pane $1 is on screen: its session is the one a focused client shows (any window/pane of it)
       looking() {
-        local id fl; while read -r id fl; do [[ $id == "$1" && $fl == *focused* ]] && return 0; done < <(tmux list-clients -F '#{pane_id} #{client_flags}'); return 1
+        local s fl; while read -r s fl; do [[ $s == "''${ses[$1]:-}" && $fl == *focused* ]] && return 0; done < <(tmux list-clients -F '#{session_id} #{client_flags}'); return 1
       }
 
       led() {
@@ -90,11 +90,9 @@
           led ;;
         gone) waitpid "$2" 2>/dev/null || true; rm -f "$d/s/$2" ;& # then as sync
         sync) w=("$d"/w/*); (( ''${#w[@]} )) || exit 0; lock; led ;; # nothing waits: LED already off
-        seen) # tmux pane-focus-in, $2 = the pane: whatever it shows no longer waits on you
-          for f in "$d"/w/*; do k=''${f##*/}; [[ $k == "$HOSTNAME$2" || ''${k%\%*} != "$HOSTNAME" ]] && break; f=; done # only its own entry or remote ones (via ssh) can match
-          [[ ''${f:-} ]] || exit 0
+        seen) # tmux pane-focus-in, $2 = the pane: anything in its tmux session no longer waits on you
           lock; panes
-          for f in "$d"/w/*; do if resolve "$f" && [[ $p == "$2" ]]; then rm -f "$f"; fi; done
+          for f in "$d"/w/*; do if resolve "$f" && [[ $p && ''${ses[$p]:-} == "''${ses[$2]:-}" ]]; then rm -f "$f"; fi; done
           led ;;
         focus)
           lock; panes

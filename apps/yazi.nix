@@ -64,7 +64,7 @@ in {
     settings.yazi = {
       mgr = {
         ratio = [ 1 3 4 ];
-        show_hidden = true;
+        show_hidden = false; # . toggles
         scrolloff = 8;
       };
       preview = {
