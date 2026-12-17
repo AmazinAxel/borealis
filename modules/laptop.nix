@@ -24,6 +24,13 @@ in {
     compressorArgs = [ "-19" "-T0" ];
   };
 
+  # roaming identity: a random MAC per network (stable for each SSID), no hostname or machine-id DUID sent to DHCP
+  networking.wireless.iwd.settings.General.AddressRandomization = "network";
+  systemd.network.networks."25-wireless" = {
+    dhcpV4Config = { SendHostname = false; ClientIdentifier = "mac"; };
+    dhcpV6Config.DUIDType = "link-layer";
+  };
+
   environment.persistence."/persist".directories = [
     "/var/lib/bluetooth" # bt paired devices
   ];

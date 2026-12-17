@@ -95,9 +95,15 @@ in {
   systemd.network = let
     dhcp = type: metric: extra: {
       matchConfig.Type = type;
-      networkConfig = { DHCP = "yes"; IPv6AcceptRA = true; } // extra;
+      networkConfig = {
+        DHCP = "yes";
+        IPv6AcceptRA = true;
+        # DHCP/RA DNS stays on the link (captive portals) but never answers: resolved's global ~. alone didn't stop it
+        DNSDefaultRoute = false;
+        IPv6PrivacyExtensions = "yes"; # rotating temporary source addresses
+      } // extra;
       dhcpV4Config = { UseMTU = true; RouteMetric = metric; }; # MTU: avoid fragmentation
-      ipv6AcceptRAConfig.RouteMetric = metric;
+      ipv6AcceptRAConfig = { RouteMetric = metric; Token = "prefixstable"; }; # RFC 7217: no MAC in the SLAAC address
     };
   in {
     # ethernet and USB tethering beat wifi when both are up (DHCP/RA routes default to metric 1024 each)
