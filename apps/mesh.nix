@@ -43,13 +43,14 @@
   # the bare wg binary: wireguard-tools wraps both tools in a PATH of iptables, iproute2, openresolv and procps (110 MiB)
   wgBin = pkgs.runCommand "wg-${pkgs.wireguard-tools.version}" { disallowedReferences = [ pkgs.wireguard-tools ]; } "install -Dm555 ${pkgs.wireguard-tools}/bin/.wg-wrapped $out/bin/wg";
   # wgautomesh, patched: per peer, the relay address (wg1, 10.77.1.N) also routes over wg0 while that peer's direct link
-  # is up (handshake < 150s, checked in its own 30s loop), so one name per host works on the LAN and away. Table 77,
-  # local traffic only (rule iif lo): the hub still forwards phones' wg1 traffic over wg1
+  # is up (handshake < 130s: WireGuard rekeys every 120s under keepalive; checked in its own 30s loop), so one name
+  # per host works on the LAN and away. Table 77, local traffic only (rule iif lo): the hub still forwards phones'
+  # wg1 traffic over wg1
   wgautomeshOverlay = _: prev: { wgautomesh = prev.wgautomesh.overrideAttrs (old: { postPatch = (old.postPatch or "") + ''
     substituteInPlace src/main.rs \
       --replace-fail '    peers: Vec<Peer>,' '    peers: Vec<Peer>, #[serde(default)] relay_octet: Option<u8>,' \
       --replace-fail '&format!("{}/32", peer_cfg.address),' '&match relay { Some(r) => format!("{}/32,{}/32", peer_cfg.address, r), None => format!("{}/32", peer_cfg.address) },' \
-      --replace-fail '            if let Some(peer) = self.peers.get_mut(&peer_cfg.pubkey) {' '            let relay = match (peer_cfg.address, daemon.config.relay_octet) { (IpAddr::V4(v), Some(o)) => { let mut b = v.octets(); b[2] = o; Some(IpAddr::from(b)) } _ => None }; if let Some(r) = relay { let direct = self.peers.get(&peer_cfg.pubkey).map_or(false, |p| now < p.last_seen + 150); let dst = format!("{}/32", r); let _ = Command::new("ip").args(["route", if direct { "replace" } else { "del" }, &dst[..], "dev", &daemon.config.interface[..], "table", "77"]).output(); } if let Some(peer) = self.peers.get_mut(&peer_cfg.pubkey) {'
+      --replace-fail '            if let Some(peer) = self.peers.get_mut(&peer_cfg.pubkey) {' '            let relay = match (peer_cfg.address, daemon.config.relay_octet) { (IpAddr::V4(v), Some(o)) => { let mut b = v.octets(); b[2] = o; Some(IpAddr::from(b)) } _ => None }; if let Some(r) = relay { let direct = self.peers.get(&peer_cfg.pubkey).map_or(false, |p| now < p.last_seen + 130); let dst = format!("{}/32", r); let _ = Command::new("ip").args(["route", if direct { "replace" } else { "del" }, &dst[..], "dev", &daemon.config.interface[..], "table", "77"]).output(); } if let Some(peer) = self.peers.get_mut(&peer_cfg.pubkey) {'
   ''; }); };
   trusted = lib.filterAttrs (_: p: p.trusted) keyed;
   set = xs: "{ ${lib.concatStringsSep ", " xs} }";
