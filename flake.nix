@@ -93,7 +93,7 @@
     } // lib.mapAttrs' (file: _: let app = lib.removeSuffix ".nix" file; in # opt-in apps
       # hm (keyed, so imported once) only for apps that configure through it: tmux, tailscale, mesh... keep servers HM-less
       lib.nameValuePair app (keyed app (lib.optional (lib.hasInfix "home-manager.users" (builtins.readFile ./apps/${file})) hm ++ [ ./apps/${file} ]))
-    ) (lib.filterAttrs (file: _: lib.hasSuffix ".nix" file) (builtins.readDir ./apps)); # skip sources next to their app (m.c, mesh-connect.c)
+    ) (lib.filterAttrs (file: _: lib.hasSuffix ".nix" file) (builtins.readDir ./apps)); # skip sources next to their app (m.c)
 
     templates.default = {
       path = ./templates/default;

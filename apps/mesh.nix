@@ -2,8 +2,8 @@
   # Kernel WireGuard instead of tailscaled. Three interfaces, one key per host:
   #   wg0 mesh:  direct p2p between NixOS hosts. wgautomesh gossips the endpoints each peer sees
   #              (the hub sees everyone's public address, so NATed peers punch through) and finds LAN peers.
-  #   wg1 hub:   every host and phone to the hub, which forwards between them. Always up: `<host>-relay`
-  #              reaches a host whose direct path failed, phones (no wgautomesh) live here only.
+  #   wg1 hub:   every host and phone to the hub, which forwards between them. Always up: `<host>` (its wg1 address)
+  #              goes direct over wg0 while wgautomesh sees a direct link, else here. Phones live here only.
   #   wgx exit:  wg-exit.service (flurry's VPN button) sends all traffic out through the hub.
   # New host: add peers.<host>.id, then `mesh-provision <host> <its /persist>` before first boot, or `mesh-enroll <host>`
   # (desktops) once it runs: it deploys the host if keyless, copies the gossip secret
@@ -42,7 +42,15 @@
   link = n: extra: { matchConfig.Name = n; linkConfig.RequiredForOnline = "no"; } // extra;
   # the bare wg binary: wireguard-tools wraps both tools in a PATH of iptables, iproute2, openresolv and procps (110 MiB)
   wgBin = pkgs.runCommand "wg-${pkgs.wireguard-tools.version}" { disallowedReferences = [ pkgs.wireguard-tools ]; } "install -Dm555 ${pkgs.wireguard-tools}/bin/.wg-wrapped $out/bin/wg";
-  meshConnect = pkgs.writeCBin "mesh-connect" (builtins.readFile ./mesh-connect.c);
+  # wgautomesh, patched: per peer, the relay address (wg1, 10.77.1.N) also routes over wg0 while that peer's direct link
+  # is up (handshake < 150s, checked in its own 30s loop), so one name per host works on the LAN and away. Table 77,
+  # local traffic only (rule iif lo): the hub still forwards phones' wg1 traffic over wg1
+  wgautomeshOverlay = _: prev: { wgautomesh = prev.wgautomesh.overrideAttrs (old: { postPatch = (old.postPatch or "") + ''
+    substituteInPlace src/main.rs \
+      --replace-fail '    peers: Vec<Peer>,' '    peers: Vec<Peer>, #[serde(default)] relay_octet: Option<u8>,' \
+      --replace-fail '&format!("{}/32", peer_cfg.address),' '&match relay { Some(r) => format!("{}/32,{}/32", peer_cfg.address, r), None => format!("{}/32", peer_cfg.address) },' \
+      --replace-fail '            if let Some(peer) = self.peers.get_mut(&peer_cfg.pubkey) {' '            let relay = match (peer_cfg.address, daemon.config.relay_octet) { (IpAddr::V4(v), Some(o)) => { let mut b = v.octets(); b[2] = o; Some(IpAddr::from(b)) } _ => None }; if let Some(r) = relay { let direct = self.peers.get(&peer_cfg.pubkey).map_or(false, |p| now < p.last_seen + 150); let dst = format!("{}/32", r); let _ = Command::new("ip").args(["route", if direct { "replace" } else { "del" }, &dst[..], "dev", &daemon.config.interface[..], "table", "77"]).output(); } if let Some(peer) = self.peers.get_mut(&peer_cfg.pubkey) {'
+  ''; }); };
   trusted = lib.filterAttrs (_: p: p.trusted) keyed;
   set = xs: "{ ${lib.concatStringsSep ", " xs} }";
   # trusted sources: wg0 (direct, AllowedIPs pin each address to its key) and wg1 (relayed; only the hub could forge these)
@@ -77,8 +85,6 @@ in {
   config = lib.mkMerge [ (lib.mkIf (config.borealis.buildHost != null) {
     # every host substitutes its deploys from the build host's harmonia (options.nix), untrusted servers too
     borealis.mesh.peers.${config.borealis.buildHost}.openPorts = [ 5000 ];
-    # nix falls back to the relay when the direct path is down (off-LAN: no wg0 endpoint): nde, nsp, every substitution
-    borealis.buildHostCaches = lib.mkIf (config.borealis.buildHost != name) (lib.mkAfter [ "http://${config.borealis.buildHost}-relay:5000" ]);
   }) {
     assertions = [
       { assertion = cfg.peers ? ${name} && !me.mobile; message = "borealis.mesh.peers.${name} missing or mobile"; }
@@ -118,7 +124,7 @@ in {
         "50-wg0" = netdev "wg0" { ListenPort = port.mesh; } // {
           # keys + AllowedIPs here, endpoints from wgautomesh. It only sets AllowedIPs while (re)configuring a peer and
           # skips peers with a fresh handshake, so ones lost (networkd restart on deploy) would never come back
-          wireguardPeers = lib.mapAttrsToList (_: p: { PublicKey = p.pubkey; AllowedIPs = [ "${ip4 0 p}/32" ]; }) (removeAttrs hosts [ name ]);
+          wireguardPeers = lib.mapAttrsToList (_: p: { PublicKey = p.pubkey; AllowedIPs = [ "${ip4 0 p}/32" "${ip4 1 p}/32" ]; }) (removeAttrs hosts [ name ]);
         };
         "50-wg1" = netdev "wg1" ({ RouteTable = "off"; } // lib.optionalAttrs isHub { ListenPort = port.hub; }) // {
           wireguardPeers = if isHub then fromHub 1 others else toHub hub.endpoints.hub true [ "10.77.1.0/24" "fd77:1::/64" ]; # relayed sources only: the hub cannot pose as a wg0 address
@@ -128,7 +134,7 @@ in {
         };
       };
       networks = {
-        "50-wg0" = link "wg0" { address = [ "${ip4 0 me}/24" ]; };
+        "50-wg0" = link "wg0" { address = [ "${ip4 0 me}/24" ]; routingPolicyRules = [{ Table = 77; IncomingInterface = "lo"; Priority = 30000; }]; }; # wgautomesh's direct routes, local traffic only
         "50-wg1" = link "wg1" { address = addrs 1 me true; };
         "50-wgx" = link "wgx" (if isHub then {
           address = addrs 2 me true;
@@ -165,7 +171,11 @@ in {
     # exit on: wireguard's own udp replies arrive unmarked, so a strict reverse path check looks their source up
     # via wgx and drops them; loose only asks for any route back (no per-packet mark bookkeeping)
     networking.firewall.checkReversePath = lib.mkIf (!isHub && me.trusted) "loose"; # only exit users (trusted); the rest keep strict
+    # wg0 needs no reverse path check: WireGuard only accepts each peer's own AllowedIPs, and relay addresses arrive
+    # there while a direct link is up (the strict check would look them up via wg1)
+    networking.firewall.extraReversePathFilterRules = ''iifname "wg0" accept'';
 
+    nixpkgs.overlays = [ wgautomeshOverlay ];
     services.wgautomesh = {
       enable = true;
       logLevel = "warn"; # info logs every endpoint attempt
@@ -176,6 +186,7 @@ in {
         interface = "wg0";
         gossip_secret_file = "/run/credentials/wgautomesh.service/gossip_secret";
         lan_discovery = lanSide; # no LAN peers in a datacenter
+        relay_octet = 1; # patched in (above): 10.77.0.N -> relay 10.77.1.N, routed direct while connected
         peers = lib.mapAttrsToList (n: p: {
           inherit (p) pubkey;
           address = ip4 0 p;
@@ -187,7 +198,7 @@ in {
       wantedBy = [ "sys-subsystem-net-devices-wg0.device" ];
       bindsTo = wantedBy;
       after = wantedBy;
-      path = lib.mkForce [ wgBin ];
+      path = lib.mkForce [ wgBin pkgs.iproute2 ];
       # parses gossip from every peer with CAP_NET_ADMIN: sandboxed to sockets, netlink and the wg binary
       serviceConfig = {
         LoadCredential = [ "gossip_secret:${dir}/gossip" ];
@@ -257,18 +268,11 @@ in {
     # tunnelled hub: playit delivers wg1/wgx on loopback, so those ports stay shut on its LAN
     networking.firewall.allowedUDPPorts = [ port.mesh ] ++ lib.optionals (isHub && !tunnelled) [ port.hub port.exit ];
 
-    # names: <host> direct, <host>-relay through the hub, phones by name on the hub net
+    # names: <host> = its relay address, direct while wgautomesh sees a direct link (above), else through the hub
     networking.hosts = lib.zipAttrs (lib.flatten (lib.mapAttrsToList (n: p:
-      if p.mobile then [{ ${ip4 1 p} = n; }] else [{ ${ip4 0 p} = n; } { ${ip4 1 p} = "${n}-relay"; }]
+      [{ ${ip4 1 p} = n; }]
     ) others));
 
-    # `ssh <host>`: direct and relay raced, first to connect wins (mesh-connect.c); a master (fish.nix) then reuses it.
-    # x86_64 only: compiled on the build host, never under emulation for the Pis (they keep plain direct names)
-    programs.ssh.extraConfig = lib.mkIf pkgs.stdenv.hostPlatform.isx86_64 (lib.concatStrings (lib.mapAttrsToList (n: p: ''
-      Match host ${n}
-        ProxyCommand ${meshConnect}/bin/mesh-connect %p 10000 ${ip4 0 p} ${ip4 1 p}
-        ProxyUseFdpass yes
-    '') otherHosts) + "Match all\n");
 
     borealis.tailnet = [ "wg0" "wg1" ];
     services.openssh = {
