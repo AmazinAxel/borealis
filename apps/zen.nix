@@ -36,6 +36,10 @@ in {
         settings = { # Other settings are managed by Mozilla settings sync
           "mousewheel.min_line_scroll_amount" = 50;
 
+          # DoH first: HTTPS records enable ECH (encrypted SNI); falls back to resolved, so captive portals still load
+          "network.trr.mode" = 2;
+          "network.trr.uri" = "https://mozilla.cloudflare-dns.com/dns-query";
+
           # middle mouse fixes
           "middlemouse.paste" = false;
           "middlemouse.contentLoadURL" = false;

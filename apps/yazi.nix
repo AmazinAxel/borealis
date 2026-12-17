@@ -16,7 +16,13 @@ in {
       # moving to another file kept blanking the preview for a frame (a flicker while scrolling): text previews keep the old one until theirs lands
       # which-key popup: columns that fit the width, keys padded to the longest, square border (as full-border)
       # sixel: erase + draw of a preview image in one synchronized update, not two bare writes (gaps, half images)
-      yazi-unwrapped = pkgs.yazi-unwrapped.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./yazi-keep-preview.patch ./yazi-which-fit.patch ./yazi-sixel-sync.patch ]; });
+      # every built-in border (input, confirm, pick, help, tasks, notify, spot, ui.Border) square, not rounded
+      yazi-unwrapped = pkgs.yazi-unwrapped.overrideAttrs (o: {
+        patches = (o.patches or [ ]) ++ [ ./yazi-keep-preview.patch ./yazi-which-fit.patch ./yazi-sixel-sync.patch ];
+        postPatch = (o.postPatch or "") + ''
+          find . -name '*.rs' -exec sed -i s/BorderType::Rounded/BorderType::Plain/g {} +
+        '';
+      });
     };
     plugins = {
       ouch = pkgs.yaziPlugins.ouch;
@@ -74,7 +80,7 @@ in {
       { on = "C"; run = "plugin ouch"; desc = "Compress"; }
       { on = "l"; run = "plugin smart-enter"; desc = "Enter dir or open file"; }
       { on = "<Enter>"; run = "plugin smart-enter"; desc = "Enter dir or open file"; }
-      { on = "p"; run = "plugin smart-paste"; desc = "Paste into the hovered dir"; }
+      { on = "P"; run = "plugin smart-paste"; desc = "Paste into the hovered dir"; } # p: plain paste into cwd
       { on = "T"; run = "plugin toggle-pane max-preview"; desc = "Maximize preview"; }
       { on = "<C-p>"; run = "plugin toggle-pane min-preview"; desc = "Hide preview"; }
       { on = [ "c" "m" ]; run = "plugin chmod"; desc = "Chmod selected"; }

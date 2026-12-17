@@ -1,6 +1,6 @@
 { config, pkgs, lib, ... }: {
   # Servers: smallest closure for fast remote deploys, plus hardening with a small speed cost
-  imports = [ ./slim.nix ];
+  imports = [ ./slim.nix ../apps/dns-strict.nix ];
   system.forbiddenDependenciesRegexes = [ "perl" ]; # fail the build if perl sneaks back in (desktop apps need it)
   # su's X11 cookie forwarding: xauth and the X11 libraries on a server without X
   systemd.suppressedSystemUnits = [ "systemd-backlight@.service" ]; # no screen: no brightness to restore
