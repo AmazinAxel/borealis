@@ -1,6 +1,15 @@
 { config, lib, pkgs, ... }: let
   nord = (import ../nord.nix).hex;
   hosts = config.borealis.yaziHosts;
+  # clipboard media -> clip-<time>.<ext> in $1 (the cwd when $1 isn't a dir); non-media clipboard: no-op
+  pasteMedia = pkgs.writeShellScript "yazi-paste-media" ''
+    PATH=${lib.makeBinPath (with pkgs; [ wl-clipboard coreutils gnugrep ])}
+    dir=''${1:-.}; [ -d "$dir" ] || dir=.
+    type=$(wl-paste -l 2>/dev/null | grep -m1 -E '^(image|video|audio)/') || exit 0
+    ext=''${type#*/}; ext=''${ext%%;*}; ext=''${ext#x-}
+    case $ext in jpeg) ext=jpg ;; svg+xml) ext=svg ;; quicktime) ext=mov ;; mpeg) ext=mp3 ;; esac
+    wl-paste -n -t "$type" > "$dir/clip-$(date +%Y%m%d-%H%M%S).$ext"
+  '';
 in {
   # remote file management over ssh: yazi's own sftp (no FUSE mount, no daemon), keys from the ssh agent
   options.borealis.yaziHosts = lib.mkOption {
@@ -28,7 +37,7 @@ in {
       ouch = pkgs.yaziPlugins.ouch;
       mime-ext = pkgs.yaziPlugins.mime-ext; # mime from the extension, no file(1) per dir: listings + previews without the extra frame
       smart-enter = pkgs.yaziPlugins.smart-enter; # l/Enter: open a file or enter a dir
-      smart-paste = pkgs.yaziPlugins.smart-paste; # p: into the hovered dir
+      smart-paste = pkgs.yaziPlugins.smart-paste; # p: into the hovered dir, else the cwd
       toggle-pane = pkgs.yaziPlugins.toggle-pane;
       inherit (pkgs.yaziPlugins) chmod compress full-border git mount smart-filter vcs-files zoom;
       visual-pivot = "${pkgs.yaziPlugins.chmod.src}/visual-pivot.yazi"; # unpackaged: same yazi-rs/plugins checkout as the rest
@@ -80,7 +89,7 @@ in {
       { on = "C"; run = "plugin ouch"; desc = "Compress"; }
       { on = "l"; run = "plugin smart-enter"; desc = "Enter dir or open file"; }
       { on = "<Enter>"; run = "plugin smart-enter"; desc = "Enter dir or open file"; }
-      { on = "P"; run = "plugin smart-paste"; desc = "Paste into the hovered dir"; } # p: plain paste into cwd
+      { on = "p"; run = "plugin smart-paste"; desc = "Paste (into the hovered dir, else here)"; }
       { on = "T"; run = "plugin toggle-pane max-preview"; desc = "Maximize preview"; }
       { on = "<C-p>"; run = "plugin toggle-pane min-preview"; desc = "Hide preview"; }
       { on = [ "c" "m" ]; run = "plugin chmod"; desc = "Chmod selected"; }
@@ -96,6 +105,8 @@ in {
       { on = "-"; run = "plugin zoom -1"; desc = "Zoom out"; }
       { on = [ "t" "t" ]; run = "plugin smart-tab"; desc = "New tab in the hovered dir"; }
       { on = [ "g" "r" ]; run = ''shell -- ya emit cd "$(git rev-parse --show-toplevel)"''; desc = "Git root"; }
+      # C-v: the clipboard's image/video/audio as a new file in the hovered dir, else the cwd (nothing if it holds no media)
+      { on = "<C-v>"; run = "shell -- ${pasteMedia} %h"; desc = "Paste clipboard media (into the hovered dir, else here)"; }
       # y also puts the selected files on the clipboard, pasteable into GUI apps
       { on = "y"; run = [ ''shell -- for path in %s; do echo "file://$path"; done | wl-copy -t text/uri-list'' "yank" ]; desc = "Yank + clipboard"; }
     ] ++ map (n: { on = toString n; run = "plugin smart-switch ${toString (n - 1)}"; desc = "Tab ${toString n}"; }) (lib.range 1 9);
