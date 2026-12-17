@@ -192,7 +192,11 @@ in {
           command = "${sway}";
           inherit user;
         };
-        default_session.command = "${pkgs.greetd}/bin/agreety --cmd ${sway}"; # after logout
+        # no logout/greeter: if sway ever exits, restart greetd so initial_session autologins again (class=user)
+        default_session = {
+          command = "${config.systemd.package}/bin/systemctl restart greetd";
+          user = "root";
+        };
       };
     };
   };
