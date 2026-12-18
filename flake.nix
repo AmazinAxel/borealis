@@ -91,7 +91,7 @@
       headless = keyed "headless" [ ./modules/headless.nix ]; # servers: minimal closure + hardening, included in pi
       tmpfs-root = keyed "tmpfs-root" [ ./modules/tmpfs-root.nix ];
     } // lib.mapAttrs' (file: _: let app = lib.removeSuffix ".nix" file; in # opt-in apps
-      # hm (keyed, so imported once) only for apps that configure through it: tmux, tailscale, mesh... keep servers HM-less
+      # hm (keyed, so imported once) only for apps that configure through it: tmux, mesh... keep servers HM-less
       lib.nameValuePair app (keyed app (lib.optional (lib.hasInfix "home-manager.users" (builtins.readFile ./apps/${file})) hm ++ [ ./apps/${file} ]))
     ) (lib.filterAttrs (file: _: lib.hasSuffix ".nix" file) (builtins.readDir ./apps)); # skip sources next to their app (m.c)
 

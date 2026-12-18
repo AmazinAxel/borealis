@@ -1,5 +1,5 @@
 { lib, config, pkgs, ... }: let
-  # Kernel WireGuard instead of tailscaled. Three interfaces, one key per host:
+  # Kernel WireGuard mesh. Three interfaces, one key per host:
   #   wg0 mesh:  direct p2p between NixOS hosts. wgautomesh gossips the endpoints each peer sees
   #              (the hub sees everyone's public address, so NATed peers punch through) and finds LAN peers.
   #   wg1 hub:   every host and phone to the hub, which forwards between them. Always up: `<host>` (its wg1 address)
@@ -249,7 +249,7 @@ in {
       ''iifname "wg1" oifname "wg1" ip6 daddr ${ip6 1 p} tcp dport ${tcpSet p.openPorts} accept''
     ]) hosts)));
     # every host: new connections in over the mesh only from trusted peers, bar gossip and this host's openPorts.
-    # Its own table before the NixOS firewall, so ports later opened on borealis.tailnet stay trusted-only.
+    # Its own table before the NixOS firewall, so ports later opened on borealis.meshInterfaces stay trusted-only.
     # Untrusted peers' replies to connections we opened ride conntrack
     networking.nftables.tables.mesh-trust = {
       family = "inet";
@@ -275,7 +275,7 @@ in {
     ) others));
 
 
-    borealis.tailnet = [ "wg0" "wg1" ];
+    borealis.meshInterfaces = [ "wg0" "wg1" ];
     services.openssh = {
       openFirewall = false;
       # trusted peers only, by address: a second gate behind the mesh-trust table (whole ranges until any key exists)
@@ -339,7 +339,7 @@ in {
     # mesh-provision <host> <root>: new host, before its first boot. <root> is its /persist mounted here (pi-flash's
     # card, nixos-anywhere's --extra-files dir). Makes its key there (wireguard-key.service then skips), copies the
     # gossip secret, records the public key and redeploys every other enrolled host: it joins the mesh as it boots,
-    # no ssh to it first (no Tailscale needed, no trust on first use)
+    # no ssh to it first (no trust on first use)
     environment.etc."fish/functions/mesh-provision.fish".text = ''
       function mesh-provision --description 'make a new host mesh key on its /persist before first boot'
         set -l kf (mktemp); ${pull}; or return # the build host's copy: nde builds its checkout
