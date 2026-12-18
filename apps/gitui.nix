@@ -1,6 +1,27 @@
 { config, lib, pkgs, ... }: let
   nord = (import ../nord.nix).hex;
   c = v: ''Some("${v}")'';
+  # https logins in pass (gpg-encrypted, synced with the store) instead of a plaintext file: entry git/<host>, the token
+  # on its first line, "username: <name>" on another. get answers from it (pinentry if the agent is locked); store
+  # saves a login only when it differs; erase does nothing (one refused push shouldn't delete a token)
+  passHelper = pkgs.writeShellScript "git-credential-pass" ''
+    declare -A in
+    while IFS= read -r l && [[ $l ]]; do in[''${l%%=*}]=''${l#*=}; done
+    h=''${in[host]:-}
+    [[ ''${in[protocol]:-} == https && $h =~ ^[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]+)?$ ]] || exit 0 # a host is never a path into the store
+    e=git/$h
+    case $1 in
+      get)
+        out=$(${pkgs.pass}/bin/pass show "$e" 2>/dev/null) || exit 0
+        { read -r pw; u=""; while read -r l; do [[ $l == username:* ]] && u=''${l#username:}; done; } <<<"$out"
+        [[ ''${u# } ]] && printf 'username=%s\n' "''${u# }"
+        printf 'password=%s\n' "$pw" ;;
+      store)
+        cur=$(${pkgs.pass}/bin/pass show "$e" 2>/dev/null)
+        [[ ''${in[password]:-} && ''${cur%%$'\n'*} != "''${in[password]}" ]] || exit 0
+        printf '%s\nusername: %s\n' "''${in[password]}" "''${in[username]:-}" | ${pkgs.pass}/bin/pass insert -m -f "$e" >/dev/null ;;
+    esac
+  '';
 in {
   # git itself lives here, not on every host: servers can't reach private repos (a host that needs git brings its own)
   programs.git = {
@@ -8,7 +29,9 @@ in {
     package = pkgs.gitMinimal;
     config = {
       init.defaultBranch = "main";
-      credential.helper = "store --file=${config.users.users.${config.borealis.user}.home}/.local/share/git/credentials";
+      # desktops (gpg-agent, pass): pass; elsewhere (a build host, no secret store) the plaintext file, 0600
+      credential.helper = if config.programs.gnupg.agent.enable then "${passHelper}"
+        else "store --file=${config.users.users.${config.borealis.user}.home}/.local/share/git/credentials";
       push.autoSetupRemote = true;
       rebase.autoStash = true; # glr, gsy, nde -u, projects-sync: a dirty tree is stashed around the rebase instead of aborting it
     };
