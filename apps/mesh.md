@@ -65,6 +65,8 @@ to every other host before their `nde -s`, which adds the peer (a new peer's key
 
 ## A host that missed the rollout
 It still runs without keys and the rest refuse it. On a trusted desktop on the same LAN:
-`sudo wg set wg0 peer <its public key> preshared-key /dev/null` (this desktop talks to it without a key for now),
-`mesh-psk push <host>`, `nde -r <host>`, then `sudo systemctl restart systemd-networkd` here to load the key back.
+`sudo wg set wg0 peer <its public key> preshared-key /dev/null` (this desktop talks to it without a key for now).
+nde copies the closure from the build host over the mesh, so run the same `wg set` on the build host too.
+Then `mesh-psk push <host>`, `nde -r <host>`, and `sudo systemctl restart systemd-networkd` on this desktop and the
+build host to load their keys back.
 A server off the LAN: deploy it over its out-of-mesh path (provider console or Cloudflare Access ssh).
