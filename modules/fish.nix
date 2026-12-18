@@ -115,6 +115,11 @@ in {
         end
         set -l ref
         test -f $git/HEAD; and read -d / ref ref branch < $git/HEAD # ref: refs/heads/<branch>; detached: a bare hash
+        # names from the repo (its dirs, HEAD) may hold terminal escapes: drop control characters, as below
+        if string match -qr '[[:cntrl:]]' -- "$dir$branch"
+          set dir (string replace -ra '[[:cntrl:]]' "" -- $dir)
+          set branch (string replace -ra '[[:cntrl:]]' "" -- $branch)
+        end
       else if set -q fish_prompt_pwd_dir_length
         set dir (prompt_pwd -D 4)
       else # prompt_pwd -D 4, from the dirs above: ~ for $HOME, no control characters, all but the last 4 dirs cut to 1 char
