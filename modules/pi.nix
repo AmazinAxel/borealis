@@ -4,8 +4,8 @@
   # FIRMWARE/nixos/ (nixos-raspberrypi "kernel" bootloader). Kernel is nixpkgs' mainline one: cached, no arm builds.
   # SD card: FIRMWARE (1G FAT, /boot/firmware, mounted only while a deploy writes it) + NIXOS_SD (ext4, /persist).
   # New card: nix build .#nixosConfigurations.<host>.config.system.build.piImage, flash, then write the secrets onto
-  # NIXOS_SD (= /persist) before first boot, root-only: var/lib/iwd/<ssid>.psk, the mesh key (mesh-provision), with
-  # the tailscale app secrets/tailscale-key (one-off, pre-approved), and any state to keep (etc/ssh host keys, var/lib/...).
+  # NIXOS_SD (= /persist) before first boot, root-only: var/lib/iwd/<ssid>.psk, the mesh key (mesh-provision), and any
+  # state to keep (etc/ssh host keys, var/lib/{wireguard,nixos}).
   rpi = config.boot.loader.raspberry-pi;
   outer = config;
   boards = { # mainline device tree -> the name the firmware loads for that board; fw: the boot firmware it can load
@@ -105,12 +105,6 @@ in {
   };
   hardware.firmware = [ pkgs.raspberrypiWirelessFirmware ]; # needed for wifi to work
   hardware.wirelessRegulatoryDatabase = true; # "failed to load regulatory.db"
-
-  # tailscale app only: first boot joins the tailnet with a one-off key from the card; skipped once logged in or without it
-  services.tailscale.authKeyFile = lib.mkIf config.services.tailscale.enable "/persist/secrets/tailscale-key";
-  systemd.services.tailscaled-autoconnect = lib.mkIf config.services.tailscale.enable { # else this alone is a bare unit
-    unitConfig.ConditionPathExists = config.services.tailscale.authKeyFile;
-  };
 
   # no RTC: keep the last known time across power cuts, so the clock never starts before the last shutdown
   environment.persistence."/persist".directories = [ "/var/lib/systemd/timesync" ];

@@ -5,11 +5,11 @@
       type = lib.types.str;
       default = "/home/${config.borealis.user}/Projects/flake";
     };
-    tailnet = lib.mkOption { # private overlay interfaces (tailscale, wireguard mesh): ssh and tailnet-only services open here
+    meshInterfaces = lib.mkOption { # the mesh's wireguard interfaces: ssh and mesh-only services open here
       type = lib.types.listOf lib.types.str;
       default = [ ];
     };
-    buildHostCaches = lib.mkOption { # the build host's harmonia, by each path to it (the mesh adds its relay): nix tries them in order
+    buildHostCaches = lib.mkOption { # the build host's harmonia: nix tries them in order
       type = lib.types.listOf lib.types.str;
       default = [ ];
     };
@@ -29,7 +29,7 @@
       # rooted host builds (gcroots/hosts) also keep their build-time deps already here (toolchains, vendored crates,
       # sources): a changed local package rebuilds without refetching them; dropped once no root needs them
       nix.settings.keep-outputs = true;
-      networking.firewall.interfaces = lib.genAttrs config.borealis.tailnet (_: { allowedTCPPorts = [ 5000 ]; });
+      networking.firewall.interfaces = lib.genAttrs config.borealis.meshInterfaces (_: { allowedTCPPorts = [ 5000 ]; });
     })
     (lib.mkIf (config.borealis.buildHost != config.networking.hostName) {
       borealis.buildHostCaches = lib.mkBefore [ "http://${config.borealis.buildHost}:5000" ];

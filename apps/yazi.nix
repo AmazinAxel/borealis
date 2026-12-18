@@ -13,7 +13,7 @@
 in {
   # remote file management over ssh: yazi's own sftp (no FUSE mount, no daemon), keys from the ssh agent
   options.borealis.yaziHosts = lib.mkOption {
-    type = lib.types.attrsOf lib.types.str; # key -> ssh host reachable by name (tailnet), logged into as borealis.user
+    type = lib.types.attrsOf lib.types.str; # key -> ssh host reachable by name (mesh), logged into as borealis.user
     example = { p = "permabox"; };
     default = { };
   };
