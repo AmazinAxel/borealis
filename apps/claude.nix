@@ -20,9 +20,13 @@
       # git only fails without a .git from $dir up to / (and no GIT_DIR), so don't start it then;
       # a symlink on the way stops the walk (git looks up the real path), as does a relative $dir
       # exec: a redirect inside $( ) otherwise costs bash an extra fork
+      # only under ~/Projects: a repo's own .git/config outranks any other config, and an extracted archive's can name
+      # a program for git to run (core.fsmonitor; clean filters, which -c can't switch off by name) on a plain diff
       add=0 del=0 st="" g=$dir
-      while [[ $g == /* && ! -e $g/.git && ! -L $g ]]; do g=''${g%/*}; done
-      if [[ $g || -e /.git || ''${GIT_DIR:-} ]]; then st=$(exec git -C "$dir" diff --shortstat HEAD 2>/dev/null) || true; fi
+      if [[ $dir == "$HOME"/Projects/* ]]; then
+        while [[ $g == /* && ! -e $g/.git && ! -L $g ]]; do g=''${g%/*}; done
+        if [[ $g || ''${GIT_DIR:-} ]]; then st=$(exec git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$dir" diff --shortstat HEAD 2>/dev/null) || true; fi
+      fi
       [[ $st =~ ([0-9]+)\ ins ]] && add=''${BASH_REMATCH[1]}
       [[ $st =~ ([0-9]+)\ del ]] && del=''${BASH_REMATCH[1]}
 
