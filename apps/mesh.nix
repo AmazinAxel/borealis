@@ -9,6 +9,10 @@
   # (desktops) once it runs: it deploys the host if keyless, copies the gossip secret
   # (/var/lib/wireguard/gossip, root 0600; made on the first run) to the host if missing, writes its public key into
   # <borealis.flake>/mesh-keys.json (read via keysFile) and redeploys every enrolled host live.
+  # presharedKeys: a WireGuard preshared key per pair, mixed into each handshake on top of X25519, so traffic recorded
+  # today stays sealed against a future quantum computer (ChaCha20-Poly1305 itself already is). Free at runtime: only the
+  # handshake hashes it in. Each pair's key = sha256(epoch, gossip secret, both public keys), so no keys to hand out;
+  # anyone holding the gossip secret (every host) can derive them all: they guard recorded traffic, not a hacked host.
   cfg = config.borealis.mesh;
   name = config.networking.hostName;
   # mesh-keys.json applied here, not as option definitions: a key for a host with no peers entry (typo, removed host)
@@ -27,6 +31,17 @@
   ip6 = net: p: "fd77:${toString net}::${toString p.id}";
   dir = "/var/lib/wireguard";
   key = "${dir}/key";
+  pskDir = "/run/wireguard-psk"; # one file per peer, written at boot from the gossip secret (wireguard-psk.service)
+  psk = n: lib.optionalAttrs (cfg.presharedKeys != null) { PresharedKeyFile = "${pskDir}/${n}"; };
+  # mesh-psk <seed file> <pubkey> <pubkey>: that pair's preshared key; same on both ends (keys sorted, C collation)
+  meshPsk = pkgs.writeShellScriptBin "mesh-psk" ''
+    set -eu
+    export LC_ALL=C PATH=${pkgs.coreutils}/bin
+    seed=$(head -n1 "$1")
+    test -n "$seed"
+    { read -r a; read -r b; } < <(printf '%s\n' "$2" "$3" | sort)
+    printf 'borealis-mesh-psk-%s\n%s\n%s\n%s\n' ${toString cfg.presharedKeys} "$seed" "$a" "$b" | sha256sum | cut -c1-64 | tr a-f A-F | basenc --base16 -d | base64
+  '';
   networkctl = "${config.systemd.package}/bin/networkctl";
   mark = 51820; # wireguard's own udp: skips the exit route
   port = { mesh = 51820; hub = 51821; exit = 51822; };
@@ -37,8 +52,8 @@
   addrs = net: p: subnet: [ "${ip4 net p}/${if subnet then "24" else "32"}" "${ip6 net p}/${if subnet then "64" else "128"}" ];
   # keepalive holds the NAT open so the hub reaches back in (relay, phones); the exit only carries replies. none until the hub has a key
   toHub = ep: keepalive: allowed: lib.optional (hub.pubkey != null && ep != null)
-    ({ PublicKey = hub.pubkey; Endpoint = ep; AllowedIPs = allowed; } // lib.optionalAttrs keepalive { PersistentKeepalive = 25; });
-  fromHub = net: peers: lib.mapAttrsToList (_: p: { PublicKey = p.pubkey; AllowedIPs = addrs net p false; }) peers;
+    ({ PublicKey = hub.pubkey; Endpoint = ep; AllowedIPs = allowed; } // psk cfg.hub // lib.optionalAttrs keepalive { PersistentKeepalive = 25; });
+  fromHub = net: peers: lib.mapAttrsToList (n: p: { PublicKey = p.pubkey; AllowedIPs = addrs net p false; } // psk n) peers;
   link = n: extra: { matchConfig.Name = n; linkConfig.RequiredForOnline = "no"; } // extra;
   # the bare wg binary: wireguard-tools wraps both tools in a PATH of iptables, iproute2, openresolv and procps (110 MiB)
   wgBin = pkgs.runCommand "wg-${pkgs.wireguard-tools.version}" { disallowedReferences = [ pkgs.wireguard-tools ]; } "install -Dm555 ${pkgs.wireguard-tools}/bin/.wg-wrapped $out/bin/wg";
@@ -69,6 +84,9 @@ in {
     hub = mkOption { type = types.str; }; # peer reachable from anywhere (public address or UDP tunnel): relay, exit node
     externalInterface = mkOption { type = types.nullOr types.str; default = null; }; # hub's uplink for exit NAT
     keysFile = mkOption { type = types.nullOr types.path; default = null; }; # { host = pubkey; } written by mesh-enroll: set ./mesh-keys.json at the flake root
+    # null: off. A number turns them on (every host at once: a pair with a key on one end only can't handshake);
+    # bump it, then deploy every host together, to apply a rotated gossip secret (wireguard-psk reads it at start only)
+    presharedKeys = mkOption { type = types.nullOr types.ints.positive; default = null; };
     peers = mkOption {
       type = types.attrsOf (types.submodule ({ config, ... }: {
         options = {
@@ -124,6 +142,41 @@ in {
     };
     environment.persistence."/persist".directories = [{ directory = dir; group = "systemd-network"; mode = "0751"; }];
     environment.systemPackages = [ wgBin ]; # `sudo wg show`, the runbooks' `wg set`
+
+    # preshared keys into ${pskDir} (tmpfs: never on disk) before networkd reads the netdevs. A peer whose file is missing
+    # is left out of its netdev, so a host without the gossip secret drops off the mesh (fails closed)
+    systemd.services.wireguard-psk = lib.mkIf (cfg.presharedKeys != null) {
+      description = "Mesh WireGuard preshared keys";
+      wantedBy = [ "systemd-networkd.service" ];
+      before = [ "systemd-networkd.service" ];
+      unitConfig = {
+        DefaultDependencies = false; # networkd starts early, without basic.target
+        RequiresMountsFor = [ dir ];
+        ConditionPathExists = "${dir}/gossip"; # mesh-enroll starts it once the secret arrives
+      };
+      serviceConfig = { Type = "oneshot"; RemainAfterExit = true; };
+      script = let
+        peerSet = if isHub then others else otherHosts; # the hub peers with phones too, the rest with hosts (the hub among them)
+      in ''
+        umask 027
+        install -d -m 0750 -g systemd-network ${pskDir}
+        changed=
+        put() { # peer name, its public key
+          new=$(${meshPsk}/bin/mesh-psk ${dir}/gossip ${toString me.pubkey} "$2")
+          if [ "$(cat "${pskDir}/$1" 2>/dev/null || true)" != "$new" ]; then
+            printf '%s\n' "$new" > "${pskDir}/.$1"; chgrp systemd-network "${pskDir}/.$1"; mv "${pskDir}/.$1" "${pskDir}/$1"; changed=1
+          fi
+        }
+        ${lib.optionalString (me.pubkey != null) (lib.concatStrings (lib.mapAttrsToList (n: p: "put ${n} ${p.pubkey}\n") peerSet))}
+        for f in ${pskDir}/*; do # removed peers (or no key of our own yet)
+          [ -e "$f" ] || continue
+          case "''${f##*/}" in ${lib.concatStringsSep "|" ([ "\"\"" ] ++ lib.optionals (me.pubkey != null) (lib.attrNames peerSet))}) ;; *) rm -f "$f"; changed=1 ;; esac
+        done
+        # a live change (first switch, new peer, bumped epoch): networkd reads key files only on restart (a reload skips
+        # unchanged .netdev files, and peers whose file was missing at the reload are gone). Not at boot: it isn't up yet
+        if [ -n "$changed" ] && systemctl is-active -q systemd-networkd; then systemctl --no-block restart systemd-networkd; fi
+      '';
+    };
     systemd.tmpfiles.rules = [ "z ${dir} 0751 - systemd-network -" "z ${key}.pub 0644 - - -" ]; # hosts keyed before 0751
 
     systemd.network = {
@@ -131,7 +184,7 @@ in {
         "50-wg0" = netdev "wg0" { ListenPort = port.mesh; } // {
           # keys + AllowedIPs here, endpoints from wgautomesh. It only sets AllowedIPs while (re)configuring a peer and
           # skips peers with a fresh handshake, so ones lost (networkd restart on deploy) would never come back
-          wireguardPeers = lib.mapAttrsToList (_: p: { PublicKey = p.pubkey; AllowedIPs = [ "${ip4 0 p}/32" "${ip4 1 p}/32" ]; }) (removeAttrs hosts [ name ]);
+          wireguardPeers = lib.mapAttrsToList (n: p: { PublicKey = p.pubkey; AllowedIPs = [ "${ip4 0 p}/32" "${ip4 1 p}/32" ]; } // psk n) (removeAttrs hosts [ name ]);
         };
         "50-wg1" = netdev "wg1" ({ RouteTable = "off"; } // lib.optionalAttrs isHub { ListenPort = port.hub; }) // {
           wireguardPeers = if isHub then fromHub 1 others else toHub hub.endpoints.hub true [ "10.77.1.0/24" "fd77:1::/64" ]; # relayed sources only: the hub cannot pose as a wg0 address
@@ -303,13 +356,13 @@ in {
     sshBh = "ssh ${config.borealis.user}@${bh}";
     pull = if remote then "${sshBh} \"cat ${keys} 2>/dev/null; or echo '{}'\" > $kf" else "begin; cat ${keys} 2>/dev/null; or echo '{}'; end > $kf";
     # the gossip secret is made once, for an empty mesh: a host without it in a keyed mesh would split it in two
-    gossip = "sudo test -e ${dir}/gossip; or begin; test (${jq} length $kf) = 0; or begin; echo 'no gossip secret on ${name} but the mesh has keys: run mesh-enroll ${name} from a host that has it' >&2; return 1; end; sudo sh -c 'umask 077; head -c32 /dev/urandom | base64 > ${dir}/gossip'; end; or return";
+    gossip = "sudo test -e ${dir}/gossip; or begin; test (${jq} length $kf) = 0; or begin; echo 'no gossip secret on ${name} but the mesh has keys: run mesh-enroll ${name} from a host that has it' >&2; return 1; end; sudo sh -c 'umask 077; head -c32 /dev/urandom | base64 > ${dir}/gossip && { systemctl start wireguard-psk 2>/dev/null; true; }'; end; or return";
     push = if remote then "${sshBh} \"cat > ${keys}.new; and mv ${keys}.new ${keys}; and git -C ${config.borealis.flake} add -N mesh-keys.json\" < $kf${commitNote}" else "install -m 644 $kf ${keys}; and git -C ${config.borealis.flake} add -N mesh-keys.json${commitNote}";
     commitNote = "; and echo \"mesh-keys.json changed in ${toString bh}:${config.borealis.flake}: commit it there (sys-sync skips a dirty build host tree)\" >&2";
     hostNames = toString (lib.attrNames (lib.filterAttrs (_: p: !p.mobile) cfg.peers));
     mobileNames = toString (lib.attrNames (lib.filterAttrs (_: p: p.mobile) cfg.peers));
     gid = toString config.ids.gids.systemd-network;
-    install = "sudo sh -c 'install -m 600 -o root -g root \\\"\\$1\\\" ${dir}/gossip && rm \\\"\\$1\\\"; systemctl restart wgautomesh 2>/dev/null; true' sh \\\"\\$XDG_RUNTIME_DIR/mesh-gossip\\\"";
+    install = "sudo sh -c 'install -m 600 -o root -g root \\\"\\$1\\\" ${dir}/gossip && rm \\\"\\$1\\\"; systemctl restart wgautomesh 2>/dev/null; systemctl start wireguard-psk 2>/dev/null; true' sh \\\"\\$XDG_RUNTIME_DIR/mesh-gossip\\\"";
   in {
     environment.etc."fish/functions/mesh-enroll.fish".text = ''
       function mesh-enroll --description 'copy the mesh gossip secret, collect public keys, redeploy'
@@ -381,13 +434,14 @@ in {
           else ''
         set -l kf (mktemp); ${pull}; or return
         set -l priv (${wgBin}/bin/wg genkey); set -l pub (printf '%s\n' $priv | ${wgBin}/bin/wg pubkey)
+        ${lib.optionalString (cfg.presharedKeys != null) ''set -l psk (sudo ${meshPsk}/bin/mesh-psk ${dir}/gossip $pub ${hub.pubkey}); or begin; echo "no gossip secret here: run mesh-phone on a host that has it" >&2; return 1; end''}
         ${jq} --arg h $h --arg k $pub '.[$h] = $k' $kf > $kf.new; and mv $kf.new $kf; or return
         ${push}; or return
         rm -f $kf
         printf '%s\n' "[Interface]" "PrivateKey = $priv" "Address = 10.77.1.$id/32, fd77:1::$id/128" ${lib.optionalString tunnelled ''"MTU = 1280"''} \
-          "[Peer]" "PublicKey = ${hub.pubkey}" "Endpoint = ${hub.endpoints.hub}" "AllowedIPs = 10.77.1.0/24, fd77:1::/64" "PersistentKeepalive = 25" \
+          "[Peer]" "PublicKey = ${hub.pubkey}" ${lib.optionalString (cfg.presharedKeys != null) ''"PresharedKey = $psk"''} "Endpoint = ${hub.endpoints.hub}" "AllowedIPs = 10.77.1.0/24, fd77:1::/64" "PersistentKeepalive = 25" \
           | ${pkgs.qrencode}/bin/qrencode -t ansiutf8
-        set -e priv
+        set -e priv psk
         read -P "scan it in the WireGuard app, then press enter: " -l ok
         clear; printf '\e[3J'; set -q TMUX; and tmux clear-history # the key stays out of the scrollback
         echo "redeploying the hub..." >&2
