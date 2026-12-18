@@ -10,9 +10,12 @@ in {
 
   # Cachy kernel
   nixpkgs.overlays = [ borealis.nix-cachyos-kernel.overlays.pinned (final: prev: {
-    pass = prev.pass.override { git = final.gitMinimal; x11Support = false; }; # full git: +78M perl modules, docs
+    # full git: +78M perl modules, docs. GnuPG 2.5 (gnupg.package below): decrypts the store's ML-KEM subkey
+    pass = prev.pass.override { git = final.gitMinimal; x11Support = false; gnupg = final.gnupg_25_experimental; };
   }) ];
-  nix.settings = { # cachyos kernel cache, desktops only
+  # cachyos kernel cache, desktops only. Accepted risk: lantian (one person's cache) signs the kernel, the alternative is
+  # building it on every bump
+  nix.settings = {
     extra-substituters = [ "https://cache.lantian.pub/lantian" ];
     extra-trusted-public-keys = [ "lantian:WVGO7vsRMSEN+h7Lp7kv6SAmrkEXgUGbbXm7jMDjBuQ=" ];
   };
@@ -127,6 +130,11 @@ in {
         [ { settings = lib.mapAttrs (_: lib.mapAttrs (_: int32)) config.home-manager.users.${user}.dconf.settings; } ];
     };
     gpu-screen-recorder.enable = true; # Clipping & recording software
+    # 2.5: post-quantum (ML-KEM-768 + X25519) encryption subkeys, so a pass store recorded today can't be opened by a future
+    # quantum computer. Only gpg, the agent and pass use it (no rebuild of everything else that links gnupg). Decrypting is
+    # about as fast as X25519. Add the subkey: gpg --compliance=gnupg --quick-add-key <fpr> ky768_cv25519 encr, then
+    # `pass init <id>` re-encrypts the store to it. 2.4 (and phone apps) can't read those files
+    gnupg.package = pkgs.gnupg_25_experimental;
     gnupg.agent = { # passff unlocks: flurry asks in a dimmed modal (pinentry-flurry forwards to the running shell)
       enable = true;
       pinentryPackage = null;
