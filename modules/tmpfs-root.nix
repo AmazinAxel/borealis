@@ -2,7 +2,14 @@
   inherit (config.borealis) user;
 in {
   # / is tmpfs, state lives on /persist (impermanence)
-  environment.systemPackages = [ (pkgs.writers.writeFishBin "persist-prune" (builtins.readFile ../scripts/persist-prune.fish)) ];
+  options.borealis.persistKeep = lib.mkOption {
+    type = lib.types.listOf lib.types.str;
+    default = [ ];
+    description = "Paths relative to /persist that are read in place (not bind-mounted) and persist-prune must keep.";
+  };
+
+  config = {
+  environment.systemPackages = [ (pkgs.writers.writeFishBin "persist-prune" ("set -g __pp_extra ${lib.escapeShellArgs config.borealis.persistKeep}\n" + builtins.readFile ../scripts/persist-prune.fish)) ];
 
   fileSystems."/" = {
     device = "none";
@@ -57,5 +64,6 @@ in {
       ".local/share/git" # github login
       { directory = ".ssh"; mode = "0700"; } # ssh keys, on every impermanent host
     ];
+  };
   };
 }
