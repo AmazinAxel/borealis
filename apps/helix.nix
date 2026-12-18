@@ -18,6 +18,7 @@
 in {
   programs.git.config.core.editor = "hx";
   environment.variables.EDITOR = "hx"; # system level: HM session vars only reach fish through HM fish, which is off
+  environment.persistence."/persist".users.${user}.directories = [ ".local/share/helix/workspace_trust" ]; # trust grants survive reboots
   programs.fish.shellFunctions.h.body = "__cdp_arg $argv[1]; or return; hx .";
   programs.fish.interactiveShellInit = ''complete -c h -f -a "(__proj_dirs)"'';
 
@@ -52,7 +53,10 @@ in {
               right = [ "read-only-indicator" "file-modification-indicator" "version-control" ];
             };
 
-            workspace-trust.prompt = false; # this is annoying
+            # nothing auto-trusted: no language server, debug adapter, .helix/ config or repo-local git config in a
+            # folder until it's trusted (one key in the prompt, or :workspace-trust); a workspace's own LSP binaries
+            # (node_modules/typescript...) and .helix/languages.toml otherwise ran as soon as a file opened
+            workspace-trust = { level = "none"; prompt = true; };
 
             lsp = {
               display-messages = false; # ??
