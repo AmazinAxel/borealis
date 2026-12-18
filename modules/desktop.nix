@@ -192,10 +192,12 @@ in {
           command = "${sway}";
           inherit user;
         };
-        # no logout/greeter: if sway ever exits, restart greetd so initial_session autologins again (class=user)
+        # autologin is first start per boot only (greetd's /run/greetd.run); if sway exits later (crash, OOM, a locked
+        # session killed), a password prompt, never a fresh unlocked desktop. greetd started the user session after it
+        # (class=user)
         default_session = {
-          command = "${config.systemd.package}/bin/systemctl restart greetd";
-          user = "root";
+          command = "${config.services.greetd.package}/bin/agreety --cmd ${sway}";
+          user = "greeter";
         };
       };
     };
