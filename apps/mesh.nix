@@ -1,24 +1,15 @@
 { lib, config, pkgs, ... }: let
-  # Kernel WireGuard mesh. Three interfaces, one key per host:
-  #   wg0 mesh:  direct p2p between NixOS hosts. wgautomesh gossips the endpoints each peer sees
-  #              (the hub sees everyone's public address, so NATed peers punch through) and finds LAN peers.
-  #   wg1 hub:   every host and phone to the hub, which forwards between them. Always up: `<host>` (its wg1 address)
-  #              goes direct over wg0 while wgautomesh sees a direct link, else here. Phones live here only.
-  #   wgx exit:  wg-exit.service (flurry's VPN button) sends all traffic out through the hub.
-  # New host: add peers.<host>.id, then `mesh-provision <host> <its /persist>` before first boot, or `mesh-enroll <host>`
-  # (desktops) once it runs: it deploys the host if keyless, copies the gossip secret
-  # (/var/lib/wireguard/gossip, root 0600; made on the first run) to the host if missing, writes its public key into
-  # <borealis.flake>/mesh-keys.json (read via keysFile), pushes the new pairs' preshared keys (below) and redeploys every
-  # enrolled host live.
-  # presharedKeys: a WireGuard preshared key per pair, mixed into each handshake on top of X25519, so traffic recorded
-  # today stays sealed against a future quantum computer (ChaCha20-Poly1305 itself already is). Free at runtime: only the
-  # handshake hashes it in. Pair key = sha256(epoch, seed, both public keys); the seed lives only on the enrolling
-  # desktops (/var/lib/wireguard/psk-seed), and `mesh-psk push` gives each host only its own pairs' keys (psk/<epoch>/<peer>, on
-  # /persist; never the store or git). A stolen host exposes only traffic it was an end of. Design, rollout: ./mesh.md
+  # Kernel WireGuard mesh, one key per host:
+  #   wg0: direct links between NixOS hosts; wgautomesh gossips endpoints and finds LAN peers
+  #   wg1: every host and phone through the hub. `<host>` (its wg1 address) goes over wg0 while a direct link is up
+  #   wgx: exit node (wg-exit.service, flurry's VPN button)
+  # New host: add peers.<host>.id, then `mesh-provision` before first boot or `mesh-enroll` once it runs.
+  # presharedKeys: a per-pair preshared key on top of X25519, so recorded traffic stays sealed against a future quantum
+  # computer; free at runtime. The seed lives only on the enrolling desktops (/var/lib/wireguard/psk-seed) and
+  # `mesh-psk push` gives each host only its own pairs' keys (/persist, never the store or git). Rollout: ./mesh.md
   cfg = config.borealis.mesh;
   name = config.networking.hostName;
-  # mesh-keys.json applied here, not as option definitions: a key for a host with no peers entry (typo, removed host)
-  # is ignored instead of breaking every host's eval with an undefined id
+  # keys applied here, not as option definitions: a key without a peers entry is ignored instead of breaking eval
   keysJson = if cfg.keysFile != null then lib.importJSON cfg.keysFile else { };
   peers = lib.mapAttrs (n: p: p // { pubkey = if p.pubkey != null then p.pubkey else keysJson.${n} or null; }) cfg.peers;
   me = peers.${name};
@@ -28,6 +19,7 @@
   others = lib.filterAttrs (n: _: n != name) keyed;
   hosts = lib.filterAttrs (_: p: !p.mobile) keyed;
   otherHosts = lib.filterAttrs (n: _: n != name) hosts;
+  trusted = lib.filterAttrs (_: p: p.trusted) keyed;
   lanSide = !isHub || hub.endpoints.mesh == null; # on a LAN: every host but a datacenter hub
   ip4 = net: p: "10.77.${toString net}.${toString p.id}";
   ip6 = net: p: "fd77:${toString net}::${toString p.id}";
@@ -94,23 +86,19 @@
   mark = 51820; # wireguard's own udp: skips the exit route
   port = { mesh = 51820; hub = 51821; exit = 51822; };
   netdev = n: extra: { netdevConfig = { Name = n; Kind = "wireguard"; } // lib.optionalAttrs (n != "wg0" && tunnelled) { MTUBytes = "1280"; }; wireguardConfig = { PrivateKeyFile = key; FirewallMark = mark; } // extra; };
-  # hub behind a UDP tunnel (playit): its wrapping eats into the 1420 default, and dropped oversized packets stall
-  # ssh/nix copy mid-transfer. 1280 (the IPv6 minimum) fits any tunnel; set the phone config's MTU to match
+  # hub behind a UDP tunnel (playit): 1280 fits inside any tunnel's wrapping, oversized packets stalled transfers
   tunnelled = hub.endpoint == null && hub.endpoints.mesh == null;
   addrs = net: p: subnet: [ "${ip4 net p}/${if subnet then "24" else "32"}" "${ip6 net p}/${if subnet then "64" else "128"}" ];
-  # keepalive holds the NAT open so the hub reaches back in (relay, phones); the exit only carries replies. none until the hub has a key
+  # keepalive holds the NAT open for the relay; the exit only carries replies
   toHub = ep: keepalive: allowed: lib.optional (hub.pubkey != null && ep != null)
     ({ PublicKey = hub.pubkey; Endpoint = ep; AllowedIPs = allowed; } // psk cfg.hub // lib.optionalAttrs keepalive { PersistentKeepalive = 25; });
   fromHub = net: peers: lib.mapAttrsToList (n: p: { PublicKey = p.pubkey; AllowedIPs = addrs net p false; } // psk n) peers;
   link = n: extra: { matchConfig.Name = n; linkConfig.RequiredForOnline = "no"; } // extra;
-  # the bare wg binary: wireguard-tools wraps both tools in a PATH of iptables, iproute2, openresolv and procps (110 MiB)
+  # the bare wg binary: wireguard-tools' wrapper pulls in iptables, iproute2, openresolv and procps (110 MiB)
   wgBin = pkgs.runCommand "wg-${pkgs.wireguard-tools.version}" { disallowedReferences = [ pkgs.wireguard-tools ]; } "install -Dm555 ${pkgs.wireguard-tools}/bin/.wg-wrapped $out/bin/wg";
-  # wgautomesh, patched: per peer, the relay address (wg1, 10.77.1.N) also routes over wg0 while that peer's direct link
-  # is up (handshake < 130s: WireGuard rekeys every 120s under keepalive; checked in its own 30s loop), so one name
-  # per host works on the LAN and away. Table 77, local traffic only (rule iif lo): the hub still forwards phones'
-  # wg1 traffic over wg1
-  # Also quiet: errno 89 (peer without an endpoint) and 126 (no key/route to it yet) are the normal state of a peer
-  # with no direct path (off-LAN, playbox), logged every 30s for each; every other error still logs
+  # wgautomesh, patched: each peer's relay address (10.77.1.N) routes over wg0 (table 77) while its handshake is
+  # under 130s, so one name per host works at home and away. Also silences errno 89/126, the normal state of a
+  # peer with no direct path
   wgautomeshOverlay = _: prev: { wgautomesh = prev.wgautomesh.overrideAttrs (old: { postPatch = (old.postPatch or "") + ''
     substituteInPlace src/main.rs \
       --replace-fail '    peers: Vec<Peer>,' '    peers: Vec<Peer>, #[serde(default)] relay_octet: Option<u8>,' \
@@ -121,9 +109,8 @@
       --replace-fail 'error!("Wireguard configuration loop error: {}", e);' 'if !expected(&e.to_string()) { error!("Wireguard configuration loop error: {}", e); }' \
       --replace-fail 'error!("Receive loop error: {}", e);' 'if !expected(&e.to_string()) { error!("Receive loop error: {}", e); }'
   ''; }); };
-  trusted = lib.filterAttrs (_: p: p.trusted) keyed;
   set = xs: "{ ${lib.concatStringsSep ", " xs} }";
-  # trusted sources: wg0 (direct, AllowedIPs pin each address to its key) and wg1 (relayed; only the hub could forge these)
+  # trusted sources over wg0 (pinned to their keys) and wg1 (only the hub could forge these)
   trusted4 = lib.concatLists (lib.mapAttrsToList (_: p: [ (ip4 0 p) (ip4 1 p) ]) trusted);
   trusted6 = lib.mapAttrsToList (_: p: ip6 1 p) trusted;
   # by interface for mesh-trust: on a host's wg1 only the hub's key vouches for a source, so the hub could forge any
@@ -158,9 +145,8 @@ in {
           # may open connections to other peers. Untrusted peers (servers, the hub) only answer, gossip, and reach openPorts
           trusted = mkOption { type = types.bool; default = false; };
           openPorts = mkOption { type = types.listOf types.port; default = [ ]; }; # TCP any peer may open on this host
-          # hub only: "host:port" per interface, default endpoint + the listen port. Behind NAT, a UDP tunnel (playit)
-          # maps its own address per port: set hub and exit to it, mesh = null (tunnelled wg0 would gossip the tunnel's
-          # local source as everyone's endpoint), and the hub finds LAN peers like any other host
+          # hub only: "host:port" per interface, default endpoint + listen port. Behind a UDP tunnel set hub and
+          # exit to it and leave mesh null (wg0 would gossip the tunnel's local address)
           endpoints = genAttrs [ "mesh" "hub" "exit" ] (n: mkOption { type = types.nullOr types.str; default = null; });
         };
         config.endpoints = mkIf (config.endpoint != null) (mapAttrs (_: p: mkDefault "${config.endpoint}:${toString p}") port);
@@ -169,7 +155,7 @@ in {
   };
 
   config = lib.mkMerge [ (lib.mkIf (config.borealis.buildHost != null) {
-    # every host substitutes its deploys from the build host's harmonia (options.nix), untrusted servers too
+    # every host substitutes from the build host's harmonia, untrusted servers too
     borealis.mesh.peers.${config.borealis.buildHost}.openPorts = [ 5000 ];
   }) {
     assertions = [
@@ -180,8 +166,7 @@ in {
 
     systemd.services.wireguard-key = {
       wantedBy = [ "multi-user.target" ];
-      # never blocks boot: networkd starts without the key (skips the wg netdevs), this reloads it once the key exists.
-      # ordering it before networkd deadlocked: the reload waited on networkd, networkd waited on this (45s varlink timeout)
+      # after networkd, not before: ordering it first deadlocked the reload. networkd skips keyless netdevs until then
       after = [ "systemd-networkd.service" ];
       unitConfig.RequiresMountsFor = [ dir ];
       unitConfig.ConditionPathExists = "!${key}";
@@ -216,9 +201,8 @@ in {
     systemd.network = {
       netdevs = {
         "50-wg0" = netdev "wg0" { ListenPort = port.mesh; } // {
-          # keys + AllowedIPs here, endpoints from wgautomesh. It only sets AllowedIPs while (re)configuring a peer and
-          # skips peers with a fresh handshake, so ones lost (networkd restart on deploy) would never come back
-          wireguardPeers = lib.mapAttrsToList (n: p: { PublicKey = p.pubkey; AllowedIPs = [ "${ip4 0 p}/32" "${ip4 1 p}/32" ]; } // psk n) (removeAttrs hosts [ name ]);
+          # AllowedIPs here, not from wgautomesh: it skips peers with a fresh handshake, so ones lost on a networkd restart never came back
+          wireguardPeers = lib.mapAttrsToList (n: p: { PublicKey = p.pubkey; AllowedIPs = [ "${ip4 0 p}/32" "${ip4 1 p}/32" ]; } // psk n) otherHosts;
         };
         "50-wg1" = netdev "wg1" ({ RouteTable = "off"; } // lib.optionalAttrs isHub { ListenPort = port.hub; }) // {
           wireguardPeers = if isHub then fromHub 1 others else toHub hub.endpoints.hub true [ "10.77.1.0/24" "fd77:1::/64" ]; # relayed sources only: the hub cannot pose as a wg0 address
@@ -262,18 +246,16 @@ in {
       });
     '';
 
-    # exit on: wireguard's own udp replies arrive unmarked, so a strict reverse path check looks their source up
-    # via wgx and drops them; loose only asks for any route back (no per-packet mark bookkeeping)
-    networking.firewall.checkReversePath = lib.mkIf (!isHub && me.trusted) "loose"; # only exit users (trusted); the rest keep strict
-    # wg0 needs no reverse path check: WireGuard only accepts each peer's own AllowedIPs, and relay addresses arrive
-    # there while a direct link is up (the strict check would look them up via wg1)
+    # exit users only: wireguard's unmarked replies fail a strict check through wgx
+    networking.firewall.checkReversePath = lib.mkIf (!isHub && me.trusted) "loose";
+    # WireGuard already pins wg0 sources to their keys, and relay addresses arrive there while a direct link is up
     networking.firewall.extraReversePathFilterRules = ''iifname "wg0" accept'';
 
     nixpkgs.overlays = [ wgautomeshOverlay ];
     services.wgautomesh = {
       enable = true;
       logLevel = "warn"; # info logs every endpoint attempt
-      # the secret goes in as a credential at its fixed path: no envsubst pass over the config each start
+      # the secret comes in as a credential instead
       enableGossipEncryption = false;
       openFirewall = lanSide; # LAN discovery broadcasts; a datacenter hub gossips over wg0 only
       settings = {
@@ -293,7 +275,7 @@ in {
       bindsTo = wantedBy;
       after = wantedBy;
       path = lib.mkForce [ wgBin pkgs.iproute2 ];
-      # parses gossip from every peer with CAP_NET_ADMIN: sandboxed to sockets, netlink and the wg binary
+      # parses gossip from every peer with CAP_NET_ADMIN
       serviceConfig = {
         LoadCredential = [ "gossip_secret:${dir}/gossip" ];
         NoNewPrivileges = true;
@@ -329,8 +311,7 @@ in {
       externalInterface = cfg.externalInterface;
       internalInterfaces = [ "wgx" ]; # exit only: wg1 relays inside the mesh, never out
     };
-    # forwarding is on for the NAT: without a forward filter anything that reaches ens18 routes into the mesh.
-    # only hub peers (relay between them, exit to the internet) may be forwarded; replies ride conntrack
+    # forwarding is on for the NAT, so only relay and exit traffic may be forwarded
     networking.firewall.filterForward = isHub;
     networking.firewall.extraForwardRules = lib.mkIf isHub (lib.concatStringsSep "\n" ([
       ''iifname "wgx" oifname "${cfg.externalInterface}" accept'' # exit: out to the internet only, never into the mesh
@@ -341,9 +322,8 @@ in {
       ''iifname "wg1" oifname "wg1" ip daddr ${ip4 1 p} tcp dport ${tcpSet p.openPorts} accept''
       ''iifname "wg1" oifname "wg1" ip6 daddr ${ip6 1 p} tcp dport ${tcpSet p.openPorts} accept''
     ]) hosts)));
-    # every host: new connections in over the mesh only from trusted peers, bar gossip and this host's openPorts.
-    # Its own table before the NixOS firewall, so ports later opened on borealis.meshInterfaces stay trusted-only.
-    # Untrusted peers' replies to connections we opened ride conntrack
+    # new connections over the mesh only from trusted peers, bar gossip and openPorts. Its own table runs before the
+    # NixOS firewall, so ports opened on borealis.meshInterfaces stay trusted-only
     networking.nftables.tables.mesh-trust = {
       family = "inet";
       content = ''
@@ -363,16 +343,13 @@ in {
     # tunnelled hub: playit delivers wg1/wgx on loopback, so those ports stay shut on its LAN
     networking.firewall.allowedUDPPorts = [ port.mesh ] ++ lib.optionals (isHub && !tunnelled) [ port.hub port.exit ];
 
-    # names: <host> = its relay address, direct while wgautomesh sees a direct link (above), else through the hub
-    networking.hosts = lib.zipAttrs (lib.flatten (lib.mapAttrsToList (n: p:
-      [{ ${ip4 1 p} = n; }]
-    ) others));
-
+    # <host> = its relay address
+    networking.hosts = lib.zipAttrs (lib.mapAttrsToList (n: p: { ${ip4 1 p} = n; }) others);
 
     borealis.meshInterfaces = [ "wg0" "wg1" ];
     services.openssh = {
       openFirewall = false;
-      # trusted peers only, by address: a second gate behind the mesh-trust table (whole ranges until any key exists)
+      # second gate behind the mesh-trust table (whole ranges until any key exists)
       settings.AllowUsers = map (from: "${config.borealis.user}@${from}") (if trusted != { } then trusted4 ++ trusted6 else [ "10.77.0.0/23" "fd77:1::/64" ]);
     };
     networking.firewall.interfaces = lib.genAttrs [ "wg0" "wg1" ] (i: {
@@ -380,9 +357,7 @@ in {
       allowedUDPPorts = lib.optional (i == "wg0") config.services.wgautomesh.settings.gossip_port; # gossip runs over the mesh
     });
   }
-  # mesh-enroll [host...] (default: every non-mobile peer): per host, copy this host's gossip secret over if it has none
-  # (a user-only file in its runtime dir, moved into place by one sudo), read its public key (0644, no sudo), and write
-  # it into mesh-keys.json; then, if any key changed, `nde -s` every enrolled host so each peers with the new one
+  # mesh-enroll [host...]: copy the gossip secret where missing, record public keys, redeploy if any changed
   (lib.mkIf (config.services.greetd.enable || name == config.borealis.buildHost) (let # where the flake is checked out
     jq = "${pkgs.jq}/bin/jq";
     keys = "${config.borealis.flake}/mesh-keys.json";
@@ -492,7 +467,7 @@ in {
     environment.etc."fish/functions/mesh-enroll.fish".text = ''
       function mesh-enroll --description 'copy the mesh gossip secret, collect public keys, redeploy'
         set -l kf (mktemp); ${pull}; or return # the build host's copy: nde builds its checkout
-        set -l hosts $argv; set -q hosts[1]; or set hosts ${toString (lib.attrNames (lib.filterAttrs (_: p: !p.mobile) cfg.peers))}
+        set -l hosts $argv; set -q hosts[1]; or set hosts ${hostNames}
         ${lib.optionalString pskOn "sudo test -e ${seed}; or begin; ${noSeed}; return 1; end # preshared keys: every enrolled host needs the new pairs"}
         ${gossip}
         set -l secret (sudo cat ${dir}/gossip); or return
@@ -517,15 +492,12 @@ in {
         echo "new keys: $changed" >&2
         ${push}; or return
         set -l enrolled (${jq} -r 'keys[]' $kf); rm -f $kf
-        for m in ${toString (lib.attrNames (lib.filterAttrs (_: p: p.mobile) cfg.peers))}; set enrolled (string match -v -- $m $enrolled); end # phones: no nde
+        for m in ${mobileNames}; set enrolled (string match -v -- $m $enrolled); end # phones: no nde
         ${pushPsk "$enrolled"}
         nde -s $enrolled
       end
     '';
-    # mesh-provision <host> <root>: new host, before its first boot. <root> is its /persist mounted here (pi-flash's
-    # card, nixos-anywhere's --extra-files dir). Makes its key there (wireguard-key.service then skips), copies the
-    # gossip secret, records the public key and redeploys every other enrolled host: it joins the mesh as it boots,
-    # no ssh to it first (no trust on first use)
+    # mesh-provision <host> <root>: key a new host on its mounted /persist before first boot, so it joins as it boots
     environment.etc."fish/functions/mesh-provision.fish".text = ''
       function mesh-provision --description 'make a new host mesh key on its /persist before first boot'
         ${lib.optionalString pskOn "sudo test -e ${seed}; or begin; ${noSeed}; return 1; end"}
@@ -554,9 +526,7 @@ in {
         nde -s $rest
       end
     '';
-    # mesh-phone <phone>: (re)makes a mobile peer's WireGuard app config as a QR code: new key (only in this terminal
-    # and the QR, never on disk), the hub's current key/endpoint/MTU. Records the public key, redeploys the hub. Rerun
-    # after moving the hub; a lost phone: mesh-revoke it
+    # mesh-phone <phone>: WireGuard app config as a QR code, with a new key that never touches disk
     environment.etc."fish/functions/mesh-phone.fish".text = let
       ids = lib.concatStringsSep " " (lib.mapAttrsToList (n: p: "${n}=${toString p.id}") (lib.filterAttrs (_: p: p.mobile) cfg.peers));
     in ''
@@ -582,8 +552,7 @@ in {
         nde -s ${cfg.hub}''}
       end
     '';
-    # mesh-revoke <host>: lost or compromised host. Drops its key and redeploys every other enrolled host; any it
-    # couldn't reach still trusts the key, so nde reports them: redeploy those before trusting the mesh again
+    # mesh-revoke <host>: drop a lost host's key and redeploy the rest
     environment.etc."fish/functions/mesh-revoke.fish".text = ''
       function mesh-revoke --description 'remove a host key from the mesh, redeploy the rest'
         set -l kf (mktemp); ${pull}; or return # the build host's copy: nde builds its checkout
@@ -593,7 +562,7 @@ in {
         end
         ${push}; or return
         set -l rest (${jq} -r 'keys[]' $kf); rm -f $kf
-        for m in ${toString (lib.attrNames (lib.filterAttrs (_: p: p.mobile) cfg.peers))}; set rest (string match -v -- $m $rest); end
+        for m in ${mobileNames}; set rest (string match -v -- $m $rest); end
         echo "revoked: $argv. Also remove its peers entry (or a phone's whole config) and rotate the gossip secret if it was a host:" >&2
         echo "  sudo rm ${dir}/gossip here and on every host (ssh -t <host> sudo rm ${dir}/gossip), then mesh-enroll" >&2
         ${lib.optionalString (cfg.presharedKeys != null) ''echo "Preshared keys need no rotation: only its own pairs' keys were on it, and they die with its key (apps/mesh.md)" >&2''}

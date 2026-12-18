@@ -9,8 +9,7 @@ in {
 
     programs.zen-browser = {
       enable = true;
-      # the module takes zen from the flake's packages, built on a second nixpkgs instance (nixpkgs.legacyPackages):
-      # the same derivation from this pkgs, with the override the module applies, costs ~195k fewer eval thunks
+      # same derivation from our pkgs instead of the flake's own nixpkgs instance: ~195k fewer eval thunks
       unwrappedPackage = (import "${borealis.zen-browser}/default.nix" { inherit pkgs; }).beta-unwrapped.override {
         inherit (hm.config.programs.zen-browser) policies enablePrivateDesktopEntry;
       };
@@ -33,7 +32,7 @@ in {
       };
 
       profiles.default = {
-        settings = { # Other settings are managed by Mozilla settings sync
+        settings = { # the rest comes from Mozilla settings sync
           "mousewheel.min_line_scroll_amount" = 50;
 
           # DoH first: HTTPS records enable ECH (encrypted SNI); falls back to resolved, so captive portals still load

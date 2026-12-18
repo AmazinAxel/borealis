@@ -2,10 +2,9 @@
   # Servers: smallest closure for fast remote deploys, plus hardening with a small speed cost
   imports = [ ./slim.nix ../apps/dns-strict.nix ];
   system.forbiddenDependenciesRegexes = [ "perl" ]; # fail the build if perl sneaks back in (desktop apps need it)
-  # su's X11 cookie forwarding: xauth and the X11 libraries on a server without X
   systemd.suppressedSystemUnits = [ "systemd-backlight@.service" ]; # no screen: no brightness to restore
   systemd.coredump.enable = false; # nobody debugs crash dumps on a server (and / is tmpfs)
-  security.pam.services = lib.genAttrs [ "su" "su-l" ] (_: { forwardXAuth = lib.mkForce false; });
+  security.pam.services = lib.genAttrs [ "su" "su-l" ] (_: { forwardXAuth = lib.mkForce false; }); # no xauth/X11 libs
   services.lvm.enable = false;
   fonts.fontconfig.enable = false;
   xdg.icons.enable = false;
@@ -22,12 +21,9 @@
     "randomize_kstack_offset=on"
     "page_alloc.shuffle=1"
     "debugfs=off"
-    # THP here is madvise-only and nothing on a server madvises, yet khugepaged still raises min_free_kbytes
-    # for them at boot: 44 MB of a 2 GB host kept free instead of the kernel's 5.4 (512 MB: 25 instead of 2.8)
+    # THP is madvise-only and nothing here madvises, yet khugepaged raises min_free_kbytes (2 GB host: 44 MB, not 5.4)
     "transparent_hugepage=never"
-    # KFENCE (kernel heap bug detector) samples an allocation every 100 ms and its timer wakes an idle CPU to do it:
-    # 10 wakeups/s, a third of what was left on an idle 1 vCPU VM (37 to 25 context switches/s). Deferrable: it
-    # samples whenever the CPU is awake anyway, so a busy server is checked as often as before
+    # KFENCE's 100 ms sampling timer woke an idle 1 vCPU VM 10 times/s; deferrable samples only when awake anyway
     "kfence.deferrable=1"
   ] ++ lib.optional pkgs.stdenv.hostPlatform.isx86_64 "vsyscall=none";
   boot.kernel.sysctl = lib.mapAttrs (_: lib.mkOverride 900) {
@@ -37,23 +33,18 @@
     "kernel.io_uring_disabled" = 2; # large attack surface, nothing here uses it
     "vm.unprivileged_userfaultfd" = 0;
   } // lib.optionalAttrs config.zramSwap.enable {
-    # base.nix's 125 (desktop zram tuning) puts 1.25 % of RAM between watermarks: under pressure kswapd keeps up to
-    # min + 2.5 % free, 54 MB of a 2 GB host that no process or cache gets (92 with the THP reserve). The kernel's 10:
-    # 9 MB. Measured, 2 GB 1 vCPU VM. The cost: kswapd wakes later, so a burst of allocations reclaims (compresses to
-    # zram) in the allocating process, on a small server's cores that kswapd would have used anyway
+    # base.nix's desktop 125 kept 54 MB of a 2 GB host free under pressure; the kernel's 10 keeps 9 MB
+    # (kswapd wakes later, so bursts reclaim in the allocating process)
     "vm.watermark_scale_factor" = lib.mkOverride 900 10;
   };
   security.protectKernelImage = lib.mkDefault true; # no kexec or hibernation
-  # The framebuffer console blinks its cursor 5 times a second even with nobody watching. On a VM's emulated display
-  # (bochs/virtio DRM) each blink is a redraw and a damage flush: about half of an idle server's wakeups. Measured,
-  # 1 vCPU VM: 71 context switches/s to 38, busy 1.3 % to 0.9 %. The cursor stays visible, it just doesn't blink
+  # fbcon cursor blink redraws 5 times/s: about half of an idle VM's wakeups. The cursor stays, it just doesn't blink
   services.udev.extraRules = ''
     ACTION=="add", SUBSYSTEM=="graphics", KERNEL=="fb[0-9]*", RUN+="${pkgs.runtimeShell} -c 'echo 0 > /sys/class/graphics/fbcon/cursor_blink'"
   '';
 
-  # fish without python (fish_config web UI, man page completion parser), from the cached build: no recompile.
-  # Copy it, point its self references at the copy, and null out the python3 path embedded in the binaries
-  # (as remove-references-to does), all in one sed pass: each pass is ~1s under emulation on an aarch64 build.
+  # fish without python (fish_config, man completion parser) from the cached build: copy it, repoint its self
+  # references and null the python3/man-db paths (as remove-references-to does) in one sed pass (~1s each, emulated)
   nixpkgs.overlays = [ (final: prev: {
     fish = let drop = [ prev.python3 prev.man-db prev.fish.doc ]; in prev.runCommand prev.fish.name {
       inherit (prev.fish) passthru meta;

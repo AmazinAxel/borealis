@@ -1,5 +1,5 @@
 {
-  # stop ALLL bluetooth earbuds from sending any input
+  # no input events from bluetooth earbuds
   services.udev.extraRules = ''
     ACTION!="remove", SUBSYSTEM=="input", DEVPATH=="/devices/virtual/input/*", ATTR{id/bustype}=="0005", ATTR{capabilities/rel}=="0", ATTR{capabilities/abs}=="0", ATTR{inhibited}="1"
   '';
@@ -25,8 +25,7 @@
     };
 
     wireplumber.extraConfig."51-bluetooth-hifi" = {
-      # never use earbud mic
-      # wpctl set-profile <card> headset-head-unit
+      # never switch to the earbud mic (by hand: wpctl set-profile <card> headset-head-unit)
       "wireplumber.settings"."bluetooth.autoswitch-to-headset-profile" = false;
       "monitor.bluez.properties" = {
         "bluez5.codecs" = [ "sbc_xq" "sbc" "aac" "msbc" ];
@@ -35,12 +34,12 @@
         "bluez5.hw-volume" = [ ];
       };
 
-      "device.profile.priority.rules" = [{ # higher quality
+      "device.profile.priority.rules" = [{
         matches = [{ "device.name" = "~bluez_card.*"; }];
         actions.update-props.priorities = [ "a2dp-sink-sbc_xq" "a2dp-sink" ];
       }];
 
-      "monitor.bluez.rules" = [{ # better bluetooth absorbtion
+      "monitor.bluez.rules" = [{ # bigger buffer: fewer dropouts
         matches = [{ "node.name" = "~bluez_output.*"; }];
         actions.update-props."node.latency" = "2048/48000";
       }];

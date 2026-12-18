@@ -27,11 +27,7 @@
 
   dconf = {
     enable = false; # modules/desktop.nix compiles these settings into the system dconf database
-    settings = {
-      "org/gnome/desktop/interface" = {
-        color-scheme = "prefer-dark";
-      };
-    };
+    settings."org/gnome/desktop/interface".color-scheme = "prefer-dark";
   };
-  xdg.configFile."gtk-4.0/gtk.css".force = true; # wont build otherwise
+  xdg.configFile."gtk-4.0/gtk.css".force = true; # won't build otherwise
 }

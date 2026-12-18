@@ -7,7 +7,7 @@
       line_size = 10;
       text_font = "Sora";
       early_exit = true;
-      custom_color="rgb(129,161,193)"; # nord blue
+      custom_color = "rgb(129,161,193)"; # nord blue
     };
   };
 }

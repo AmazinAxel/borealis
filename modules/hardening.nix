@@ -65,5 +65,4 @@ in {
     AllowStreamLocalForwarding = false;
   };
 
-  networking.firewall.logRefusedConnections = lib.mkDefault false; # floods would fill the journal
 }

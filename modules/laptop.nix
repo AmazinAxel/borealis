@@ -7,7 +7,7 @@
     read -r cur 2>/dev/null < /run/tlp/manual_mode
     case "$status" in
       Full|"Not charging") mode=ac pp=0 ;;
-      # stay ac while topping off at 99% so it doesnt flap
+      # stay ac while topping off at 99% so it doesn't flap
       Charging|Unknown) [ "$cap" -ge 100 ] || [ "$cur" = 0 ] && mode=ac pp=0 || mode=bat pp=1 ;;
       *) mode=bat pp=1 ;;
     esac
@@ -37,7 +37,7 @@ in {
 
   hardware.bluetooth = {
     enable = true;
-    powerOnBoot = false; # Don't start bluetooth until its needed
+    powerOnBoot = false;
     settings.General = {
       Experimental = true; # battery reporting
       FastConnectable = true;
@@ -75,7 +75,7 @@ in {
 
     # no upower: flurry reads the battery from sysfs and warns at low levels itself (no batsignal)
 
-    tlp = { # Better battery life
+    tlp = {
       enable = true;
       settings = {
         TLP_PROFILE_DEFAULT = "BAL"; # bat profile until tlp-mode picks

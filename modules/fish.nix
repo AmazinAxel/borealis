@@ -11,13 +11,10 @@
   job = "sh -c '\"$@\" || : > \"$0\"' $fail/$h"; # nde: one parallel step; a failure leaves $fail/<host>
   copy = if remote then "ssh ${ssh} env \"NIX_SSHOPTS='-i /home/${user}/.ssh/id_deploy -o IdentitiesOnly=yes'\" nix copy -s --to ssh://${user}@$h"
     else "nix copy -s --to ssh://${user}@$h"; # same master as the activation ssh (ssh_config below)
-  # nde, as root: set the profile, switch in a transient unit (as nixos-rebuild does: survives a dropped ssh or terminal), gc.
-  # The switch gets a low CPU and IO weight: on a busy host (players on a Playboard one) it yields rather than lag them
+  # nde, as root: set the profile, switch in a transient unit (survives a dropped ssh), gc. Low weights so a busy host's players don't lag
   activate = sys: "nix-env -p /nix/var/nix/profiles/system --set ${sys} && systemd-run --collect --pipe --quiet --service-type=exec --unit=nixos-switch -p CPUWeight=20 -p IOWeight=20 -E LOCALE_ARCHIVE -E NIXOS_INSTALL_BOOTLOADER ${sys}/bin/switch-to-configuration $act && /etc/deploy-gc$rb";
 in {
-  # shell aliases (NixOS's ls, ll, l, any environment.shellAliases): each an autoloaded /etc/fish/functions file running the
-  # same `alias` on first use, not an alias call per interactive start (~4ms for the three, the first loads alias.fish).
-  # Only the fish module's mkDefault copies are dropped: programs.fish.shellAliases set elsewhere still run at start and win
+  # environment.shellAliases as autoloaded functions instead of an alias call per shell start (~4ms)
   imports = [ ({ config, lib, ... }: let
     aliases = removeAttrs (lib.filterAttrs (_: v: v != null) config.environment.shellAliases) (lib.attrNames config.programs.fish.shellFunctions);
   in {
@@ -25,9 +22,7 @@ in {
     environment.etc = lib.mapAttrs' (n: v: lib.nameValuePair "fish/functions/${n}.fish" { text = "alias ${n} ${lib.escapeShellArg v}\n"; }) aliases;
   }) ];
 
-  # one ssh master per host for 30m, shared by every ssh of the user (nde, nsp, nix copy, interactive): a handshake +
-  # login is ~1s each. Other users (root, nix-daemon) have no /run/user dir: plain connections. Keepalives drop a dead
-  # master (path gone) within 15s instead of leaving new sessions hanging on it; first, before any `Match host` block
+  # one ssh master per host for 30m (a handshake + login is ~1s); keepalives drop a dead master within 15s
   programs.ssh.extraConfig = lib.mkBefore ''
     Match localuser ${user}
       ControlMaster auto
@@ -41,8 +36,7 @@ in {
   powerManagement.resumeCommands = "${pkgs.procps}/bin/pkill -u ${user} -f '^ssh: /run/user/[0-9]+/ssh-.*\\[mux\\]$' || true";
 
   environment.systemPackages = [ (pkgs.writeShellApplication {
-    # nsp a b [-c cmd args] -> nix shell nixpkgs#a nixpkgs#b [-c cmd args]; a real binary so every shell (and claude) can run it
-    # remote: build on the build host (eval there too: no local eval, no .drv upload), copy only the runtime closure here
+    # nsp a b [-c cmd args] -> nix shell nixpkgs#a nixpkgs#b [-c cmd args]; remote: built on the build host
     name = "nsp";
     checkPhase = ''${pkgs.stdenv.shellDryRun} "$target"''; # bash -n, not shellcheck: haskell's closure out of every host's eval
     runtimeInputs = lib.optional remote pkgs.openssh;
@@ -72,8 +66,7 @@ in {
       exec nix shell "''${refs[@]}" "''${run[@]}"
     '');
   })
-  # completions for cdp and nde: in a vendor_completions.d dir (on fish_complete_path), loaded on the first tab after
-  # the command, not a complete call each at every interactive start
+  # completions loaded on first tab, not at every shell start
   (pkgs.runCommandLocal "fish-completions" { } ''
     mkdir -p $out/share/fish/vendor_completions.d; cd $_
     echo 'complete -c cdp -f -a "(__proj_dirs)"' > cdp.fish
@@ -81,8 +74,7 @@ in {
       'complete -c nde -s a -d "all hosts"' 'complete -c nde -s r -d "reboot after"' 'complete -c nde -s n -d "no reboot"' 'complete -c nde -s u -d "pull, update flake.lock first"' > nde.fish
   '') ];
 
-  # every fish host, HM or not (headless servers have no HM): nord colors and the powerline prompt
-  # autoloaded from /etc/fish/functions, only parsed when the prompt first draws
+  # nord powerline prompt for every fish host, HM or not
   environment.etc."fish/functions/fish_prompt.fish".text = ''
     function fish_prompt
       # one pass over $PWD's dirs, no command substitution per level (each is a pipe round trip): the deepest repo (a .git
@@ -154,23 +146,13 @@ in {
     cdp = "cd ~/Projects/\"$argv[1]\"";
     __cdp_arg = "if set -q argv[1]; cdp $argv[1]; end";
     __proj_dirs = "set -l d ~/Projects/(commandline -ct)*/; set -q d[1]; and string replace -- ~/Projects/ '' $d"; # one call, not one per dir; no match: no stdin read
-    # nde [-a] [-s] [-r] [-u] [-n] [host...]: deploy those flake hosts (default: this one; -a every borealis.deploy host) in parallel; each its
-    # borealis.deploy action (boot entry when unset), or for all: -s switches live, -r reboots after, -n never reboots (each host its switch or boot entry); unreachable ones skipped, named at the end.
-    # -u pulls the flake repo and updates its flake.lock first (no push). No nixos-rebuild, no python:
-    # 1. every prompt first: per target its ssh master (key passphrase, host key; reused by every
-    #    later step) and sudo password (checked now, kept in this function, fed over stdin at the end, never in argv), then this host's sudo
-    # 2. one nix build of all hosts (one eval, nixpkgs shared; a clean tree's eval cache skips it) in one call (with -u's
-    #    pull and update), on the build host when remote (its checkout of the flake is the source, dirty tree included),
-    #    each rooted at ${roots}/<host> so no gc can race it
-    # 3. copies in parallel (targets substitute what they can: cache.nixos.org first, build host for its own builds;
-    #    none to the build host itself), all finished before any activation, so a target that is the build host can't
-    #    restart its daemon under another host's copy
-    # 4. activations in parallel, each in a transient unit (as nixos-rebuild does: a dropped ssh or terminal can't kill
-    #    it half way); this host last, so its own switch or reboot can't cut the others' ssh. -r reboots from a 1s timer
-    #    so ssh exits cleanly first. This host's root shell is started before the build and waits on the pipe for its
-    #    system path: a re-auth after a long build would stop at pam_fprintd, which ignores piped passwords
-    # deploy-gc returns at once (background unit, base.nix) on each target and once on the build host. fish can't
-    # background a block or get a job's status, so each parallel step is one sh that leaves $fail/<host> on failure
+    # nde [-a] [-s] [-r] [-u] [-n] [host...]: deploy hosts in parallel (default: this one; -a: every borealis.deploy host).
+    # Each gets its borealis.deploy action (boot when unset); -s switch, -r reboot after, -n never reboot, -u pull and update first.
+    # 1. every prompt up front (ssh masters, sudo passwords fed over stdin later)
+    # 2. one nix build of all hosts, on the build host when remote, rooted at ${roots}/<host>
+    # 3. all copies in parallel, finished before any activation
+    # 4. activations in parallel in transient units, this host last. Its root shell starts before the build: a re-auth
+    #    after a long build would stop at pam_fprintd
     nde = ''
       argparse a s r u n -- $argv; or return 1
       set -l hosts $argv; set -q _flag_a; and set -a hosts ${toString (lib.attrNames deploy)}
@@ -179,7 +161,7 @@ in {
       set -l pws
       set -l online # targets that answered; the rest are skipped and named at the end
       set -l offline
-      # key passphrase first and locally, before any network wait: only if a target has no live ssh master and the agent is empty
+      # key passphrase first, only when a master is cold and the agent empty
       set -l cold
       set -l bhs${lib.optionalString remote " ${buildHost}"} # remote build host: its master opened up front too
       for h in $others $bhs; ssh -O check ${user}@$h 2>/dev/null; or set -a cold $h; end
@@ -187,9 +169,7 @@ in {
         ssh-add -l >/dev/null 2>&1
         if test $status -eq 1; ssh-add -q; or return; end
       end
-      # two or more ssh to make (targets, a cold build host): all at once, each opening its master if cold (~1s handshake +
-      # login) and checking a target's sudo in that same round trip; one sh, which prints each target's status in order.
-      # BatchMode: one that needs a prompt (a new host key) fails here quietly and asks in the serial steps below
+      # two or more ssh: all at once, each opening its master and checking sudo; one needing a prompt retries below
       set -l sst
       if set -q others[2]; or set -q cold[2]
         set -l extra; for h in $bhs; contains -- $h $cold; and not contains -- $h $others; and set extra $h; end
@@ -206,8 +186,7 @@ in {
         set -l pw ""
         set -l s $sst[$j]
         if test "$s" = "" -o "$s" = 255
-          # one round trip: opens the master and checks sudo; 255 = ssh failed. Remote args go as one string: ssh joins
-          # argv with spaces, so a bare "" arg (-p "") would vanish and sudo would take the next flag as its prompt
+          # opens the master and checks sudo; 255 = ssh failed
           ssh -o ConnectTimeout=5 ${user}@$h 'sudo -n true 2>/dev/null'
           set s $status
         end
@@ -248,9 +227,7 @@ in {
       end
       set -l fail (mktemp -d)
       begin
-        # one build-host call: -u first git pulls its checkout (as gl: a merge pull, fine with local edits) and updates its
-        # flake.lock; then one nix build of every host's system (one eval, nixpkgs shared; a clean tree's flake eval cache
-        # skips it), $tmp* rooting it (no gc race) until each host's root is repointed; prints the systems in host order
+        # one build-host call: -u pull and update, then one build of every system, rooted until each host's root is repointed
         set -l tmp ${roots}/.new-${host}-$fish_pid
         set -l run "echo Deploying... >&2 && o=\$(nix build --print-out-paths --out-link $tmp "(string join ' ' -- ${flake}#nixosConfigurations.$hosts.config.system.build.toplevel)") && set -- \$o"
         if set -q _flag_u; echo "Pulling..." >&2; set run "git -C ${flake} pull -q && nix flake update --flake ${flake} && $run"; end
@@ -310,8 +287,7 @@ in {
       echo "Deploy finished" >&2
     '';
   };
-  # fetch: system info on every non-tmux shell start, ssh included; sshd's "Last login" line is noise, off
-  # its one external command, GNU stat by store path: ~0.5ms less per shell than base.nix's uutils multicall on PATH
+  # fetch on every non-tmux shell start. GNU stat by store path: ~0.5ms faster than the uutils multicall on PATH
   environment.etc."fish/functions/fetch.fish".text = "function fetch\n${builtins.replaceStrings [ "stat -f " ] [ "${pkgs.coreutils}/bin/stat -f " ]
     (builtins.readFile ../scripts/fetch.fish)}\nend\n";
   services.openssh.settings.PrintLastLog = false;

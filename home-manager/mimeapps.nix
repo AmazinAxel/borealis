@@ -1,44 +1,13 @@
 { lib, ... }: {
   xdg.mimeApps = {
     enable = true;
-    defaultApplications = lib.concatMapAttrs (app: mimes: lib.genAttrs mimes (_: app)) {
-      "org.gnome.gthumb.desktop" = [
-        "image/png"
-        "image/apng"
-        "image/jpeg"
-        "image/gif"
-        "image/webp"
-        "image/bmp"
-        "image/svg+xml"
-        "image/jxl"
-        "image/heif"
-        "image/heic"
-        "image/avif"
-        "image/tiff"
-        "image/x-canon-cr2"
-        "image/x-canon-crw"
-        "image/x-fuji-raf"
-        "image/x-dcraw"
-        "image/x-olympus-orf"
-        "image/x-xcf"
-        "image/vnd.adobe.photoshop"
-        "video/mp4"
-        "video/mpeg"
-        "video/3gpp"
-        "video/3gpp2"
-        "video/x-matroska"
-        "video/webm"
-        "video/vnd.avi"
-        "video/x-msvideo"
-        "video/quicktime"
-        "audio/mpeg"
-        "audio/flac"
-        "audio/vnd.wave"
-        "audio/wav"
-        "audio/ogg"
-        "audio/mp4"
-        "audio/x-matroska"
+    defaultApplications = lib.genAttrs (lib.concatLists (lib.mapAttrsToList (kind: map (t: "${kind}/${t}")) {
+      image = [
+        "png" "apng" "jpeg" "gif" "webp" "bmp" "svg+xml" "jxl" "heif" "heic" "avif" "tiff"
+        "x-canon-cr2" "x-canon-crw" "x-fuji-raf" "x-dcraw" "x-olympus-orf" "x-xcf" "vnd.adobe.photoshop"
       ];
-    };
+      video = [ "mp4" "mpeg" "3gpp" "3gpp2" "x-matroska" "webm" "vnd.avi" "x-msvideo" "quicktime" ];
+      audio = [ "mpeg" "flac" "vnd.wave" "wav" "ogg" "mp4" "x-matroska" ];
+    })) (_: "org.gnome.gthumb.desktop");
   };
 }
