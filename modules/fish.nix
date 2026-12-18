@@ -72,7 +72,7 @@ in {
     mkdir -p $out/share/fish/vendor_completions.d; cd $_
     echo 'complete -c cdp -f -a "(__proj_dirs)"' > cdp.fish
     printf '%s\n' 'complete -c nde -f -a "(__fish_print_hostnames)"' 'complete -c nde -s s -d "switch live"' \
-      'complete -c nde -s a -d "all hosts"' 'complete -c nde -s r -d "reboot after"' 'complete -c nde -s u -d "pull, update flake.lock first"' > nde.fish
+      'complete -c nde -s a -d "all hosts"' 'complete -c nde -s r -d "reboot after"' 'complete -c nde -s n -d "no reboot"' 'complete -c nde -s u -d "pull, update flake.lock first"' > nde.fish
   '') ];
 
   # every fish host, HM or not (headless servers have no HM): nord colors and the powerline prompt
@@ -143,8 +143,8 @@ in {
     cdp = "cd ~/Projects/\"$argv[1]\"";
     __cdp_arg = "if set -q argv[1]; cdp $argv[1]; end";
     __proj_dirs = "set -l d ~/Projects/(commandline -ct)*/; set -q d[1]; and string replace -- ~/Projects/ '' $d"; # one call, not one per dir; no match: no stdin read
-    # nde [-a] [-s] [-r] [-u] [host...]: deploy those flake hosts (default: this one; -a every borealis.deploy host) in parallel; each its
-    # borealis.deploy action (boot entry when unset), or for all: -s switches live, -r reboots after; unreachable ones skipped, named at the end.
+    # nde [-a] [-s] [-r] [-u] [-n] [host...]: deploy those flake hosts (default: this one; -a every borealis.deploy host) in parallel; each its
+    # borealis.deploy action (boot entry when unset), or for all: -s switches live, -r reboots after, -n never reboots (each host its switch or boot entry); unreachable ones skipped, named at the end.
     # -u pulls the flake repo and updates its flake.lock first (no push). No nixos-rebuild, no python:
     # 1. every prompt first: per target its ssh master (key passphrase, host key; reused by every
     #    later step) and sudo password (checked now, kept in this function, fed over stdin at the end, never in argv), then this host's sudo
@@ -161,7 +161,7 @@ in {
     # deploy-gc returns at once (background unit, base.nix) on each target and once on the build host. fish can't
     # background a block or get a job's status, so each parallel step is one sh that leaves $fail/<host> on failure
     nde = ''
-      argparse a s r u -- $argv; or return 1
+      argparse a s r u n -- $argv; or return 1
       set -l hosts $argv; set -q _flag_a; and set -a hosts ${toString (lib.attrNames deploy)}
       set hosts (path sort -u -- $hosts); set -q hosts[1]; or set hosts ${host}
       set -l others (string match -v -- ${host} $hosts)
@@ -225,6 +225,7 @@ in {
         if set -q _flag_s; or set -q _flag_r
           set d boot; set -q _flag_s; and set d switch; set -q _flag_r; and set -a d reboot
         end
+        set -q _flag_n; and set d (string match -v -- reboot $d) # -n: switch or boot, the reboot left to the caller
         set -l act boot; contains switch $d; and set act switch; set -a acts $act
         if contains reboot $d; set -a rbs " && systemd-run --on-active=1 --quiet /run/current-system/sw/bin/systemctl reboot"; else; set -a rbs ""; end
       end
@@ -232,7 +233,7 @@ in {
       if set -q self[1]
         sudo -v; or return
         set -l act $acts[$self]; set -l rb $rbs[$self]
-        set reader sudo sh -c "read -r sys && ${activate "\\\"\\$sys\\\""}"
+        set reader sudo sh -c "read -r sys && { [ \"\$sys\" = same ] || { ${activate "\\\"\\$sys\\\""}; }; }"
       end
       set -l fail (mktemp -d)
       begin
@@ -250,8 +251,16 @@ in {
         else
           set -l pids # this deploy's jobs: a bare wait would also wait on the shell's other background jobs
           set -l i 0
+          set -l cps # each target's system profile and running system, all in parallel over the open masters
+          for h in $others; ssh -o BatchMode=yes ${user}@$h "readlink -f /nix/var/nix/profiles/system /run/current-system" </dev/null >$fail/.cur-$h 2>/dev/null &; set -a cps $last_pid; end
+          set -q cps[1]; and wait $cps
           for h in $hosts
             set i (math $i + 1)
+            # already its system (profile, and running too unless a boot deploy without reboot): no copy, activation or reboot
+            set -l cur; if test $h = ${host}; set cur (readlink -f /nix/var/nix/profiles/system /run/current-system); else; set cur (cat $fail/.cur-$h 2>/dev/null); end
+            if test "$cur[1]" = $syss[$i]; and begin; test "$cur[2]" = $syss[$i]; or test $acts[$i] = boot -a -z "$rbs[$i]"; end
+              true >$fail/.same-$h; echo "$h: unchanged, skipped" >&2; continue
+            end
             if test $h = ${host}
     '' + lib.optionalString remote ''
               ${job} nix-store -r $syss[$i] >/dev/null &; set -a pids $last_pid # daemon substitution: CDN, then borealis.buildHostCaches in order
@@ -270,11 +279,12 @@ in {
             test $h = ${host}; and continue
             set j (math $j + 1)
             test -e $fail/$h; and continue
+            test -e $fail/.same-$h; and continue
             set -l act $acts[$i]; set -l rb $rbs[$i]
             printf '%s\n' $pws[$j] | ${job} ssh ${user}@$h "sudo -S -p ''' sh -c '${activate "$syss[$i]"}'" >&2 &; set -a pids $last_pid
           end
           wait $pids
-          set -q self[1]; and not test -e $fail/${host}; and echo $syss[$self]
+          if set -q self[1]; and not test -e $fail/${host}; test -e $fail/.same-${host}; and echo same; or echo $syss[$self]; end
         end
       end | $reader
       set -l st $pipestatus
