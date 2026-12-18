@@ -9,7 +9,7 @@ in {
   };
 
   config = {
-  environment.systemPackages = [ (pkgs.writers.writeFishBin "persist-prune" ("set -g __pp_extra ${lib.escapeShellArgs config.borealis.persistKeep}\n" + builtins.readFile ../scripts/persist-prune.fish)) ];
+  environment.systemPackages = [ (pkgs.writers.writeFishBin "persist-prune" ("set -g __pp_extra ${lib.escapeShellArgs config.borealis.persistKeep}\nset -g __pp_rm ${pkgs.coreutils}/bin/rm\n" + builtins.readFile ../scripts/persist-prune.fish)) ];
 
   fileSystems."/" = {
     device = "none";
