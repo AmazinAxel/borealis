@@ -171,10 +171,11 @@ in {
     colord.enable = false;
     udisks2.enable = false;
     # usb automount, no daemon: mounts on first access at /run/media/system/<label>, unmounts after 10s idle (safe to pull),
-    # units go away on unplug; --owner gives the user filesystems without unix owners (refused on the rest)
+    # units go away on unplug; --owner gives the user filesystems without unix owners. Only those three types: a stick
+    # plugged into a locked laptop shouldn't reach the kernel's ext4/btrfs/xfs/f2fs parsers by itself (mount those by
+    # hand: sudo systemd-mount /dev/sdX1); noexec: nothing on a stick runs from it
     udev.extraRules = ''
-      ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_TYPE}=="vfat|exfat|ntfs", RUN+="${config.systemd.package}/bin/systemd-mount --no-block --automount=yes --timeout-idle-sec=10s --collect --owner=${user} -o nosuid,nodev $devnode"
-      ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_USAGE}=="filesystem", ENV{ID_FS_TYPE}!="vfat|exfat|ntfs", RUN+="${config.systemd.package}/bin/systemd-mount --no-block --automount=yes --timeout-idle-sec=10s --collect -o nosuid,nodev $devnode"
+      ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_TYPE}=="vfat|exfat|ntfs", RUN+="${config.systemd.package}/bin/systemd-mount --no-block --automount=yes --timeout-idle-sec=10s --collect --owner=${user} -o nosuid,nodev,noexec $devnode"
     '';
     logind.settings.Login.HandlePowerKey = "ignore"; # Don't turn off computer on power key press
 
@@ -200,14 +201,32 @@ in {
           command = "${sway}";
           inherit user;
         };
-        # no logout/greeter: if sway ever exits, restart greetd so initial_session autologins again (class=user)
+        # autologin is first start per boot only (greetd's /run/greetd.run); if sway exits later (crash, OOM, a locked
+        # session killed), a password prompt, never a fresh unlocked desktop. greetd started the user session after it
+        # (class=user)
         default_session = {
-          command = "${config.systemd.package}/bin/systemctl restart greetd";
-          user = "root";
+          command = "${config.services.greetd.package}/bin/agreety --cmd ${sway}";
+          user = "greeter";
         };
       };
     };
   };
+
+  # DNS-over-TLS with the certificate checked: opportunistic lets anyone on a cafe's wifi downgrade it to plain DNS. A
+  # captive portal that blocks port 853 leaves no DNS until you log in: `dns-portal` relaxes it until `dns-portal off`
+  # (or reboot), as a runtime drop-in
+  services.resolved.settings.Resolve.DNSOverTLS = "yes";
+  environment.etc."fish/functions/dns-portal.fish".text = ''
+    function dns-portal -d "captive portal: opportunistic DNS-over-TLS until `dns-portal off` or reboot"
+      set -l d /run/systemd/resolved.conf.d
+      if test "$argv[1]" = off
+        sudo rm -f $d/portal.conf; or return
+      else
+        sudo sh -c "mkdir -p $d && printf '[Resolve]\nDNSOverTLS=opportunistic\n' > $d/portal.conf"; or return
+      end
+      sudo systemctl restart systemd-resolved
+    end
+  '';
 
   security = {
     rtkit.enable = true; # better audio latency

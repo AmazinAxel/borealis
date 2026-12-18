@@ -78,8 +78,11 @@ in {
       tasks.preload_workers = 4; # pre-render neighbors' previews (default 2)
       opener.extract = [{ run = ''ouch d -y "$@"''; desc = "Extract here"; }];
       plugin.prepend_previewers = [{ mime = "application/{*zip,tar,bzip2,7z*,rar,xz,zstd,java-archive}"; run = "ouch"; }];
-      # git.yazi: status signs in the file list
-      plugin.prepend_fetchers = [ { url = "*"; run = "git"; group = "git"; } { url = "*/"; run = "git"; group = "git"; } ];
+      # git.yazi: status signs in the file list, only in ~/Projects: git runs programs a repo's own .git/config names
+      # (core.fsmonitor, clean filters) on a plain status, so a .git in an extracted archive or on a USB stick ran code
+      # as soon as yazi showed it
+      plugin.prepend_fetchers = let p = "${config.users.users.${config.borealis.user}.home}/Projects/**"; in
+        [ { url = p; run = "git"; group = "git"; } { url = "${p}/"; run = "git"; group = "git"; } ];
     };
     # one sftp service per host; g + its key opens its home (keep keys clear of yazi's g h/c/d/g/space and our g r/v)
     settings.vfs = lib.mkIf (hosts != { }) { # none: no vfs.toml at all

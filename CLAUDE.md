@@ -19,4 +19,9 @@ One file per program, all imported in `home.nix`. `sway/{sway,keybinds}.nix`, `f
 
 ## Other
 - `nord.nix`: palette. `scripts/`: fish utils (fetch: every fish host via modules/fish.nix; persist-prune); gc + trim after every nde: `/etc/deploy-gc` in base.nix starts the background `deploy-gc` unit (passwordless sudo rule), on the target and the build host. nde (`nde [-s] [-r] [-u] [host...]`; several hosts in parallel): no nixos-rebuild; one `nix build` of all hosts (one eval), each rooted at `/nix/var/nix/gcroots/hosts/<host>` (build host keeps exactly each host's latest closure, keep-outputs keeps its build deps), nix-env --set + switch-to-configuration; one shared ssh master (`$XDG_RUNTIME_DIR/ssh-%C`, also nsp).
+- `apps/claude.nix`: Claude Code's bubblewrap sandbox is enforced from `/etc/claude-code/managed-settings.json` (above user/project settings): no unsandboxed commands, secrets and agent/dbus/tmux sockets hidden, strict network allowlist (add hosts in user settings' `sandbox.network.allowedDomains`), Edit/Write denied where code runs later. `--dangerously-skip-permissions` relies on it. git runs automatically (yazi, statusline) only under `~/Projects`.
 - Verify from snowflake: `nix eval --no-write-lock-file --override-input borealis git+file:///home/alec/Projects/borealis .#nixosConfigurations.<host>.config.<changed option>`.
+
+## Accepted risks
+- Unreviewed input updates: `nde -u` (pull + `nix flake update` on the build host, then deploy) and the weekly lock auto-merge activate every input's newest commit as root on every host, single-maintainer inputs included (cachyos kernel overlay, zen, spicetify, Pi modules, helix, rust-overlay). Accepted: the owner trusts these inputs.
+- Mesh relay: on wg1 the hub can forge a trusted host's relay address, so it can reach sshd (key login still required) unless `borealis.mesh.trustRelay = false`, which also ends ssh from off the LAN.
