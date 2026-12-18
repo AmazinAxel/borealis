@@ -108,11 +108,13 @@ in {
               space.b.n = "goto_next_change";
               space.b.N = "goto_prev_change";
               space.b.r = ":reset-diff-change";
-              space.x = [ ":sh rm '%{buffer_name}'"  ":buffer-close!" ];
-              space.o = [ ":sh cp '%{buffer_name}' ./"  ":open %sh{basename '%{buffer_name}'}" ];
+              # helix pastes %{buffer_name} into the shell text as is (it has no quoting expansion): single quotes keep
+              # spaces, ; $ | ` and globs literal; a name that itself holds a ' still breaks out
+              space.x = [ ":sh rm -- '%{buffer_name}'"  ":buffer-close!" ];
+              space.o = [ ":sh cp -- '%{buffer_name}' ./"  ":open %sh{basename -- '%{buffer_name}'}" ];
               C-g = [ ":write-all" ":insert-output gitui >/dev/tty" ":redraw" ":reload-all" ]; # gitui
               space.D = [
-                ":sh git diff -U99999 HEAD -- %{buffer_name} | sed '1,/^@@/d' > /tmp/hx-diff-show.diff"
+                ":sh git diff -U99999 HEAD -- '%{buffer_name}' | sed '1,/^@@/d' > /tmp/hx-diff-show.diff"
                 ":vsplit /tmp/hx-diff-show.diff"
               ];
             };
