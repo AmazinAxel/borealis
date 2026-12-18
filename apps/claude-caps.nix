@@ -1,10 +1,7 @@
 { config, pkgs, lib, ... }: let
-  # Caps Lock = Claude button. LED: off = nothing waits on you, on = one session does, blinking = 2+ (attached sessions only). Focusing its tmux session (any pane, pane-focus-in) clears it; one already on screen never lights it.
-  # Caps: oldest waiting session (again: next one), else the last one you prompted, else nothing.
-  # Ctrl+Caps: new session, Shift+Caps: resume; flurry's terminal (tiled or floating, its rule) runs `open`: tmux with `c `/`cr ` typed, pick a project. Sessions keep tmux's numeric name until the cd names them (restore skips numeric names).
-  # Claude's hooks (claude.nix, every host) write "<wait|busy|end> <host> <pane>" to $XDG_RUNTIME_DIR/claude-caps.sock:
-  # here a systemd socket (no daemon), over ssh the RemoteForward of it. Only panes in an attached tmux session count;
-  # remote ones count while their ssh lives and focus the local pane running that ssh.
+  # Caps Lock = Claude button. LED off: nothing waits on you, on: one session does, blinking: 2+. Focusing its tmux
+  # session clears it. Caps jumps to the oldest waiting session, else the last prompted; Ctrl+Caps new, Shift+Caps resume.
+  # claude.nix's hooks write "<wait|busy|end> <host> <pane>" to a socket, forwarded over ssh for remote sessions.
   inherit (config.borealis) user;
   caps = pkgs.writeShellApplication {
     name = "claude-caps";
@@ -154,8 +151,7 @@ in {
         RemoteForward /run/user/%i/claude-caps.sock /run/user/%i/claude-caps.sock
     '') config.borealis.claudeCaps.sshHosts + "Match all\n";
 
-    # a Caps session takes its project name as soon as `c`/`cr` lands the cd, not when claude starts
-    # (claude's SessionStart hook still names it otherwise); once per shell
+    # a Caps session takes its project name as soon as `c`/`cr` lands the cd
     programs.fish.interactiveShellInit = ''
       if set -q CLAUDE_CAPS TMUX_PANE
         function __caps_name --on-variable PWD; functions -e __caps_name; ${lib.getExe name}; end

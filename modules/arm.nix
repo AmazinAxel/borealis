@@ -10,10 +10,9 @@ in {
       configurationLimit = 2;
     };
 
-    supportedFilesystems = lib.mkForce [ "ext4" ]; # dont build zfs!!
+    supportedFilesystems = lib.mkForce [ "ext4" ]; # no zfs build
     initrd.supportedFilesystems = lib.mkForce [ "ext4" ];
-    # compressed under emulation on an x86 build host: zstd's default -10 took ~11s there for a ~60M initrd, this ~2s
-    # for a 3% bigger file (~0.7M more for the firmware to read at boot); same output for any thread count
+    # compressed under emulation: zstd's default -10 took ~11s for ~60M, -6 takes ~2s for a 3% bigger file
     initrd.compressorArgs = [ "-6" "-T0" ];
 
     kernel.sysctl = {
@@ -26,10 +25,7 @@ in {
 
   nixpkgs.hostPlatform = "aarch64-linux";
 
-  services = {
-    openssh.enable = true;
-    journald.settings.Journal.Storage = "volatile";
-  };
+  services.openssh.enable = true; # journald is volatile (tmpfs-root.nix)
 
   fileSystems = {
     "/persist" = {

@@ -22,8 +22,7 @@ in {
     enable = true;
     bootloader = "kernel";
     configurationLimit = 2; # + the default one: ~100M each (mainline Image is uncompressed)
-    # only this board's boot firmware (start*.elf, fixup*.dat): the full package is 77M, mostly vendor kernels and
-    # device trees that are never used here (mainline kernel, the generation's device tree). Copied on every deploy
+    # only this board's boot firmware: the full package is 77M of unused vendor kernels and device trees
     firmwarePackage = pkgs.runCommandLocal "${pkgs.raspberrypifw.name}-${rpi.variant}" { } ''
       mkdir -p $out/share/raspberrypi/boot
       cd ${pkgs.raspberrypifw}/share/raspberrypi/boot

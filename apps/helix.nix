@@ -1,7 +1,6 @@
 { borealis, config, pkgs, lib, ... }: let
   inherit (config.borealis) user;
-  # helix master fetchTrees every grammar source at eval: all ~300 cost ~13s per eval, so only languages in use
-  # (unlisted ones just lose highlighting). perl: breaks on glibc 2.44; metamath: git.sr.ht flaky
+  # helix master fetches every grammar at eval (~13s for all ~300), so only languages in use
   grammars = [
     "bash" "c" "cpp" "comment" "css" "csv" "devicetree" "diff" "dockerfile" "fish" "git-config" "git-rebase"
     "gitattributes" "gitcommit" "gitignore" "go" "go-format-string" "gomod" "gotmpl" "gowork" "groovy" "hosts" "html"
@@ -9,8 +8,7 @@
     "markdown_inline" "nix" "passwd" "properties" "proto" "python" "regex" "rust" "rust-format-args" "scss" "sql"
     "ssh_client_config" "sway" "toml" "tsx" "typescript" "xml" "yaml"
   ];
-  # aarch64: nixpkgs helix from cache.nixos.org (no emulated rust compile); x86: master, built on the build host
-  # (helix.cachix never matches: grammar override + our nixpkgs), so no cachix substituter: each miss costs a lookup
+  # aarch64: nixpkgs helix from the cache (no emulated rust compile); x86: master, built on the build host
   helixPkg = if pkgs.stdenv.hostPlatform.isAarch64 then pkgs.helix
     else borealis.helix.packages.${pkgs.stdenv.hostPlatform.system}.default.override {
       includeGrammarIf = g: builtins.elem g.name grammars;
@@ -31,19 +29,19 @@ in {
           marksman # markdown
           harper # grammar checker
           prettier # formatter
-          typescript-language-server # some LSP stuff
-          vscode-langservers-extracted # more lSP stuff
+          typescript-language-server
+          vscode-langservers-extracted
         ];
         settings = {
           theme = {
-            light = "iceberg-light"; # tokoyonight_day catppuccin_latte solarized-light
+            light = "iceberg-light";
             dark = "nord-night";
           };
 
           editor = {
             middle-click-paste = false;
             scroll-lines = 10; # mouse scroll
-            shell = ["fish" "-c"]; # default is bash
+            shell = ["fish" "-c"];
             trim-final-newlines = true; # only trims extra newlines
             trim-trailing-whitespace = true;
             popup-border = "all";
@@ -59,7 +57,7 @@ in {
             workspace-trust = { level = "none"; prompt = true; };
 
             lsp = {
-              display-messages = false; # ??
+              display-messages = false;
               display-inlay-hints = true;
               inlay-hints-length-limit = 20;
             };
@@ -74,9 +72,9 @@ in {
             };
             file-picker = {
               hidden = false; # show hidden files
-              git-global = false; # not necessary, we dont modify this
-              git-exclude = false; # ^
-              ignore = false; # ^
+              git-global = false;
+              git-exclude = false;
+              ignore = false;
             };
             search.smart-case = false; # do NOT be case sensitive no matter what
 

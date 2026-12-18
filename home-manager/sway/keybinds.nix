@@ -14,25 +14,17 @@
       "control+${mod}+${key}" = workspace step;
       "control+${mod}+shift+${key}" = moveItemToWorkspace step;
     }) [ dir vim ])) { left = "h"; right = "l"; up = "k"; down = "j"; };
-  # held keys: flurry toggles fire once (sway repeats bindsym by default, so a held
-  # Mod+Z would open/close the window at the repeat rate); steps (volume, mpd volume, brightness, workspace) keep repeating
+  # flurry toggles fire once when held (sway repeats bindsym by default); steps keep repeating
   stepping = [ "nop flurry volume up" "nop flurry volume down" "nop flurry brightness " "nop flurry workspace " "nop flurry media vol" ];
   noRepeat = lib.mapAttrs' (key: cmd: lib.nameValuePair
     (if lib.hasPrefix "nop flurry " cmd && !lib.any (p: lib.hasPrefix p cmd) stepping then "--no-repeat ${key}" else key) cmd);
 in {
   wayland.windowManager.sway = {
-    config.modes.resize = {
-      h = "resize shrink width 10px";
-      j = "resize grow height 10px";
-      k = "resize shrink height 10px";
-      l = "resize grow width 10px";
-      Left = "resize shrink width 10px";
-      Down = "resize grow height 10px";
-      Up = "resize shrink height 10px";
-      Right = "resize grow width 10px";
-      Escape = "mode default";
-      Return = "mode default";
-    };
+    config.modes.resize = { Escape = "mode default"; Return = "mode default"; }
+      // lib.concatMapAttrs (cmd: keys: lib.genAttrs keys (_: "resize ${cmd} 10px")) {
+        "shrink width" = [ "h" "Left" ]; "grow height" = [ "j" "Down" ];
+        "shrink height" = [ "k" "Up" ]; "grow width" = [ "l" "Right" ];
+      };
     config.keybindings = noRepeat (directionBinds // {
       # Volume
       "XF86AudioRaiseVolume" = "nop flurry volume up";
@@ -71,8 +63,8 @@ in {
       "control+${mod}+Tab" = "nop flurry toggleSideview"; # hides, or reopens the last page
       "${mod}+G" = "nop flurry toggleSideviewSize";
 
-      "${mod}+C" = "nop flurry hideNotif"; # Closes last notification
-      "${mod}+M" = "nop flurry invokeOldestNotif"; # Activates first action of the oldest notification!
+      "${mod}+C" = "nop flurry hideNotif"; # close the last notification
+      "${mod}+M" = "nop flurry invokeOldestNotif"; # first action of the oldest notification
       "control+${mod}+M" = "nop flurry invokeOldestNotif 1"; # 2nd action
       "shift+${mod}+M" = "nop flurry invokeOldestNotif 2"; # 3rd action
       "${mod}+S" = "nop flurry toggleStreamingMode";
@@ -96,9 +88,9 @@ in {
       # S = sleep, Q = shutdown, L = lock, R = restart
 
       # Mpris/spotify
-      "control+${mod}+S" = "nop flurry mpris toggle"; # toggle play/pause
-      "control+${mod}+D" = "nop flurry mpris next"; # next track
-      "control+${mod}+A" = "nop flurry mpris prev"; # previous track
+      "control+${mod}+S" = "nop flurry mpris toggle";
+      "control+${mod}+D" = "nop flurry mpris next";
+      "control+${mod}+A" = "nop flurry mpris prev";
 
       # Flurry MPD controls
       "${mod}+control+period" = "nop flurry media next";
@@ -107,7 +99,7 @@ in {
       "${mod}+less" = "nop flurry media prevPlaylist";
       "${mod}+slash" = "nop flurry media toggle";
 
-      "Print" = "nop flurry screenshot"; # Screenshot
+      "Print" = "nop flurry screenshot";
       "${mod}+Y" = "nop flurry colorPicker";
 
       "${mod}+minus" = "floating enable, resize set 1800 960, move scratchpad, move position center";
@@ -118,7 +110,7 @@ in {
       "${mod}+Q" = "kill";
       "${mod}+tab" = "workspace back_and_forth";
     });
-    # Scroll through workspaces
+    # scroll through workspaces
     extraConfig = ''
       bindsym --whole-window ${mod}+button5 ${workspace "+"}
       bindsym --whole-window ${mod}+button4 ${workspace "-"}

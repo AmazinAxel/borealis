@@ -17,7 +17,7 @@ in {
 
       enabledExtensions = with spicePkgs.extensions; [
         autoSkipVideo
-        adblock # blocks ads on homescreen?
+        adblock
         keyboardShortcut
         aiBandBlocker
         shuffle

@@ -16,12 +16,8 @@
         (.rate_limits.seven_day.resets_at // 0 | floor),
         (.context_window.current_usage // {} | (.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0))
       ] | @tsv')
-      # one git, no awk: shortstat totals what numstat lists (binary files add 0)
-      # git only fails without a .git from $dir up to / (and no GIT_DIR), so don't start it then;
-      # a symlink on the way stops the walk (git looks up the real path), as does a relative $dir
-      # exec: a redirect inside $( ) otherwise costs bash an extra fork
-      # only under ~/Projects: a repo's own .git/config outranks any other config, and an extracted archive's can name
-      # a program for git to run (core.fsmonitor; clean filters, which -c can't switch off by name) on a plain diff
+      # one git, only when a .git exists from $dir up (a symlink or relative $dir stops the walk)
+      # only under ~/Projects: a repo's own .git/config outranks any other config and can name a program for git to run
       add=0 del=0 st="" g=$dir
       if [[ $dir == "$HOME"/Projects/* ]]; then
         while [[ $g == /* && ! -e $g/.git && ! -L $g ]]; do g=''${g%/*}; done
@@ -252,7 +248,6 @@ in {
         defaultShell = "bash"; # to stop the check, this is a default setting
 
         inputNeededNotifEnabled = false;
-
         todoFeatureEnabled = false;
         spinnerTipsEnabled = false;
         spinnerVerbs = { mode = "replace"; verbs = [ "Vibing" ]; };
@@ -268,8 +263,7 @@ in {
         terminalProgressBarEnabled = false;
         timeFormat = "24-hour";
         prefersReducedMotion = true;
-        # showTurnDuration = false;
-        feedbackDrafts = "off"; # just in case. i know this isnt called but save tokens maybe
+        feedbackDrafts = "off";
         showThinkingSummaries = true; # readable thinking in ctrl+o
         voice = { enabled = true; mode = "tap"; }; # tap to start, tap again to stop + submit
         emojiCompletionEnabled = false;
@@ -304,7 +298,6 @@ in {
           DISABLE_FEEDBACK_COMMAND = "1";
           DISABLE_COST_WARNINGS = "1";
           CLAUDE_CODE_DISABLE_TERMINAL_TITLE = "1";
-          # CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
         };
 
         hooks = {

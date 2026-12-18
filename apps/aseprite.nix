@@ -13,10 +13,10 @@ in {
   home-manager.users.${user} = { lib, ... }: {
     xdg.configFile."aseprite/extensions/aseprite-nord" = {
       source = nordTheme;
-      recursive = true; # or breaks build!!
+      recursive = true; # a plain link breaks the build
     };
 
-    # aseprite keeps the value once set: start python (crudini) only when [theme] lacks it (boot runs this too)
+    # aseprite keeps the value once set: run crudini (python) only when [theme] lacks it
     home.activation.asepriteTheme = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
       ini=$HOME/.config/aseprite/aseprite.ini
       sed -n '/^\[theme\]/,/^\[/p' "$ini" 2>/dev/null | grep -x 'selected = Nord' >/dev/null \
