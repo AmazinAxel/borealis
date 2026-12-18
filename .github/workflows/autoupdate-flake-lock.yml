@@ -5,28 +5,54 @@ on:
     - cron: '0 9 * * 5' # Every Friday at 2AM PT
   workflow_dispatch:
 
+permissions: {}
+
+# actions pinned by commit: a moved tag can't swap the code that holds the write token
 jobs:
   update-flake-lock:
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
+    outputs:
+      pr: ${{ steps.update.outputs.pull-request-number }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Nix
-        uses: DeterminateSystems/determinate-nix-action@v3
+        uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f # v3.25.0
 
       - name: Update flake lock
         id: update
-        uses: DeterminateSystems/update-flake-lock@v29
+        uses: DeterminateSystems/update-flake-lock@da03c0f078bc4b2c37ee4f7e072d34bf8f188bb3 # v29
         with:
           pr-title: "chore: update flake lock" # token defaults to github.token
 
+  # the new lock's code runs here, with a read-only token that isn't left in the checkout
+  test:
+    needs: update-flake-lock
+    if: ${{ needs.update-flake-lock.outputs.pr != '' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: refs/pull/${{ needs.update-flake-lock.outputs.pr }}/head
+
+  # only a lock that still evaluates gets merged, and only the commit that was tested
+  merge:
+    needs: [update-flake-lock, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
       - name: Merge PR
-        if: ${{ steps.update.outputs.pull-request-number != '' }}
-        run: gh pr merge "${{ steps.update.outputs.pull-request-number }}" --rebase --delete-branch
+        run: gh pr merge "$PR" --repo "$REPO" --rebase --delete-branch --match-head-commit "$SHA"
         env:
+          PR: ${{ needs.update-flake-lock.outputs.pr }}
+          SHA: ${{ needs.test.outputs.sha }}
+          REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
