@@ -59,7 +59,7 @@
       seen+="$s:"$'\n'"$s:$w"$'\n'
       tmux selectl -t "=$s:$w" "$layout" 2>/dev/null # applies once the window has all its panes
       case ''${cmd%% *} in # preapproved apps rerun; anything else is only typed, since rerunning could repeat side effects
-        "'claude'") tmux send -t "$id" "claude --dangerously-skip-permissions --continue" Enter ;;
+        "'claude'") tmux send -t "$id" "claude --dangerously-skip-permissions --continue" Enter ;; # reopens and waits for a prompt; Bash stays in its sandbox (claude.nix)
         "'yazi'" | "'m'" | "'nvim'") tmux send -t "$id" -l "$cmd"; tmux send -t "$id" Enter ;;
         ?*) tmux send -t "$id" -l "$cmd" ;;
       esac
