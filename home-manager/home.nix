@@ -12,11 +12,9 @@
   ];
 
   home = {
-    # With useUserPackages this step only removes a home-manager-path that a standalone HM put in the nix-env
-    # profile, which a tmpfs home never has; it ran nix-env -q (~20 ms) on every boot, before greetd
+    # with useUserPackages this only cleans up after a standalone HM (never on a tmpfs home): nix-env -q every boot
     activation.installPackages = lib.mkForce (lib.hm.dag.entryAfter [ "writeBoundary" ] "");
 
-    # Global cursor
     pointerCursor = {
       enable = true;
       name = "Bibata-Modern-Ice";
@@ -34,7 +32,7 @@
   xdg = {
     configFile."xdg-terminals.list".text = "footclient.desktop\n"; # open in Terminal
 
-    dataFile."fonts".source = ./fonts; # Symlink fonts
+    dataFile."fonts".source = ./fonts;
 
     userDirs = {
       enable = true;

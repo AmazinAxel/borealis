@@ -6,8 +6,6 @@ in {
   environment.persistence."/persist".users.${user}.directories = [ ".local/share/org.gnome.TextEditor" ]; # session + unsaved drafts
 
   home-manager.users.${user} = hm: {
-    # defaults kept: style-variant follow (system dark/light, scheme swapped via the metadata below),
-    # recolor-window (whole window takes the scheme's colors), spellcheck, restore-session
     dconf.settings."org/gnome/TextEditor" = {
       style-scheme = "nord";
       # match site/static/css/cabin.css body: 16px/1.5 Sora (16px = 12pt)
@@ -17,8 +15,7 @@ in {
       last-save-directory = "file://${hm.config.xdg.userDirs.download}";
     };
 
-    # roles follow https://www.nordtheme.com/docs/colors-and-palettes; Text Editor swaps the pair on
-    # system dark/light via light-variant/dark-variant, and recolors its chrome from the *_color metadata
+    # Text Editor swaps the pair on system dark/light (light-variant/dark-variant) and recolors its chrome from *_color
     xdg.dataFile = lib.mapAttrs' (id: s: lib.nameValuePair "gtksourceview-5/styles/${id}.xml" { text = with nord; ''
       <?xml version="1.0" encoding="UTF-8"?>
       <style-scheme id="${id}" name="${s.name}" version="1.0">

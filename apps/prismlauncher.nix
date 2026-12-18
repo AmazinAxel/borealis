@@ -36,16 +36,14 @@ in {
       enable = true;
       package = pkgs.prismlauncher.override { jdks = [ pkgs.jdk25 ]; }; # current Minecraft only (not 8/17/21 too)
     };
-    # HM's settings activation starts python (crudini) on every activation, so every boot; merging only changes
-    # the file when a line is missing, so start it only then
+    # HM's own settings activation runs crudini (python) every boot: run it only when a line is missing
     home.activation.prismlauncherConfigActivation = hm.lib.hm.dag.entryAfter [ "linkGeneration" ] ''
       cfg="${data}/prismlauncher.cfg"
       mkdir -p "${data}"
       [ -e "$cfg" ] || echo '[General]' > "$cfg"
       grep -qFxvf "$cfg" ${settings} && run ${pkgs.crudini}/bin/crudini --merge --ini-options=nospace "$cfg" < ${settings}
     '';
-    # what programs.prismlauncher.themes.Nord writes, minus its pathIsDirectory assertion: that read the fetched
-    # source during eval (import-from-derivation: every eval waits on the download, and fails where IFD is off)
+    # programs.prismlauncher.themes.Nord minus its pathIsDirectory assertion (import-from-derivation at eval)
     home.file = {
       "${data}/themes/Nord" = { source = "${prismThemes}/themes/Nord"; recursive = true; };
       "${data}/iconthemes/Ore UI".source = "${prismThemes}/icons/Ore UI";

@@ -38,9 +38,7 @@ in {
   environment = {
     systemPackages = with pkgs; [
       # Desktop services
-      # password management: pass (overlay above: git-minimal, no X11; passff-host gets the same one)
-      # clipboard/passmenu (pass -c picks wl-copy, from wl-clipboard-rs, under Wayland either way; flurry has its own picker)
-      pass
+      pass # overlay above: git-minimal, no X11
       xdg-terminal-exec # open in terminals
       wl-clipboard-rs # wl-copy/wl-paste: helix, claude image paste, yazi
 
@@ -119,10 +117,8 @@ in {
   programs = {
     dconf = {
       enable = true;
-      # HM's dconf.settings (GTK theme, cursor, font, apps' prefs) as a system database, compiled at build time: HM
-      # would dbus-run-session + dconf load on every boot, before greetd (HM's dconf is off in gtk.nix). The user
-      # database on tmpfs ~/.config starts empty each boot and still takes runtime changes over these.
-      # HM writes bare Nix ints as int32 (cursor-size); NixOS wants them marked
+      # HM's dconf.settings as a system database compiled at build time, not loaded on every boot before greetd.
+      # HM writes bare ints as int32; NixOS wants them marked
       profiles.user.databases = let int32 = v: if lib.isInt v then lib.gvariant.mkInt32 v else if lib.isList v then map int32 v else v; in
         [ { settings = lib.mapAttrs (_: lib.mapAttrs (_: int32)) config.home-manager.users.${user}.dconf.settings; } ];
     };
@@ -158,12 +154,10 @@ in {
   ];
 
   services = {
-    # no daemons nothing here uses: color profiles (only printing pulls colord), udisks (usb automount is the udev rule below, no gvfs:
-    # remote files are yazi's sftp)
+    # unused daemons: usb automount is the udev rule below, remote files are yazi's sftp
     colord.enable = false;
     udisks2.enable = false;
-    # usb automount, no daemon: mounts on first access at /run/media/system/<label>, unmounts after 10s idle (safe to pull),
-    # units go away on unplug; --owner gives the user filesystems without unix owners (refused on the rest)
+    # usb automount on first access, unmounted after 10s idle; --owner only for filesystems without unix owners
     udev.extraRules = ''
       ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_TYPE}=="vfat|exfat|ntfs", RUN+="${config.systemd.package}/bin/systemd-mount --no-block --automount=yes --timeout-idle-sec=10s --collect --owner=${user} -o nosuid,nodev $devnode"
       ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_USAGE}=="filesystem", ENV{ID_FS_TYPE}!="vfat|exfat|ntfs", RUN+="${config.systemd.package}/bin/systemd-mount --no-block --automount=yes --timeout-idle-sec=10s --collect -o nosuid,nodev $devnode"
@@ -177,22 +171,17 @@ in {
     scx-loader = { # sched_ext scheduler that favors interactive tasks
       enable = true;
       config.default_sched = "scx_lavd";
-      # only that scheduler: scx.rustscheds is 29 binaries in 228M, scx_lavd 13M of it
-      schedsPackages = [ (pkgs.runCommand "scx-lavd" { passthru.schedulers = [ "scx_lavd" ]; } ''
-        install -Dm555 -t $out/bin ${pkgs.scx.rustscheds}/bin/scx_lavd
-      '') ];
     };
 
     greetd = { # Autologin; enables graphical-desktop: pipewire (alsa, pulse), graphics, default fonts
       enable = true;
       settings = {
-        # a class=user session: as the greeter (class=greeter) it isn't the display session, so any
-        # ssh login would take that over and polkit would deny the user services (suspend, fprintd)
+        # class=user session: as the greeter, an ssh login would take over the display session and break polkit
         initial_session = {
           command = "${sway}";
           inherit user;
         };
-        # no logout/greeter: if sway ever exits, restart greetd so initial_session autologins again (class=user)
+        # if sway exits, restart greetd so initial_session autologins again
         default_session = {
           command = "${config.systemd.package}/bin/systemctl restart greetd";
           user = "root";
@@ -215,7 +204,7 @@ in {
     save_mode=suggested
   '';
 
-  # Since we dont use the sway nix module we have to set the portal explicitly for things like flatpak and screensharing to work
+  # no sway nix module, so the portals are set here
   xdg.portal = {
     wlr = {
       enable = true;

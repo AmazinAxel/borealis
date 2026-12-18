@@ -1,10 +1,7 @@
 { pkgs, lib, config, ... }: let
   inherit (config.borealis) user;
-  # nixpkgs' pre-switch-checks script, same text, checked with bash -n instead of shellcheck: shellcheck is haskell, and
-  # its drvPath alone evaluates the whole ghc bootstrap (~250k thunks, a fifth of a server's eval cpu). Its checks
-  # (no-nix-channel, switchInhibitors) are nixpkgs' own, linted upstream. The option is readOnly with a default, so
-  # this declaration adds an apply that replaces it (the default is then never evaluated; a nixpkgs apply would clash
-  # loudly here, not silently).
+  # nixpkgs' pre-switch-checks script, checked with bash -n instead of shellcheck: shellcheck's drvPath alone evaluates
+  # the ghc bootstrap (a fifth of a server's eval). The option is readOnly, so an apply replaces it
   preSwitchChecks = { options.system.preSwitchChecksScript = lib.mkOption {
     apply = _: lib.getExe (pkgs.writeShellApplication {
       name = "pre-switch-checks";
@@ -34,7 +31,7 @@ in {
 
   # Perlless (from nixpkgs profiles/perlless.nix): users and /etc without the perl activation scripts
   system = {
-    etc.overlay.enable = lib.mkDefault true; # needs EROFS_FS in the kernel: a custom kernel without it (alechandheld linux-h700) fails boot at /run/nixos-etc-metadata, so set this false there
+    etc.overlay.enable = lib.mkDefault true; # needs EROFS_FS in the kernel
     tools = lib.genAttrs [ "nixos-rebuild" "nixos-generate-config" "nixos-install" "nixos-enter" "nixos-option" "nixos-build-vms" ]
       (_: { enable = lib.mkDefault false; }); # never install from here (nixos-generate-config pulls perl); ns/nde replace nixos-rebuild
   };
@@ -116,20 +113,16 @@ in {
     };
   };
 
-  programs = {
-    fish = {
-      enable = true;
-      useBabelfish = true; # env scripts translated at build, no bash spawn per shell
-    };
+  programs.fish = {
+    enable = true;
+    useBabelfish = true; # env scripts translated at build, no bash spawn per shell
   };
   i18n.supportedLocales = [ "en_US.UTF-8/UTF-8" ]; # glibc-locales: ~3M, not 223M
-  boot.enableContainers = false; # no nspawn/nixos-container (nixos-container pulls perl)
   # no machinectl/importctl image pulls (importd: gnupg in the closure)
   # vsock sshd: VMs only, no host is one; lastlog2-import: one-off migration from the old lastlog
   systemd.suppressedSystemUnits = [ "systemd-importd.service" "systemd-importd.socket" "sshd-vsock.socket" "sshd-vsock@.service" "lastlog2-import.service" ];
   programs.bash.completion.enable = false; # fish everywhere; also drops nix-bash-completions
-  # nix.nix and the nftables firewall add these unconditionally: nix-info (bug-report helper), nixos-firewall-tool, emptied;
-  # every FHS env (steam, steam-run, ...) bundles full glibcLocales (222M): give them the system set instead
+  # nix-info and nixos-firewall-tool are added unconditionally: emptied. FHS envs get the system locales, not 222M
   nixpkgs.overlays = [ (final: prev: {
     nix-info = final.emptyDirectory;
     nixos-firewall-tool = final.emptyDirectory;
@@ -138,12 +131,21 @@ in {
     };
   }) ];
 
+  # scx-loader: only the scheduler it runs (13M), not all of scx_rustscheds (228M)
+  services.scx-loader.schedsPackages = let
+    s = config.services.scx-loader.config.default_sched;
+    all = pkgs.scx.rustscheds;
+  in lib.mkIf (s != null && s != "") [ (pkgs.runCommand "${s}-${all.version}" {
+    passthru.schedulers = [ s ];
+    inherit (all) meta;
+    disallowedReferences = [ all ];
+  } "install -Dm555 -t $out/bin ${all}/bin/${s}") ];
+
   zramSwap = {
     enable = lib.mkDefault true;
     memoryPercent = lib.mkDefault 100;
   };
-  # nixpkgs builds it against pkgs.systemd, but the system runs a patched systemd.package: a second 68M systemd.
-  # Copy the cached build and repoint it (same-length store paths, binary safe). No recompile.
+  # built against pkgs.systemd, not the patched systemd.package (a second 68M systemd): repoint the cached build
   services.zram-generator.package = lib.mkIf (config.systemd.package != pkgs.systemd) (let zg = pkgs.zram-generator; in pkgs.runCommand zg.name {
     inherit (zg) passthru meta;
     disallowedReferences = [ pkgs.systemd ];
@@ -154,10 +156,7 @@ in {
   '');
 
   nixpkgs.config.allowUnfree = true;
-  # gc after every deploy (nde; the build host after each deploy it built): keep 14 days of generations to roll back
-  # to (boot deploys need the running one in the menu), then trim what it freed. No timers. Runs in the background so
-  # no deploy waits on it (journalctl -u deploy-gc); restart: a deploy mid-gc reruns it against the newest roots.
-  # Nix gc is safe beside builds/copies (temp roots) and to interrupt (reboot right after a boot deploy).
+  # gc after every deploy instead of a timer, in the background; a deploy mid-gc reruns it against the newest roots
   systemd.services.deploy-gc = {
     description = "Nix gc and fstrim after a deploy";
     serviceConfig = { Type = "oneshot"; Nice = 19; IOSchedulingClass = "idle"; };
@@ -174,8 +173,7 @@ in {
     '';
   };
   security.sudo-rs.extraRules = [{ groups = [ "wheel" ]; commands = [{ command = "/etc/deploy-gc"; options = [ "NOPASSWD" ]; }]; }]; # nde: no second password prompt
-  # hosts that build for others: nde points /nix/var/nix/gcroots/hosts/<host> at that host's latest system, so gc here
-  # keeps exactly one closure per host (the next deploy repoints it, the old one becomes garbage)
+  # build hosts keep one root per deployed host (nde repoints it)
   systemd.tmpfiles.rules = lib.mkIf (config.borealis.buildHost == null || config.borealis.buildHost == config.networking.hostName)
     [ "d /nix/var/nix/gcroots/hosts 0755 ${user} - -" ];
   nix = {
@@ -193,9 +191,7 @@ in {
   nixpkgs.flake.setNixPath = false; # no NIX_PATH: no <nixpkgs> or nix-shell users, flakes and nsp only
 
   services = {
-    # The same cap for a journal kept in RAM (tmpfs-root hosts: Storage=volatile, /run/log/journal), which SystemMaxUse
-    # doesn't cover: there journald's default is a tenth of /run, itself a quarter of the RAM (51 MB of a 2 GB host,
-    # 400 MB of 16 GB), all of it memory nothing else can use
+    # RuntimeMaxUse caps a journal kept in RAM, which SystemMaxUse doesn't cover
     journald.settings.Journal = { SystemMaxUse = "20M"; RuntimeMaxUse = "20M"; };
     logrotate.enable = lib.mkDefault false; # journald only, no log files
 
@@ -221,8 +217,7 @@ in {
   };
   environment = {
     defaultPackages = lib.mkForce [];
-    # core packages minus GNU coreutils/find/diff (uutils below), cpio, patch, netcat (libressl), host (bind):
-    # replaces NixOS's list and network-interfaces' additions (one merged option, so all of it)
+    # core packages minus GNU coreutils/find/diff (uutils below), cpio, patch, netcat and host
     corePackages = lib.mkForce (with pkgs; [
       acl attr bashInteractive bzip2 curl gawk getent getconf gnugrep gnused gnutar gzip xz less libcap ncurses
       mkpasswd procps su time util-linux which zstd stdenv.cc.libc

@@ -22,10 +22,8 @@ in {
     enable = true;
     package = pkgs.yazi.override {
       extraPackages = with pkgs; [ ouch _7zz zip zstd ]; # compress.yazi: 7zz, zip, zstd (tar, gzip, xz, bzip2 are on every host)
-      # moving to another file kept blanking the preview for a frame (a flicker while scrolling): text previews keep the old one until theirs lands
-      # which-key popup: columns that fit the width, keys padded to the longest, square border (as full-border)
-      # sixel: erase + draw of a preview image in one synchronized update, not two bare writes (gaps, half images)
-      # every built-in border (input, confirm, pick, help, tasks, notify, spot, ui.Border) square, not rounded
+      # patches: no preview flicker while scrolling, a which-key popup that fits the width, synchronized sixel
+      # redraws; every built-in border square
       yazi-unwrapped = pkgs.yazi-unwrapped.overrideAttrs (o: {
         patches = (o.patches or [ ]) ++ [ ./yazi-keep-preview.patch ./yazi-which-fit.patch ./yazi-sixel-sync.patch ];
         postPatch = (o.postPatch or "") + ''
@@ -111,7 +109,7 @@ in {
       { on = "y"; run = [ ''shell -- for path in %s; do echo "file://$path"; done | wl-copy -t text/uri-list'' "yank" ]; desc = "Yank + clipboard"; }
     ] ++ map (n: { on = toString n; run = "plugin smart-switch ${toString (n - 1)}"; desc = "Tab ${toString n}"; }) (lib.range 1 9);
     settings.keymap.input.prepend_keymap = [{ on = "<Esc>"; run = "close"; desc = "Cancel input"; }]; # one Esc, no vi normal mode
-    # no status bar (yazi has no option for it): its row gets 0 height; mime-ext: mime from the extension, no file(1)
+    # no status bar (yazi has no option for it): its row gets 0 height
     initLua = pkgs.writeText "init.lua" ''
       require("mime-ext"):setup()
       require("full-border"):setup { set = "plain" } -- square, as m.c's boxes
