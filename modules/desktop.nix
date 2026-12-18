@@ -204,6 +204,22 @@ in {
     };
   };
 
+  # DNS-over-TLS with the certificate checked: opportunistic lets anyone on a cafe's wifi downgrade it to plain DNS. A
+  # captive portal that blocks port 853 leaves no DNS until you log in: `dns-portal` relaxes it until `dns-portal off`
+  # (or reboot), as a runtime drop-in
+  services.resolved.settings.Resolve.DNSOverTLS = "yes";
+  environment.etc."fish/functions/dns-portal.fish".text = ''
+    function dns-portal -d "captive portal: opportunistic DNS-over-TLS until `dns-portal off` or reboot"
+      set -l d /run/systemd/resolved.conf.d
+      if test "$argv[1]" = off
+        sudo rm -f $d/portal.conf; or return
+      else
+        sudo sh -c "mkdir -p $d && printf '[Resolve]\nDNSOverTLS=opportunistic\n' > $d/portal.conf"; or return
+      end
+      sudo systemctl restart systemd-resolved
+    end
+  '';
+
   security = {
     rtkit.enable = true; # better audio latency
     pam.services.flurry-auth.nodelay = true; # handle our own delays
