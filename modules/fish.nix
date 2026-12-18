@@ -60,7 +60,7 @@ in {
       batch=(); [[ -t 0 ]] || batch=(-o BatchMode=yes) # tty: ask the key passphrase once (AddKeysToAgent caches it); scripts/claude fail fast
       out=$(ssh "''${batch[@]}" ${ssh} nix build --no-link --print-out-paths "''${refs[@]}")
       mapfile -t paths <<<"$out"
-      nix-store -r "''${paths[@]}" >/dev/null # the daemon substitutes: CDN for public paths, then each build host cache path (direct, relay)
+      nix-store -r --no-gc-warning "''${paths[@]}" >/dev/null # the daemon substitutes: CDN for public paths, then each build host cache path (direct, relay)
       exec nix shell "''${paths[@]}" "''${run[@]}"
     '' else ''
       exec nix shell "''${refs[@]}" "''${run[@]}"
@@ -263,7 +263,7 @@ in {
             end
             if test $h = ${host}
     '' + lib.optionalString remote ''
-              ${job} nix-store -r $syss[$i] >/dev/null &; set -a pids $last_pid # daemon substitution: CDN, then borealis.buildHostCaches in order
+              ${job} nix-store -r --no-gc-warning $syss[$i] >/dev/null &; set -a pids $last_pid # daemon substitution: CDN, then borealis.buildHostCaches in order
     '' + ''
             else if test $h != "${toString buildHost}"
               ${job} ${copy} $syss[$i] >&2 &; set -a pids $last_pid
