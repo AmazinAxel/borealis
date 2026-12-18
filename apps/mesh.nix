@@ -4,6 +4,9 @@
   #   wg1: every host and phone through the hub. `<host>` (its wg1 address) goes over wg0 while a direct link is up
   #   wgx: exit node (wg-exit.service, flurry's VPN button)
   # New host: add peers.<host>.id, then `mesh-provision` before first boot or `mesh-enroll` once it runs.
+  # presharedKeys: a per-pair preshared key on top of X25519, so recorded traffic stays sealed against a future quantum
+  # computer; free at runtime. The seed lives only on the enrolling desktops (/var/lib/wireguard/psk-seed) and
+  # `mesh-psk push` gives each host only its own pairs' keys (/persist, never the store or git). Rollout: ./mesh.md
   cfg = config.borealis.mesh;
   name = config.networking.hostName;
   # keys applied here, not as option definitions: a key without a peers entry is ignored instead of breaking eval
@@ -22,6 +25,63 @@
   ip6 = net: p: "fd77:${toString net}::${toString p.id}";
   dir = "/var/lib/wireguard";
   key = "${dir}/key";
+  seed = "${dir}/psk-seed"; # root 0600, enrolling desktops only (mesh-psk init/copy)
+  pskDir = "${dir}/psk/${toString cfg.presharedKeys}"; # one file per peer, pushed by mesh-psk (root:systemd-network 0640)
+  psk = n: lib.optionalAttrs (cfg.presharedKeys != null) { PresharedKeyFile = "${pskDir}/${n}"; };
+  gid = toString config.ids.gids.systemd-network; # static: also right on a card or an extra-files dir
+  # mesh-psk-bundle <seed file> <epoch> <own pubkey> < "peer pubkey" lines: "peer key" lines, each pair's preshared key
+  # (same on both ends: keys sorted, C collation). Runs as root on a desktop: the seed never leaves it
+  pskBundle = pkgs.writeShellScript "mesh-psk-bundle" ''
+    set -eu
+    export LC_ALL=C PATH=${pkgs.coreutils}/bin
+    seed=$(head -n1 "$1")
+    [ -n "$seed" ] || { echo "mesh-psk: empty seed $1" >&2; exit 1; }
+    while read -r n pub; do
+      { read -r a; read -r b; } < <(printf '%s\n' "$3" "$pub" | sort)
+      printf '%s ' "$n"
+      printf 'borealis-mesh-psk-%s\n%s\n%s\n%s\n' "$2" "$seed" "$a" "$b" | sha256sum | cut -c1-64 | tr a-f A-F | basenc --base16 -d | base64
+    done
+  '';
+  # mesh-psk-install <epoch> <bundle file|-> [root]: as root on the target, from a bundle above. Writes
+  # <root>${dir}/psk/<epoch>/<peer> (atomic), drops peers not in the bundle and epochs older than the previous one
+  # (a rollback to the last generation still finds its keys), and a public checksum so mesh-psk push skips hosts that
+  # are current. POSIX sh and core utilities only: mesh-psk push sends it inline (`sudo sh -c`), so a target needs
+  # nothing installed first. Never restarts networkd: new peers' keys load with the deploy that adds them, a new epoch
+  # with the reboot (mesh.md)
+  pskInstall = pkgs.writeText "mesh-psk-install" ''
+    set -eu
+    umask 027
+    e=$1; in=$2; d=''${3-}${dir}
+    case $e in ""|0*|*[!0-9]*) echo "mesh-psk-install: bad epoch" >&2; exit 1 ;; esac
+    [ "$in" = - ] && in=/dev/stdin
+    [ -d "$d" ] || (umask 022; mkdir -p "''${d%/*}") # a fresh card or extra-files dir: plain parents
+    install -d -m 0751 -g ${gid} "$d"
+    install -d -m 0750 -g ${gid} "$d/psk" "$d/psk/$e"
+    keep=" "; changed=; all=
+    while read -r n k; do
+      case $n in ""|-*|*[!a-z0-9-]*) echo "mesh-psk-install: bad peer name" >&2; exit 1 ;; esac
+      case $k in *[!A-Za-z0-9+/=]*) echo "mesh-psk-install: bad key for $n" >&2; exit 1 ;; esac
+      [ "''${#k}" = 44 ] || { echo "mesh-psk-install: bad key for $n" >&2; exit 1; }
+      f=$d/psk/$e/$n
+      if [ "$(cat "$f" 2>/dev/null || true)" != "$k" ]; then
+        printf '%s\n' "$k" > "$f.new"; chgrp ${gid} "$f.new"; mv -f "$f.new" "$f"; changed="$changed $n"
+      fi
+      keep="$keep$n "; all="$all$n $k
+    "
+    done < "$in"
+    [ "$in" = /dev/stdin ] || rm -f -- "$in" # the copy in the user's runtime dir
+    for f in "$d/psk/$e"/*; do
+      [ -e "$f" ] || continue
+      case $keep in *" ''${f##*/} "*) ;; *) rm -f -- "$f"; changed="$changed -''${f##*/}" ;; esac
+    done
+    for o in "$d/psk"/*; do
+      b=''${o##*/}
+      case $b in ""|*[!0-9]*) continue ;; esac
+      [ "$b" -ge $((e - 1)) ] || { rm -rf -- "$o" "$d/psk-$b.sum"; }
+    done
+    printf '%s' "$all" | sha256sum | cut -c1-64 > "$d/psk-$e.sum.new"; chmod 644 "$d/psk-$e.sum.new"; mv -f "$d/psk-$e.sum.new" "$d/psk-$e.sum"
+    echo "''${changed:- unchanged}"
+  '';
   networkctl = "${config.systemd.package}/bin/networkctl";
   mark = 51820; # wireguard's own udp: skips the exit route
   port = { mesh = 51820; hub = 51821; exit = 51822; };
@@ -31,8 +91,8 @@
   addrs = net: p: subnet: [ "${ip4 net p}/${if subnet then "24" else "32"}" "${ip6 net p}/${if subnet then "64" else "128"}" ];
   # keepalive holds the NAT open for the relay; the exit only carries replies
   toHub = ep: keepalive: allowed: lib.optional (hub.pubkey != null && ep != null)
-    ({ PublicKey = hub.pubkey; Endpoint = ep; AllowedIPs = allowed; } // lib.optionalAttrs keepalive { PersistentKeepalive = 25; });
-  fromHub = net: peers: lib.mapAttrsToList (_: p: { PublicKey = p.pubkey; AllowedIPs = addrs net p false; }) peers;
+    ({ PublicKey = hub.pubkey; Endpoint = ep; AllowedIPs = allowed; } // psk cfg.hub // lib.optionalAttrs keepalive { PersistentKeepalive = 25; });
+  fromHub = net: peers: lib.mapAttrsToList (n: p: { PublicKey = p.pubkey; AllowedIPs = addrs net p false; } // psk n) peers;
   link = n: extra: { matchConfig.Name = n; linkConfig.RequiredForOnline = "no"; } // extra;
   # the bare wg binary: wireguard-tools' wrapper pulls in iptables, iproute2, openresolv and procps (110 MiB)
   wgBin = pkgs.runCommand "wg-${pkgs.wireguard-tools.version}" { disallowedReferences = [ pkgs.wireguard-tools ]; } "install -Dm555 ${pkgs.wireguard-tools}/bin/.wg-wrapped $out/bin/wg";
@@ -53,12 +113,28 @@
   # trusted sources over wg0 (pinned to their keys) and wg1 (only the hub could forge these)
   trusted4 = lib.concatLists (lib.mapAttrsToList (_: p: [ (ip4 0 p) (ip4 1 p) ]) trusted);
   trusted6 = lib.mapAttrsToList (_: p: ip6 1 p) trusted;
+  # by interface for mesh-trust: on a host's wg1 only the hub's key vouches for a source, so the hub could forge any
+  # trusted relay address there. Phones (wg1 is all they have) keep every port; hosts' relayed sources reach sshd only
+  # (its key login is the second gate), or nothing with trustRelay off. On the hub each wg1 peer is pinned like wg0
+  trustedPhones = lib.filterAttrs (_: p: p.mobile) trusted;
+  trustedHosts = lib.filterAttrs (_: p: !p.mobile) trusted;
+  sshPorts = lib.optionals config.services.openssh.enable config.services.openssh.ports;
+  relayRules = sel: ports: let ps = lib.optionalString (ports != null) " tcp dport ${tcpSet ports}"; in lib.optionalString (sel != { }) ''
+    iifname "wg1" ip saddr ${set (lib.mapAttrsToList (_: ip4 1) sel)}${ps} accept
+    iifname "wg1" ip6 saddr ${set (lib.mapAttrsToList (_: ip6 1) sel)}${ps} accept
+  '';
   tcpSet = ports: set (map toString ports);
 in {
   options.borealis.mesh = with lib; {
     hub = mkOption { type = types.str; }; # peer reachable from anywhere (public address or UDP tunnel): relay, exit node
     externalInterface = mkOption { type = types.nullOr types.str; default = null; }; # hub's uplink for exit NAT
     keysFile = mkOption { type = types.nullOr types.path; default = null; }; # { host = pubkey; } written by mesh-enroll: set ./mesh-keys.json at the flake root
+    # trusted hosts may ssh in over the relay (wg1). The hub could forge their relay addresses there, so off it leaves the
+    # hub nothing to reach but phones' ports and openPorts, and hosts without a direct link (off the LAN) can't ssh in
+    trustRelay = mkOption { type = types.bool; default = true; };
+    # null: off. A number (the epoch) turns them on: `mesh-psk push` the keys first, then every host at once with boot +
+    # reboot (a pair with a key on one end only can't handshake). Bump it to rotate every pair's key (mesh.md)
+    presharedKeys = mkOption { type = types.nullOr types.ints.positive; default = null; };
     peers = mkOption {
       type = types.attrsOf (types.submodule ({ config, ... }: {
         options = {
@@ -112,13 +188,21 @@ in {
     };
     environment.persistence."/persist".directories = [{ directory = dir; group = "systemd-network"; mode = "0751"; }];
     environment.systemPackages = [ wgBin ]; # `sudo wg show`, the runbooks' `wg set`
+
+    # preshared keys: ${pskDir}/<peer>, pushed by mesh-psk from a desktop (no unit here makes them: a host never sees
+    # the seed). networkd reads them with the private key; this bind mount (impermanence) has to be up first. A peer
+    # whose file is missing is left out of its netdev: fails closed
+    systemd.services.systemd-networkd = lib.mkIf (cfg.presharedKeys != null) rec {
+      wants = [ "var-lib-wireguard.mount" ];
+      after = wants;
+    };
     systemd.tmpfiles.rules = [ "z ${dir} 0751 - systemd-network -" "z ${key}.pub 0644 - - -" ]; # hosts keyed before 0751
 
     systemd.network = {
       netdevs = {
         "50-wg0" = netdev "wg0" { ListenPort = port.mesh; } // {
           # AllowedIPs here, not from wgautomesh: it skips peers with a fresh handshake, so ones lost on a networkd restart never came back
-          wireguardPeers = lib.mapAttrsToList (_: p: { PublicKey = p.pubkey; AllowedIPs = [ "${ip4 0 p}/32" "${ip4 1 p}/32" ]; }) otherHosts;
+          wireguardPeers = lib.mapAttrsToList (n: p: { PublicKey = p.pubkey; AllowedIPs = [ "${ip4 0 p}/32" "${ip4 1 p}/32" ]; } // psk n) otherHosts;
         };
         "50-wg1" = netdev "wg1" ({ RouteTable = "off"; } // lib.optionalAttrs isHub { ListenPort = port.hub; }) // {
           wireguardPeers = if isHub then fromHub 1 others else toHub hub.endpoints.hub true [ "10.77.1.0/24" "fd77:1::/64" ]; # relayed sources only: the hub cannot pose as a wg0 address
@@ -249,8 +333,9 @@ in {
           ct state != new accept
           iifname "wg0" udp dport ${toString config.services.wgautomesh.settings.gossip_port} accept
           ${lib.optionalString (me.openPorts != [ ]) "tcp dport ${tcpSet me.openPorts} accept"}
-          ${lib.optionalString (trusted != { }) "ip saddr ${set trusted4} accept"}
-          ${lib.optionalString (trusted != { }) "ip6 saddr ${set trusted6} accept"}
+          ${lib.optionalString (trusted != { }) "iifname ${if isHub then "{ \"wg0\", \"wg1\" }" else "\"wg0\""} ip saddr ${set trusted4} accept"}
+          ${lib.optionalString (trusted != { } && isHub) "iifname \"wg1\" ip6 saddr ${set trusted6} accept"}
+          ${lib.optionalString (!isHub) (relayRules trustedPhones null + lib.optionalString (cfg.trustRelay && sshPorts != [ ]) (relayRules trustedHosts sshPorts))}
           drop
         }
       '';
@@ -286,13 +371,104 @@ in {
     commitNote = "; and echo \"mesh-keys.json changed in ${toString bh}:${config.borealis.flake}: commit it there (sys-sync skips a dirty build host tree)\" >&2";
     hostNames = toString (lib.attrNames (lib.filterAttrs (_: p: !p.mobile) cfg.peers));
     mobileNames = toString (lib.attrNames (lib.filterAttrs (_: p: p.mobile) cfg.peers));
-    gid = toString config.ids.gids.systemd-network;
     install = "sudo sh -c 'install -m 600 -o root -g root \\\"\\$1\\\" ${dir}/gossip && rm \\\"\\$1\\\"; systemctl restart wgautomesh 2>/dev/null; true' sh \\\"\\$XDG_RUNTIME_DIR/mesh-gossip\\\"";
+    user = config.borealis.user;
+    pskOn = cfg.presharedKeys != null;
+    epoch = toString (if pskOn then cfg.presharedKeys else 1); # mesh-psk's default: what this host's config runs
+    # init/copy: the seed only on trusted desktops (not the build host or a server: unencrypted /persist, more exposure)
+    desktop = config.services.greetd.enable && me.trusted && name != bh;
+    seedHolders = lib.attrNames (lib.filterAttrs (n: p: p.trusted && !p.mobile && n != bh && n != cfg.hub && n != name) cfg.peers);
+    mobileJson = builtins.toJSON (lib.attrNames (lib.filterAttrs (_: p: p.mobile) cfg.peers));
+    namesJson = builtins.toJSON (lib.attrNames cfg.peers);
+    staticKeys = pkgs.writeText "mesh-static-keys.json" (builtins.toJSON (lib.mapAttrs (_: p: p.pubkey) (lib.filterAttrs (_: p: p.pubkey != null) cfg.peers)));
+    noSeed = "echo 'no preshared key seed on ${name}: run this on a desktop that has it, or mesh-psk init / mesh-psk copy ${name} (apps/mesh.md)' >&2";
+    pushPsk = hosts: lib.optionalString pskOn "mesh-psk push ${hosts}; or echo 'preshared keys missing on the hosts above: those links stay down (fail closed) until mesh-psk push reaches them' >&2";
   in {
+    # mesh-psk: the preshared keys (presharedKeys). The seed (${seed}, root 0600) lives only on trusted desktops; each
+    # host gets only its own pairs' keys from `mesh-psk push`, as root via one sudo per host whose keys changed.
+    #   mesh-psk init                         first desktop: make the seed
+    #   mesh-psk copy <desktop>               give another trusted desktop the seed (over ssh, post-quantum key exchange)
+    #   mesh-psk push [-e epoch] [host...]    write each host's pair keys (default: every keyed host; phones: mesh-phone)
+    #   mesh-psk write [-e epoch] <host> <root>   the same onto a mounted /persist (mesh-provision: a card, extra-files)
+    environment.etc."fish/functions/mesh-psk.fish".text = ''
+      function mesh-psk --description 'mesh preshared keys: the seed (desktops only) and each host its own pair keys'
+        argparse 'e/epoch=' -- $argv; or return
+        set -l epoch ${epoch}; set -q _flag_epoch; and set epoch $_flag_epoch
+        string match -qr '^[1-9][0-9]*$' -- $epoch; or begin; echo "mesh-psk: the epoch is a positive number" >&2; return 1; end
+        set -l cmd $argv[1]; set -e argv[1]
+        switch "$cmd"
+          case init
+            ${if desktop then ''
+            if sudo test -e ${seed}
+              echo "${seed} exists. A new seed changes every pair's key: sudo rm it, mesh-psk init, then roll out a bumped epoch (apps/mesh.md)" >&2; return 1
+            end
+            sudo sh -c 'umask 077; head -c32 /dev/urandom | base64 > "$1.new" && mv "$1.new" "$1"' sh ${seed}; or return
+            echo "seed made. mesh-psk copy <desktop> to enrol from another desktop too, then mesh-psk push" >&2'' else ''
+            echo "mesh-psk: the seed belongs on a trusted desktop only, not ${name}" >&2; return 1''}
+          case copy
+            set -l h $argv[1]
+            contains -- "$h" ${toString seedHolders}; or begin; echo "usage: mesh-psk copy <trusted desktop: ${toString seedHolders}>" >&2; return 1; end
+            sudo test -e ${seed}; or begin; ${noSeed}; return 1; end
+            ssh ${user}@$h "test -e /etc/fish/functions/mesh-psk.fish"; or begin; echo "$h is not a desktop that enrols (no greetd): the seed stays off it" >&2; return 1; end
+            ssh ${user}@$h "test -e ${seed}"; and begin; echo "$h already has a seed" >&2; return 1; end
+            set -l s (sudo cat ${seed}); or return
+            printf '%s\n' $s | ssh ${user}@$h 'umask 077; cat > $XDG_RUNTIME_DIR/mesh-psk-seed'
+            and ssh -t ${user}@$h "sudo sh -c 'install -m 600 -o root -g root \"\$1\" ${seed} && rm \"\$1\"' sh \$XDG_RUNTIME_DIR/mesh-psk-seed"
+            set -l st $status; set -e s; return $st
+          case push write
+            sudo test -e ${seed}; or begin; ${noSeed}; return 1; end
+            set -l hosts $argv; set -l root
+            if test $cmd = write
+              set -q argv[2]; or begin; echo "usage: mesh-psk write [-e epoch] <host> <root (its /persist, mounted)>" >&2; return 1; end
+              set hosts $argv[1]; set root $argv[2]
+            end
+            set -q hosts[1]; or set hosts ${hostNames}
+            set -l kf (mktemp); ${pull}; or return # public keys: the build host's mesh-keys.json, then this config's own
+            set -l pk (mktemp)
+            ${jq} -s --argjson names '${namesJson}' '(.[0] * .[1]) | with_entries(select(.key as $k | any($names[]; . == $k)))' $kf ${staticKeys} > $pk; or return
+            rm -f $kf
+            set -l inst (${pkgs.coreutils}/bin/base64 -w0 ${pskInstall})
+            set -l failed
+            for h in $hosts
+              contains -- $h ${mobileNames}; and continue # a phone's key is in its QR (mesh-phone)
+              set -l mine (${jq} -r --arg h $h '.[$h] // empty' $pk)
+              test -n "$mine"; or begin; echo "$h: no public key yet (mesh-enroll or mesh-provision it first)" >&2; continue; end
+              set -l b (mktemp)
+              # the hub peers with every host and phone; any other host with every host
+              ${jq} -r --arg h $h --arg hub ${cfg.hub} --argjson mobile '${mobileJson}' 'to_entries[] | select(.key != $h) | select($h == $hub or (.key as $k | any($mobile[]; . == $k) | not)) | "\(.key) \(.value)"' $pk \
+                | sudo ${pskBundle} ${seed} $epoch $mine > $b
+              or begin; rm -f $b; set -a failed $h; continue; end
+              if test $cmd = write
+                sudo sh ${pskInstall} $epoch - $root < $b >/dev/null; or set -a failed $h
+                rm -f $b; continue
+              end
+              set -l run ssh -o ConnectTimeout=5 ${user}@$h; test $h = ${name}; and set run fish -c
+              set -l cur ($run "cat ${dir}/psk-$epoch.sum 2>/dev/null" | string trim) # public: a checksum of its keys
+              if test (${pkgs.coreutils}/bin/sha256sum < $b | string sub -l 64) = "$cur"
+                rm -f $b; continue # already has exactly these keys
+              end
+              echo "$h: writing its preshared keys (epoch $epoch)" >&2
+              if test $h = ${name}
+                sudo sh ${pskInstall} $epoch - < $b
+              else
+                $run 'umask 077; cat > $XDG_RUNTIME_DIR/mesh-psk' < $b
+                and ssh -t ${user}@$h "sudo sh -c 'eval \"\$(printf %s $inst | base64 -d)\"' sh $epoch \$XDG_RUNTIME_DIR/mesh-psk"
+              end; or set -a failed $h
+              rm -f $b
+            end
+            rm -f $pk
+            set -q failed[1]; and begin; echo "preshared keys not written on: $failed" >&2; return 1; end
+            true
+          case '*'
+            echo "usage: mesh-psk init | copy <desktop> | push [-e epoch] [host...] | write [-e epoch] <host> <root>" >&2; return 1
+        end
+      end
+    '';
     environment.etc."fish/functions/mesh-enroll.fish".text = ''
       function mesh-enroll --description 'copy the mesh gossip secret, collect public keys, redeploy'
         set -l kf (mktemp); ${pull}; or return # the build host's copy: nde builds its checkout
         set -l hosts $argv; set -q hosts[1]; or set hosts ${hostNames}
+        ${lib.optionalString pskOn "sudo test -e ${seed}; or begin; ${noSeed}; return 1; end # preshared keys: every enrolled host needs the new pairs"}
         ${gossip}
         set -l secret (sudo cat ${dir}/gossip); or return
         set -l changed
@@ -317,12 +493,14 @@ in {
         ${push}; or return
         set -l enrolled (${jq} -r 'keys[]' $kf); rm -f $kf
         for m in ${mobileNames}; set enrolled (string match -v -- $m $enrolled); end # phones: no nde
+        ${pushPsk "$enrolled"}
         nde -s $enrolled
       end
     '';
     # mesh-provision <host> <root>: key a new host on its mounted /persist before first boot, so it joins as it boots
     environment.etc."fish/functions/mesh-provision.fish".text = ''
       function mesh-provision --description 'make a new host mesh key on its /persist before first boot'
+        ${lib.optionalString pskOn "sudo test -e ${seed}; or begin; ${noSeed}; return 1; end"}
         set -l kf (mktemp); ${pull}; or return # the build host's copy: nde builds its checkout
         set -l h $argv[1]; set -l root $argv[2]
         set -q root[1]; or begin; echo "usage: mesh-provision host root (its /persist, mounted)" >&2; return 1; end
@@ -334,12 +512,17 @@ in {
         ${gossip}
         sudo test -e $d/gossip; or sudo install -m 600 -o 0 -g 0 ${dir}/gossip $d/gossip; or return
         set -l pub (sudo cat $d/key.pub | string trim); test -n "$pub"; or return
-        test "$pub" = (${jq} -r --arg h $h '.[$h] // ""' $kf); and begin; echo "$h: already enrolled" >&2; return; end
-        ${jq} --arg h $h --arg k $pub '.[$h] = $k' $kf > $kf.new; and mv $kf.new $kf; or return
-        ${push}; or return
+        set -l known (test "$pub" = (${jq} -r --arg h $h '.[$h] // ""' $kf); and echo 1)
+        if not set -q known[1]
+          ${jq} --arg h $h --arg k $pub '.[$h] = $k' $kf > $kf.new; and mv $kf.new $kf; or return
+          ${push}; or return
+        end
+        ${lib.optionalString pskOn "mesh-psk write $h $root; or return # its own pairs' keys onto the card, before it boots"}
+        set -q known[1]; and begin; rm -f $kf; echo "$h: already enrolled" >&2; return; end
         set -l rest (string match -v -- $h (${jq} -r 'keys[]' $kf)); rm -f $kf
         for m in ${mobileNames}; set rest (string match -v -- $m $rest); end
         echo "$h enrolled; redeploying $rest" >&2
+        ${pushPsk "$rest"}
         nde -s $rest
       end
     '';
@@ -354,15 +537,17 @@ in {
           else ''
         set -l kf (mktemp); ${pull}; or return
         set -l priv (${wgBin}/bin/wg genkey); set -l pub (printf '%s\n' $priv | ${wgBin}/bin/wg pubkey)
+        ${lib.optionalString pskOn ''set -l psk (printf '%s %s\n' ${cfg.hub} ${hub.pubkey} | sudo ${pskBundle} ${seed} ${epoch} $pub | string split -f2 ' '); and test -n "$psk"; or begin; ${noSeed}; return 1; end''}
         ${jq} --arg h $h --arg k $pub '.[$h] = $k' $kf > $kf.new; and mv $kf.new $kf; or return
         ${push}; or return
         rm -f $kf
         printf '%s\n' "[Interface]" "PrivateKey = $priv" "Address = 10.77.1.$id/32, fd77:1::$id/128" ${lib.optionalString tunnelled ''"MTU = 1280"''} \
-          "[Peer]" "PublicKey = ${hub.pubkey}" "Endpoint = ${hub.endpoints.hub}" "AllowedIPs = 10.77.1.0/24, fd77:1::/64" "PersistentKeepalive = 25" \
+          "[Peer]" "PublicKey = ${hub.pubkey}" ${lib.optionalString pskOn ''"PresharedKey = $psk"''} "Endpoint = ${hub.endpoints.hub}" "AllowedIPs = 10.77.1.0/24, fd77:1::/64" "PersistentKeepalive = 25" \
           | ${pkgs.qrencode}/bin/qrencode -t ansiutf8
-        set -e priv
+        set -e priv psk
         read -P "scan it in the WireGuard app, then press enter: " -l ok
         clear; printf '\e[3J'; set -q TMUX; and tmux clear-history # the key stays out of the scrollback
+        ${pushPsk cfg.hub}
         echo "redeploying the hub..." >&2
         nde -s ${cfg.hub}''}
       end
@@ -380,6 +565,7 @@ in {
         for m in ${mobileNames}; set rest (string match -v -- $m $rest); end
         echo "revoked: $argv. Also remove its peers entry (or a phone's whole config) and rotate the gossip secret if it was a host:" >&2
         echo "  sudo rm ${dir}/gossip here and on every host (ssh -t <host> sudo rm ${dir}/gossip), then mesh-enroll" >&2
+        ${lib.optionalString (cfg.presharedKeys != null) ''echo "Preshared keys need no rotation: only its own pairs' keys were on it, and they die with its key (apps/mesh.md)" >&2''}
         nde -s $rest; or echo "some hosts still trust the revoked key: redeploy them" >&2
       end
     '';

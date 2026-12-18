@@ -45,7 +45,9 @@ in {
         }];
 
         userSettings = {
-          security.workspace.trust.enabled = false; # trust everything
+          # restricted mode until a folder is trusted (asked once per folder, kept in .config/Code):
+          # no workspace settings, tasks or extension-run workspace binaries before that
+          security.workspace.trust = { enabled = true; startupPrompt = "once"; untrustedFiles = "prompt"; };
           editor = {
             wordWrap = "on";
             fontFamily = "'Iosevka Nerd Font Mono'";

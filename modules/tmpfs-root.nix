@@ -9,7 +9,7 @@ in {
   };
 
   config = {
-    environment.systemPackages = [ (pkgs.writers.writeFishBin "persist-prune" ("set -g __pp_extra ${lib.escapeShellArgs config.borealis.persistKeep}\n" + builtins.readFile ../scripts/persist-prune.fish)) ];
+    environment.systemPackages = [ (pkgs.writers.writeFishBin "persist-prune" ("set -g __pp_extra ${lib.escapeShellArgs config.borealis.persistKeep}\nset -g __pp_rm ${pkgs.coreutils}/bin/rm\n" + builtins.readFile ../scripts/persist-prune.fish)) ];
 
     fileSystems."/" = {
       device = "none";
@@ -33,12 +33,28 @@ in {
     ];
 
     # tmpfs /etc: keep the password files on /persist so uids and passwords survive reboot, and wait for those bind mounts.
-    # passwd replaces the /etc/shadow symlink with a tmpfs file, so copy it back: sudo passwd $USER; sudo cp /etc/shadow /var/lib/nixos/shadow
+    # passwd (chsh, usermod...) replaces the /etc symlink with a tmpfs file, which reboot loses: persist-passwd copies it back on change
     services.userborn.passwordFilesLocation = "/var/lib/nixos";
+    systemd.paths.persist-passwd = {
+      wantedBy = [ "paths.target" ];
+      pathConfig.PathChanged = map (f: "/etc/${f}") [ "passwd" "group" "shadow" ];
+    };
     services.journald.settings.Journal.Storage = lib.mkDefault "volatile"; # RAM only: no journal on /persist (SD wear)
     systemd.services = lib.genAttrs [ "userborn" "userborn-import-legacy" ] (_: {
       unitConfig.RequiresMountsFor = [ "/var/lib/nixos" "/var/lib/userborn" ];
-    });
+    }) // {
+      persist-passwd = {
+        unitConfig.RequiresMountsFor = [ "/var/lib/nixos" ];
+        serviceConfig.Type = "oneshot";
+        script = ''
+          for f in passwd group shadow; do
+            [ -f /etc/$f ] && [ ! -L /etc/$f ] || continue # still the symlink: nothing to keep
+            ${pkgs.diffutils}/bin/cmp -s /etc/$f /var/lib/nixos/$f && continue
+            cp -p /etc/$f /var/lib/nixos/.$f.new && mv /var/lib/nixos/.$f.new /var/lib/nixos/$f
+          done
+        '';
+      };
+    };
 
     # fresh tmpfs home has no nix profile dir, so home-manager activation fails at boot ("Could not find suitable profile directory")
     systemd.tmpfiles.rules = let home = config.users.users.${user}.home; in

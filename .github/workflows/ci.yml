@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  # the flake.lock update tests its PR with these same steps
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        default: ''
+    outputs:
+      sha:
+        description: The commit that was tested.
+        value: ${{ jobs.eval.outputs.sha }}
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.head.outputs.sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Head
+        id: head
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Nix
+        uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f # v3.25.0
+
+      # the template's laptop profile (most of borealis) still evaluates against this checkout. Eval only, no build;
+      # a stub stands in for the template's hardware-configuration.nix
+      - name: Template
+        run: |
+          t=$(mktemp -d)
+          cp templates/default/* "$t"
+          echo '{ fileSystems."/persist" = { device = "/dev/disk/by-label/nixos"; fsType = "ext4"; neededForBoot = true; }; nixpkgs.hostPlatform = "x86_64-linux"; }' > "$t/hardware-configuration.nix"
+          git -C "$t" init -q
+          git -C "$t" add -A
+          nix eval --no-write-lock-file --override-input borealis "git+file://$PWD?shallow=1" --raw "git+file://$t#nixosConfigurations.nixos.config.system.build.toplevel.drvPath"
+
+      # what the template doesn't cover: a Pi mesh hub (pi, arm, headless) and a headless x86 build host, mesh
+      # preshared keys on (ci/flake.nix). One eval, both systems
+      - name: Pi, headless and mesh
+        run: nix eval --no-write-lock-file --override-input borealis "git+file://$PWD?shallow=1" --json "git+file://$PWD?shallow=1&dir=ci#drvPaths"

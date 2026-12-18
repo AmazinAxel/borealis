@@ -10,9 +10,12 @@ in {
 
   # Cachy kernel
   nixpkgs.overlays = [ borealis.nix-cachyos-kernel.overlays.pinned (final: prev: {
-    pass = prev.pass.override { git = final.gitMinimal; x11Support = false; }; # full git: +78M perl modules, docs
+    # full git: +78M perl modules, docs. GnuPG 2.5 (gnupg.package below): decrypts the store's ML-KEM subkey
+    pass = prev.pass.override { git = final.gitMinimal; x11Support = false; gnupg = final.gnupg_25_experimental; };
   }) ];
-  nix.settings = { # cachyos kernel cache, desktops only
+  # cachyos kernel cache, desktops only. Accepted risk: lantian (one person's cache) signs the kernel, the alternative is
+  # building it on every bump
+  nix.settings = {
     extra-substituters = [ "https://cache.lantian.pub/lantian" ];
     extra-trusted-public-keys = [ "lantian:WVGO7vsRMSEN+h7Lp7kv6SAmrkEXgUGbbXm7jMDjBuQ=" ];
   };
@@ -123,6 +126,11 @@ in {
         [ { settings = lib.mapAttrs (_: lib.mapAttrs (_: int32)) config.home-manager.users.${user}.dconf.settings; } ];
     };
     gpu-screen-recorder.enable = true; # Clipping & recording software
+    # 2.5: post-quantum (ML-KEM-768 + X25519) encryption subkeys, so a pass store recorded today can't be opened by a future
+    # quantum computer. Only gpg, the agent and pass use it (no rebuild of everything else that links gnupg). Decrypting is
+    # about as fast as X25519. Add the subkey: gpg --compliance=gnupg --quick-add-key <fpr> ky768_cv25519 encr, then
+    # `pass init <id>` re-encrypts the store to it. 2.4 (and phone apps) can't read those files
+    gnupg.package = pkgs.gnupg_25_experimental;
     gnupg.agent = { # passff unlocks: flurry asks in a dimmed modal (pinentry-flurry forwards to the running shell)
       enable = true;
       pinentryPackage = null;
@@ -157,10 +165,12 @@ in {
     # unused daemons: usb automount is the udev rule below, remote files are yazi's sftp
     colord.enable = false;
     udisks2.enable = false;
-    # usb automount on first access, unmounted after 10s idle; --owner only for filesystems without unix owners
+    # usb automount, no daemon: mounts on first access at /run/media/system/<label>, unmounts after 10s idle (safe to pull),
+    # units go away on unplug; --owner gives the user filesystems without unix owners. Only those three types: a stick
+    # plugged into a locked laptop shouldn't reach the kernel's ext4/btrfs/xfs/f2fs parsers by itself (mount those by
+    # hand: sudo systemd-mount /dev/sdX1); noexec: nothing on a stick runs from it
     udev.extraRules = ''
-      ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_TYPE}=="vfat|exfat|ntfs", RUN+="${config.systemd.package}/bin/systemd-mount --no-block --automount=yes --timeout-idle-sec=10s --collect --owner=${user} -o nosuid,nodev $devnode"
-      ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_USAGE}=="filesystem", ENV{ID_FS_TYPE}!="vfat|exfat|ntfs", RUN+="${config.systemd.package}/bin/systemd-mount --no-block --automount=yes --timeout-idle-sec=10s --collect -o nosuid,nodev $devnode"
+      ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_TYPE}=="vfat|exfat|ntfs", RUN+="${config.systemd.package}/bin/systemd-mount --no-block --automount=yes --timeout-idle-sec=10s --collect --owner=${user} -o nosuid,nodev,noexec $devnode"
     '';
     logind.settings.Login.HandlePowerKey = "ignore"; # Don't turn off computer on power key press
 
@@ -181,14 +191,32 @@ in {
           command = "${sway}";
           inherit user;
         };
-        # if sway exits, restart greetd so initial_session autologins again
+        # autologin is first start per boot only (greetd's /run/greetd.run); if sway exits later (crash, OOM, a locked
+        # session killed), a password prompt, never a fresh unlocked desktop. greetd started the user session after it
+        # (class=user)
         default_session = {
-          command = "${config.systemd.package}/bin/systemctl restart greetd";
-          user = "root";
+          command = "${config.services.greetd.package}/bin/agreety --cmd ${sway}";
+          user = "greeter";
         };
       };
     };
   };
+
+  # DNS-over-TLS with the certificate checked: opportunistic lets anyone on a cafe's wifi downgrade it to plain DNS. A
+  # captive portal that blocks port 853 leaves no DNS until you log in: `dns-portal` relaxes it until `dns-portal off`
+  # (or reboot), as a runtime drop-in
+  services.resolved.settings.Resolve.DNSOverTLS = "yes";
+  environment.etc."fish/functions/dns-portal.fish".text = ''
+    function dns-portal -d "captive portal: opportunistic DNS-over-TLS until `dns-portal off` or reboot"
+      set -l d /run/systemd/resolved.conf.d
+      if test "$argv[1]" = off
+        sudo rm -f $d/portal.conf; or return
+      else
+        sudo sh -c "mkdir -p $d && printf '[Resolve]\nDNSOverTLS=opportunistic\n' > $d/portal.conf"; or return
+      end
+      sudo systemctl restart systemd-resolved
+    end
+  '';
 
   security = {
     rtkit.enable = true; # better audio latency
