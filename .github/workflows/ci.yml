@@ -46,3 +46,8 @@ jobs:
           git -C "$t" init -q
           git -C "$t" add -A
           nix eval --no-write-lock-file --override-input borealis "git+file://$PWD?shallow=1" --raw "git+file://$t#nixosConfigurations.nixos.config.system.build.toplevel.drvPath"
+
+      # what the template doesn't cover: a Pi mesh hub (pi, arm, headless) and a headless x86 build host, mesh
+      # preshared keys on (ci/flake.nix). One eval, both systems
+      - name: Pi, headless and mesh
+        run: nix eval --no-write-lock-file --override-input borealis "git+file://$PWD?shallow=1" --json "git+file://$PWD?shallow=1&dir=ci#drvPaths"
