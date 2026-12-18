@@ -63,12 +63,25 @@
   # trusted sources: wg0 (direct, AllowedIPs pin each address to its key) and wg1 (relayed; only the hub could forge these)
   trusted4 = lib.concatLists (lib.mapAttrsToList (_: p: [ (ip4 0 p) (ip4 1 p) ]) trusted);
   trusted6 = lib.mapAttrsToList (_: p: ip6 1 p) trusted;
+  # by interface for mesh-trust: on a host's wg1 only the hub's key vouches for a source, so the hub could forge any
+  # trusted relay address there. Phones (wg1 is all they have) keep every port; hosts' relayed sources reach sshd only
+  # (its key login is the second gate), or nothing with trustRelay off. On the hub each wg1 peer is pinned like wg0
+  trustedPhones = lib.filterAttrs (_: p: p.mobile) trusted;
+  trustedHosts = lib.filterAttrs (_: p: !p.mobile) trusted;
+  sshPorts = lib.optionals config.services.openssh.enable config.services.openssh.ports;
+  relayRules = sel: ports: let ps = lib.optionalString (ports != null) " tcp dport ${tcpSet ports}"; in lib.optionalString (sel != { }) ''
+    iifname "wg1" ip saddr ${set (lib.mapAttrsToList (_: ip4 1) sel)}${ps} accept
+    iifname "wg1" ip6 saddr ${set (lib.mapAttrsToList (_: ip6 1) sel)}${ps} accept
+  '';
   tcpSet = ports: set (map toString ports);
 in {
   options.borealis.mesh = with lib; {
     hub = mkOption { type = types.str; }; # peer reachable from anywhere (public address or UDP tunnel): relay, exit node
     externalInterface = mkOption { type = types.nullOr types.str; default = null; }; # hub's uplink for exit NAT
     keysFile = mkOption { type = types.nullOr types.path; default = null; }; # { host = pubkey; } written by mesh-enroll: set ./mesh-keys.json at the flake root
+    # trusted hosts may ssh in over the relay (wg1). The hub could forge their relay addresses there, so off it leaves the
+    # hub nothing to reach but phones' ports and openPorts, and hosts without a direct link (off the LAN) can't ssh in
+    trustRelay = mkOption { type = types.bool; default = true; };
     peers = mkOption {
       type = types.attrsOf (types.submodule ({ config, ... }: {
         options = {
@@ -266,8 +279,9 @@ in {
           ct state != new accept
           iifname "wg0" udp dport ${toString config.services.wgautomesh.settings.gossip_port} accept
           ${lib.optionalString (me.openPorts != [ ]) "tcp dport ${tcpSet me.openPorts} accept"}
-          ${lib.optionalString (trusted != { }) "ip saddr ${set trusted4} accept"}
-          ${lib.optionalString (trusted != { }) "ip6 saddr ${set trusted6} accept"}
+          ${lib.optionalString (trusted != { }) "iifname ${if isHub then "{ \"wg0\", \"wg1\" }" else "\"wg0\""} ip saddr ${set trusted4} accept"}
+          ${lib.optionalString (trusted != { } && isHub) "iifname \"wg1\" ip6 saddr ${set trusted6} accept"}
+          ${lib.optionalString (!isHub) (relayRules trustedPhones null + lib.optionalString (cfg.trustRelay && sshPorts != [ ]) (relayRules trustedHosts sshPorts))}
           drop
         }
       '';
