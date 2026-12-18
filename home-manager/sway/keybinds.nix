@@ -43,7 +43,7 @@ in {
       # Apps
       "${mod}+return" = "nop flurry terminal";
       "${mod}+N" = "exec foot ${yazi}";
-      "${mod}+shift+N" = "exec foot sudo -E ${yazi}"; # root yazi, foot asks for the password
+      "${mod}+shift+N" = "exec foot sudo -i ${yazi}"; # root yazi, foot asks for the password; root's login env, not the user's (-E kept HOME and PATH)
 
       # Flurry
       "${mod}+space" = "nop flurry toggle launcher";

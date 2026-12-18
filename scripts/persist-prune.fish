@@ -53,11 +53,19 @@ echo
 read -l -P "Delete "(count $stale)" path(s)? [y/N] " ans
 switch $ans
     case y Y yes YES
-        chattr -R -i $stale 2>/dev/null
-        # one rm for every path; a path rm couldn't remove still exists and is not reported
-        rm -rf $stale
+        # root deletes paths a user may own: each from inside its real parent (checked after the cd, so a parent swapped
+        # for a symlink since the listing can't point the delete elsewhere), by one name (a symlink there is removed,
+        # not followed), GNU rm (its tree walk never follows links), never onto another mount (a user's FUSE)
         for p in $stale
-            test -e $p; or test -L $p; or echo "removed $p"
+            set -l dir (path dirname -- $p)
+            if not cd -- $dir 2>/dev/null; or test (pwd -P) != $dir
+                echo "skipped $p: its parent moved" >&2
+                continue
+            end
+            set -l name (path basename -- $p)
+            chattr -R -i -- $name 2>/dev/null
+            $__pp_rm -rf --one-file-system -- $name
+            test -e $name; or test -L $name; or echo "removed $p" # a path rm couldn't remove still exists and is not reported
         end
     case '*'
         echo aborted

@@ -17,9 +17,12 @@
         (.context_window.current_usage // {} | (.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0))
       ] | @tsv')
       # one git, only when a .git exists from $dir up (a symlink or relative $dir stops the walk)
+      # only under ~/Projects: a repo's own .git/config outranks any other config and can name a program for git to run
       add=0 del=0 st="" g=$dir
-      while [[ $g == /* && ! -e $g/.git && ! -L $g ]]; do g=''${g%/*}; done
-      if [[ $g || -e /.git || ''${GIT_DIR:-} ]]; then st=$(exec git -C "$dir" diff --shortstat HEAD 2>/dev/null) || true; fi
+      if [[ $dir == "$HOME"/Projects/* ]]; then
+        while [[ $g == /* && ! -e $g/.git && ! -L $g ]]; do g=''${g%/*}; done
+        if [[ $g || ''${GIT_DIR:-} ]]; then st=$(exec git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$dir" diff --shortstat HEAD 2>/dev/null) || true; fi
+      fi
       [[ $st =~ ([0-9]+)\ ins ]] && add=''${BASH_REMATCH[1]}
       [[ $st =~ ([0-9]+)\ del ]] && del=''${BASH_REMATCH[1]}
 
@@ -137,8 +140,69 @@
   launchers = let q = "--model haiku --tools=Bash,Read,Edit,Write "; in { c = ""; cr = "--resume "; cq = q; cqr = "--resume ${q}"; };
   handoff = "~/.claude/projects/$(pwd | tr -c 'A-Za-z0-9\\n' -)/handoff.md"; # written by /handoff, read by /next
   caps = ev: { hooks = [{ type = "command"; command = "${lib.getExe capsHook} ${ev}"; }]; };
+  # context savers for the Read tool only: as Read(...) deny rules the sandbox would also hide them from every
+  # command (it merges Read denies into its denyRead), and git, bun, cargo and result/bin need them
+  readSkip = pkgs.writeShellScript "claude-read-skip" ''
+    read -r -d "" j || true # builtin: no fork
+    re='"file_path": ?"([^"]*/)?(node_modules|\.direnv|\.git/objects|target|dist|result)/'
+    [[ $j =~ $re ]] || exit 0
+    echo "generated or vendored files: read their sources instead" >&2
+    exit 2
+  '';
+
+  # Claude's own bubblewrap sandbox around every Bash command, set in managed settings (/etc, root's): above user and
+  # project settings, so a repo's .claude/settings.json can't loosen it. Nothing runs outside it (no excludedCommands,
+  # no unsandboxed retry, no start without bwrap), which is what makes --dangerously-skip-permissions acceptable: the
+  # Edit/Write tools aren't sandboxed, so the deny rules below keep them out of the same places
+  home = config.users.users.${user}.home;
+  # never read by a tool or a command (the sandbox puts an empty tmpfs there); a Read deny also blocks edits
+  secretDirs = [ "~/.ssh" "~/.gnupg" "~/.password-store" "~/.local/share/git" "~/.local/share/keyrings" "~/.local/share/fish"
+    "~/.config/pi-flash" "~/.config/gh" "~/.config/zen" "~/.config/filezilla" "~/.thunderbird" ];
+  secretFiles = [ "~/.claude/.credentials.json" ];
+  # sockets that reach past the sandbox (it can't filter unix sockets here: no seccomp helper in nixpkgs' build, so
+  # every socket it can see is open): ssh and gpg agents, nde's ssh masters, the user's dbus and systemd (systemd-run
+  # --user), wayland, pipewire, claude-caps; tmux (send-keys into an unsandboxed pane); X11; the system bus (polkit
+  # grants the active session some actions without a password)
+  socketDirs = [ "/run/user" "/run/dbus" "/tmp/tmux-*" "/tmp/.X11-unix" ];
+  rule = p: if lib.hasPrefix "/" p then "/${p}" else p; # permission rules: //abs, ~/home
+  managed = {
+    sandbox = {
+      enabled = true;
+      failIfUnavailable = true; # no bwrap: refuse to start, never run unconfined
+      allowUnsandboxedCommands = false; # no dangerouslyDisableSandbox retry outside it
+      autoAllowBashIfSandboxed = true;
+      excludedCommands = [ ];
+      filesystem = {
+        denyRead = secretDirs ++ secretFiles ++ socketDirs;
+        allowWrite = [ "~/.cache/claude-nix" ]; # NIX_CACHE_HOME: nix's eval/fetcher cache, apart from the user's (a poisoned fetcher entry there would reach deploys)
+      };
+      network = {
+        strictAllowlist = true; # unlisted hosts are refused, not asked (bypass mode would approve the ask); also drops project settings' domains
+        allowAllUnixSockets = true; # the nix daemon; the dangerous sockets are hidden above (blocking is all or nothing on Linux)
+        allowLocalBinding = false;
+        # sources and registries; more per host in the user settings' sandbox.network.allowedDomains (merged)
+        allowedDomains = [
+          "github.com" "*.github.com" "*.githubusercontent.com"
+          "cache.nixos.org" "channels.nixos.org" "releases.nixos.org" "tarballs.nixos.org"
+          "registry.npmjs.org" "crates.io" "*.crates.io" "static.rust-lang.org"
+          "proxy.golang.org" "sum.golang.org"
+          "repo.maven.apache.org" "repo1.maven.org" "maven.google.com" "dl.google.com" "plugins.gradle.org" "services.gradle.org"
+        ];
+      };
+    };
+    permissions.deny = map (d: "Read(${rule d}/**)") (secretDirs ++ socketDirs) ++ map (f: "Read(${f})") secretFiles ++ [
+      # places that run code outside the sandbox later: shell and app config, user units, autostart, Claude's own
+      # settings and MCP list; in the project, git hooks/config, Claude/MCP/editor settings (the sandbox already
+      # guards these for commands; these cover the Edit and Write tools)
+      "Edit(~/.config/**)" "Edit(~/.local/**)" "Edit(~/.bashrc)" "Edit(~/.bash_profile)" "Edit(~/.profile)"
+      "Edit(~/.claude/*.json)" "Edit(~/.claude.json)"
+      "Edit(.git/hooks/**)" "Edit(.git/config)" "Edit(.claude/settings*.json)" "Edit(.mcp.json)" "Edit(.vscode/**)" "Edit(.helix/**)"
+    ];
+  };
 
 in {
+  environment.etc."claude-code/managed-settings.json" = { text = builtins.toJSON managed; mode = "0644"; }; # a root-owned copy, not a store symlink
+  systemd.user.tmpfiles.users.${user}.rules = [ "d %h/.cache/claude-nix 0700 - - -" ]; # the sandbox's one writable spot in ~ must exist
   programs.fish.shellFunctions = lib.mapAttrs (_: flags: { body = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions ${flags}$argv[2..]"; }) launchers;
   programs.fish.interactiveShellInit = ''complete ${lib.concatMapStrings (n: "-c ${n} ") (lib.attrNames launchers)}-f -a "(__proj_dirs)"'';
   environment.persistence."/persist".users.${user} = {
@@ -164,7 +228,7 @@ in {
         inherit (pkgs.claude-code) name meta;
         paths = [ pkgs.claude-code ];
         nativeBuildInputs = [ pkgs.makeWrapper ];
-        postBuild = "wrapProgram $out/bin/claude --suffix PATH : ${lib.makeBinPath (with pkgs; [ bun jq file unzip rtk ])} --set CLAUDE_CODE_SANDBOXED 1"; # trust every folder, no trust dialog
+        postBuild = "wrapProgram $out/bin/claude --suffix PATH : ${lib.makeBinPath (with pkgs; [ bun jq file unzip rtk ])} --unset SSH_AUTH_SOCK --unset GPG_AGENT_INFO"; # no agents (the sandbox hides their sockets too); folders get the trust dialog
       };
       settings = {
         model = "opus";
@@ -222,6 +286,7 @@ in {
         cleanupPeriodDays = 7; # trim old transcripts
 
         env = {
+          NIX_CACHE_HOME = "${home}/.cache/claude-nix"; # the sandbox's writable cache (managed settings)
           ENABLE_TOOL_SEARCH = "1"; # fetch tool schemas on demand, not up front
           CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS = "1";
           CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT = "1"; # dangerous-rm prompt waits forever, no 2m auto-deny
@@ -239,7 +304,8 @@ in {
           PreToolUse = [{
             matcher = "Bash"; # rewrites commands to rtk's compact-output filters
             hooks = [{ type = "command"; command = "${lib.getExe pkgs.rtk} hook claude"; }];
-          } (caps "wait" // { matcher = "AskUserQuestion"; })];
+          } { matcher = "Read"; hooks = [{ type = "command"; command = "${readSkip}"; }]; }
+            (caps "wait" // { matcher = "AskUserQuestion"; })];
           Stop = [ (caps "wait") ];
           Notification = [ (caps "wait" // { matcher = "permission_prompt|elicitation_dialog"; }) ];
           PostToolUse = [ (caps "busy") ];
@@ -247,14 +313,7 @@ in {
           SessionEnd = [ (caps "end") ];
         };
 
-        permissions.deny = [
-          # never pull these into context
-          "Read(**/node_modules/**)"
-          "Read(**/.direnv/**)"
-          "Read(**/.git/objects/**)"
-          "Read(**/target/**)"
-          "Read(**/dist/**)"
-          "Read(**/result/**)"
+        permissions.deny = [ # secrets and persistence: managed settings above; generated files: readSkip
           # unused tools, their schemas cost tokens every call
           "ListAgents"
           "RemoteTrigger"
@@ -359,7 +418,8 @@ in {
         - Crop screenshots before Read.
         - Verify nix: `nix eval .#nixosConfigurations.<host>.config.<path>`, changed option only.
         - Flakes: `git add -N` new files
-        - Scratch, downloads, builds, venvs, caches: /tmp, not ~.
+        - Scratch, downloads, builds, venvs, caches: $TMPDIR, not ~ (sandbox: the rest of /tmp is read-only).
+        - Sandboxed: no ssh, gpg, pass, sudo or git push; say so and leave those to the user.
         - Event-driven: no delays, polling, fallback timeouts.
       '';
     };

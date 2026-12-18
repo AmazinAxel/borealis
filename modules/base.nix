@@ -202,7 +202,7 @@ in {
         LLMNR = "no";
         DNS = "1.1.1.1#cloudflare-dns.com 1.0.0.1#cloudflare-dns.com 2606:4700:4700::1111#cloudflare-dns.com 2606:4700:4700::1001#cloudflare-dns.com";
         FallbackDNS = ""; # no plaintext fallback servers
-        DNSOverTLS = "opportunistic"; # strict breaks captive portal wifi logins
+        DNSOverTLS = lib.mkDefault "opportunistic"; # desktops: strict, dns-portal for captive portals (desktop.nix); servers: dns-strict
         Domains = "~."; # override DHCP-provided DNS (ISP)
         StaleRetentionSec = "1d"; # serve expired cache instantly, refresh in background
       };
