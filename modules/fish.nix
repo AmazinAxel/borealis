@@ -3,6 +3,7 @@
   inherit (config.borealis) buildHost user flake deploy;
   host = config.networking.hostName;
   remote = buildHost != null && buildHost != host;
+  nixpkgsRev = if config.system.nixos.revision != null then config.system.nixos.revision else "nixos-unstable"; # nsp fallback
   ssh = "${user}@${buildHost}";
   roots = "/nix/var/nix/gcroots/hosts"; # on the build host (base.nix): one root per host, repointed each deploy
   bh = lib.optionalString remote "ssh ${ssh} "; # prefix: run on the build host
@@ -58,10 +59,15 @@ in {
     '' + (if remote then ''
       # one ssh master (ssh_config below): handshake + login is ~1s, the warm remote eval ~0.1s
       batch=(); [[ -t 0 ]] || batch=(-o BatchMode=yes) # tty: ask the key passphrase once (AddKeysToAgent caches it); scripts/claude fail fast
-      out=$(ssh "''${batch[@]}" ${ssh} nix build --no-link --print-out-paths "''${refs[@]}")
-      mapfile -t paths <<<"$out"
-      nix-store -r --no-gc-warning "''${paths[@]}" >/dev/null # the daemon substitutes: CDN for public paths, then each build host cache path (direct, relay)
-      exec nix shell "''${paths[@]}" "''${run[@]}"
+      if out=$(ssh "''${batch[@]}" ${ssh} nix build --no-link --print-out-paths "''${refs[@]}"); then
+        mapfile -t paths <<<"$out"
+        nix-store -r --no-gc-warning "''${paths[@]}" >/dev/null # the daemon substitutes: CDN for public paths, then each build host cache path (direct, relay)
+        exec nix shell "''${paths[@]}" "''${run[@]}"
+      fi
+      # build host out of reach (away, or Claude's sandbox: no ssh): evaluate here, at this system's own nixpkgs
+      # (no registry entry here, so by revision: the source is fetched once, then nix's cache has it)
+      echo "nsp: build host unreachable, evaluating here" >&2
+      exec nix shell "''${refs[@]/#nixpkgs#/github:NixOS/nixpkgs/${nixpkgsRev}#}" "''${run[@]}"
     '' else ''
       exec nix shell "''${refs[@]}" "''${run[@]}"
     '');
@@ -109,6 +115,11 @@ in {
         end
         set -l ref
         test -f $git/HEAD; and read -d / ref ref branch < $git/HEAD # ref: refs/heads/<branch>; detached: a bare hash
+        # names from the repo (its dirs, HEAD) may hold terminal escapes: drop control characters, as below
+        if string match -qr '[[:cntrl:]]' -- "$dir$branch"
+          set dir (string replace -ra '[[:cntrl:]]' "" -- $dir)
+          set branch (string replace -ra '[[:cntrl:]]' "" -- $branch)
+        end
       else if set -q fish_prompt_pwd_dir_length
         set dir (prompt_pwd -D 4)
       else # prompt_pwd -D 4, from the dirs above: ~ for $HOME, no control characters, all but the last 4 dirs cut to 1 char

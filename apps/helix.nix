@@ -18,6 +18,7 @@
 in {
   programs.git.config.core.editor = "hx";
   environment.variables.EDITOR = "hx"; # system level: HM session vars only reach fish through HM fish, which is off
+  environment.persistence."/persist".users.${user}.directories = [ ".local/share/helix/workspace_trust" ]; # trust grants survive reboots
   programs.fish.shellFunctions.h.body = "__cdp_arg $argv[1]; or return; hx .";
   programs.fish.interactiveShellInit = ''complete -c h -f -a "(__proj_dirs)"'';
 
@@ -52,7 +53,10 @@ in {
               right = [ "read-only-indicator" "file-modification-indicator" "version-control" ];
             };
 
-            workspace-trust.prompt = false; # this is annoying
+            # nothing auto-trusted: no language server, debug adapter, .helix/ config or repo-local git config in a
+            # folder until it's trusted (one key in the prompt, or :workspace-trust); a workspace's own LSP binaries
+            # (node_modules/typescript...) and .helix/languages.toml otherwise ran as soon as a file opened
+            workspace-trust = { level = "none"; prompt = true; };
 
             lsp = {
               display-messages = false; # ??
@@ -104,11 +108,13 @@ in {
               space.b.n = "goto_next_change";
               space.b.N = "goto_prev_change";
               space.b.r = ":reset-diff-change";
-              space.x = [ ":sh rm '%{buffer_name}'"  ":buffer-close!" ];
-              space.o = [ ":sh cp '%{buffer_name}' ./"  ":open %sh{basename '%{buffer_name}'}" ];
+              # helix pastes %{buffer_name} into the shell text as is (it has no quoting expansion): single quotes keep
+              # spaces, ; $ | ` and globs literal; a name that itself holds a ' still breaks out
+              space.x = [ ":sh rm -- '%{buffer_name}'"  ":buffer-close!" ];
+              space.o = [ ":sh cp -- '%{buffer_name}' ./"  ":open %sh{basename -- '%{buffer_name}'}" ];
               C-g = [ ":write-all" ":insert-output gitui >/dev/tty" ":redraw" ":reload-all" ]; # gitui
               space.D = [
-                ":sh git diff -U99999 HEAD -- %{buffer_name} | sed '1,/^@@/d' > /tmp/hx-diff-show.diff"
+                ":sh git diff -U99999 HEAD -- '%{buffer_name}' | sed '1,/^@@/d' > /tmp/hx-diff-show.diff"
                 ":vsplit /tmp/hx-diff-show.diff"
               ];
             };

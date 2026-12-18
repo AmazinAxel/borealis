@@ -59,7 +59,7 @@
       seen+="$s:"$'\n'"$s:$w"$'\n'
       tmux selectl -t "=$s:$w" "$layout" 2>/dev/null # applies once the window has all its panes
       case ''${cmd%% *} in # preapproved apps rerun; anything else is only typed, since rerunning could repeat side effects
-        "'claude'") tmux send -t "$id" "claude --dangerously-skip-permissions --continue" Enter ;;
+        "'claude'") tmux send -t "$id" "claude --dangerously-skip-permissions --continue" Enter ;; # reopens and waits for a prompt; Bash stays in its sandbox (claude.nix)
         "'yazi'" | "'m'" | "'nvim'") tmux send -t "$id" -l "$cmd"; tmux send -t "$id" Enter ;;
         ?*) tmux send -t "$id" -l "$cmd" ;;
       esac
@@ -114,7 +114,7 @@ in {
       bind -n M-R command-prompt -I "#S" "rename-session -- '%%'"
       bind -n M-= if -F '#{==:#{session_name},scratch}' detach "${popup} 'TMUX= tmux new -A -s scratch'"
       bind -n M-n ${popup} yazi
-      bind -n M-N ${popup} 'sudo -E yazi'
+      bind -n M-N ${popup} 'sudo -i yazi' # root's login env: its HOME and PATH, never the user's (a ~/.nix-profile/bin binary yazi would run as root)
       bind -n M-Space choose-tree -Zs
       bind -n M-v copy-mode
       bind -T copy-mode-vi v send -X begin-selection

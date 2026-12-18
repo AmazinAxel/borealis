@@ -16,11 +16,11 @@ in {
       };
       setAsDefaultBrowser = true;
       nativeMessagingHosts = [ pkgs.passff-host ]; # pass store integration
-      # PassFF reads managed storage (locks these in its options page); only non-default prefs
+      # PassFF reads managed storage (locks these in its options page); only non-default prefs, and checkDomain
       policies."3rdparty".Extensions."passff@invicem.pro" = {
         autoFill = false; # true decrypts on page load -> pinentry prompt
         autoSubmit = true;
-        checkDomain = 0;
+        checkDomain = 1; # the default, locked: ask before filling a login on a host that doesn't match the entry (a look-alike phishing domain)
         contextMenu = false;
         enterBehavior = 2;
         shiftEnterBehavior = 3;
