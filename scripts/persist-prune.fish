@@ -19,7 +19,7 @@ end
 # mountinfo writes space, tab and backslash as octal escapes: a persisted "My Games" must not look stale
 set -q roots[1]; and set roots (string replace -a -- '\040' ' ' $roots | string replace -a -- '\011' \t | string replace -a -- '\134' '\\')
 # etc/ssh: host keys sshd reads in place (services.openssh.hostKeys in tmpfs-root.nix), not bind-mounted
-set -g __pp_keep $roots nix swapfile lost+found etc/ssh
+set -g __pp_keep $roots nix swapfile lost+found etc/ssh $__pp_extra # extra: borealis.persistKeep
 set -g __pp_stale
 
 # by path relative to $persist (no substitution per entry): a kept path is skipped whole, so nothing under one is ever
