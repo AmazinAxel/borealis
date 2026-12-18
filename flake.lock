@@ -43,11 +43,11 @@
         "nixpkgs-servo": "nixpkgs-servo"
       },
       "locked": {
-        "lastModified": 1797622505,
-        "narHash": "sha256-yFEj73haNXTWq+C499rw0uMfaCFVu2ElpUu5HapH5So=",
+        "lastModified": 1797626737,
+        "narHash": "sha256-TmiwKQ5wyJZ60hcLVWKfRzy5wzVTfvy2WC6RhTPOdg4=",
         "owner": "AmazinAxel",
         "repo": "flurry",
-        "rev": "0625b6f5fb3d4799c9513e8da6964e2a356f170f",
+        "rev": "e90039e7558f9ecde8e19e3fa0250560361127f2",
         "type": "github"
       },
       "original": {
@@ -86,11 +86,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797414674,
-        "narHash": "sha256-thQ5ByiHf5zinfMJowaRq2KdJ9BIi/bqYUQ6l2/ZwkY=",
+        "lastModified": 1797631142,
+        "narHash": "sha256-c9rrvbLgGgexQwot/5DPVymKy+qTZk0YuGo+g38OV9I=",
         "owner": "nix-community",
         "repo": "home-manager",
-        "rev": "e101d9a9c6366e12006d2e540d8491b6396fe568",
+        "rev": "6249d08823f93dc35cb6fdfaeab58acce9de216a",
         "type": "github"
       },
       "original": {
