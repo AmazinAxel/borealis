@@ -9,61 +9,61 @@ in {
   };
 
   config = {
-  environment.systemPackages = [ (pkgs.writers.writeFishBin "persist-prune" ("set -g __pp_extra ${lib.escapeShellArgs config.borealis.persistKeep}\n" + builtins.readFile ../scripts/persist-prune.fish)) ];
+    environment.systemPackages = [ (pkgs.writers.writeFishBin "persist-prune" ("set -g __pp_extra ${lib.escapeShellArgs config.borealis.persistKeep}\n" + builtins.readFile ../scripts/persist-prune.fish)) ];
 
-  fileSystems."/" = {
-    device = "none";
-    fsType = "tmpfs";
-    options = [ "size=4G" "mode=755" ];
-  };
-  fileSystems."/nix" = {
-    device = "/persist/nix";
-    fsType = "none";
-    options = [ "bind" "x-initrd.mount" ];
-    neededForBoot = true;
-    depends = [ "/persist" ];
-  };
+    fileSystems."/" = {
+      device = "none";
+      fsType = "tmpfs";
+      options = [ "size=4G" "mode=755" ];
+    };
+    fileSystems."/nix" = {
+      device = "/persist/nix";
+      fsType = "none";
+      options = [ "bind" "x-initrd.mount" ];
+      neededForBoot = true;
+      depends = [ "/persist" ];
+    };
 
-  # Host keys live in /persist directly. Persisting all of /etc/ssh instead mounts an empty directory over it on a
-  # fresh install, hiding the sshd_config NixOS links there, and sshd fails to start.
-  services.openssh.hostKeys = map (k: removeAttrs k [ "name" ] // { path = "/persist/etc/ssh/ssh_host_${k.name}_key"; }) [
-    { name = "rsa"; type = "rsa"; bits = 4096; }
-    { name = "ed25519"; type = "ed25519"; }
-    { name = "mldsa44_ed25519"; type = "mldsa44-ed25519"; }
-  ];
-
-  # tmpfs /etc: keep the password files on /persist so uids and passwords survive reboot, and wait for those bind mounts.
-  # passwd replaces the /etc/shadow symlink with a tmpfs file, so copy it back: sudo passwd $USER; sudo cp /etc/shadow /var/lib/nixos/shadow
-  services.userborn.passwordFilesLocation = "/var/lib/nixos";
-  services.journald.settings.Journal.Storage = lib.mkDefault "volatile"; # RAM only: no journal on /persist (SD wear)
-  systemd.services = lib.genAttrs [ "userborn" "userborn-import-legacy" ] (_: {
-    unitConfig.RequiresMountsFor = [ "/var/lib/nixos" "/var/lib/userborn" ];
-  });
-
-  # fresh tmpfs home has no nix profile dir, so home-manager activation fails at boot ("Could not find suitable profile directory")
-  systemd.tmpfiles.rules = let home = config.users.users.${user}.home; in
-    map (d: "d ${home}/${d} 0755 ${user} ${config.users.users.${user}.group} -") [ ".local" ".local/share" ".local/state" ".local/state/nix" ".local/state/nix/profiles" ];
-
-  environment.persistence."/persist" = {
-    enable = true;
-    hideMounts = true;
-    allowTrash = true;
-
-    # System / machine state
-    directories = [
-      "/var/lib/nixos" # uid/gid map, userborn passwd/group/shadow
-      "/var/lib/userborn" # else the legacy uid-map import reruns every boot
-      "/root/.cache/nix" # flake cache
-    ] # no /var/log/journal: journald is volatile (above)
-      ++ lib.optional config.networking.wireless.iwd.enable "/var/lib/iwd"; # saved wifi networks
-    files = [
-      "/etc/machine-id" # stable id
+    # Host keys live in /persist directly. Persisting all of /etc/ssh instead mounts an empty directory over it on a
+    # fresh install, hiding the sshd_config NixOS links there, and sshd fails to start.
+    services.openssh.hostKeys = map (k: removeAttrs k [ "name" ] // { path = "/persist/etc/ssh/ssh_host_${k.name}_key"; }) [
+      { name = "rsa"; type = "rsa"; bits = 4096; }
+      { name = "ed25519"; type = "ed25519"; }
+      { name = "mldsa44_ed25519"; type = "mldsa44-ed25519"; }
     ];
 
-    users.${user}.directories = [
-      ".local/share/git" # github login
-      { directory = ".ssh"; mode = "0700"; } # ssh keys, on every impermanent host
-    ];
-  };
+    # tmpfs /etc: keep the password files on /persist so uids and passwords survive reboot, and wait for those bind mounts.
+    # passwd replaces the /etc/shadow symlink with a tmpfs file, so copy it back: sudo passwd $USER; sudo cp /etc/shadow /var/lib/nixos/shadow
+    services.userborn.passwordFilesLocation = "/var/lib/nixos";
+    services.journald.settings.Journal.Storage = lib.mkDefault "volatile"; # RAM only: no journal on /persist (SD wear)
+    systemd.services = lib.genAttrs [ "userborn" "userborn-import-legacy" ] (_: {
+      unitConfig.RequiresMountsFor = [ "/var/lib/nixos" "/var/lib/userborn" ];
+    });
+
+    # fresh tmpfs home has no nix profile dir, so home-manager activation fails at boot ("Could not find suitable profile directory")
+    systemd.tmpfiles.rules = let home = config.users.users.${user}.home; in
+      map (d: "d ${home}/${d} 0755 ${user} ${config.users.users.${user}.group} -") [ ".local" ".local/share" ".local/state" ".local/state/nix" ".local/state/nix/profiles" ];
+
+    environment.persistence."/persist" = {
+      enable = true;
+      hideMounts = true;
+      allowTrash = true;
+
+      # System / machine state
+      directories = [
+        "/var/lib/nixos" # uid/gid map, userborn passwd/group/shadow
+        "/var/lib/userborn" # else the legacy uid-map import reruns every boot
+        "/root/.cache/nix" # flake cache
+      ] # no /var/log/journal: journald is volatile (above)
+        ++ lib.optional config.networking.wireless.iwd.enable "/var/lib/iwd"; # saved wifi networks
+      files = [
+        "/etc/machine-id" # stable id
+      ];
+
+      users.${user}.directories = [
+        ".local/share/git" # github login
+        { directory = ".ssh"; mode = "0700"; } # ssh keys, on every impermanent host
+      ];
+    };
   };
 }

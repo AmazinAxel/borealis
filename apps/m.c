@@ -1193,8 +1193,8 @@ static void cg_detail(int x, int y, int w, int h) {
 	if (g->user[0]) field("", g->user, N7);
 	if (g->start != ~0ull) { char u[16]; hms(u, upt > (double)g->start / hz ? (u64)(upt - (double)g->start / hz) : 0); field("up ", u, N6); } // its oldest process: an instance's start
 	snprintf(a, sizeof a, "%d", g->nproc); field("procs ", a, N6);
-	if (g->fd[CF_PIDS] >= 0) { snprintf(a, sizeof a, g->pids_max ? "%llu/%llu ⤒%llu" : "%llu ⤒%llu", (unsigned long long)g->pids, (unsigned long long)(g->pids_max ? g->pids_max : g->pids_hi), (unsigned long long)g->pids_hi); if (!g->pids_max) snprintf(a, sizeof a, "%llu ⤒%llu", (unsigned long long)g->pids, (unsigned long long)g->pids_hi); field("pids ", a, g->pids_max && g->pids * 10 >= g->pids_max * 9 ? N11 : N6); }
-	pct_s(b, g->cpu); snprintf(a, sizeof a, "%s", b); field("cpu ", a, N6);
+	if (g->fd[CF_PIDS] >= 0) { if (g->pids_max) snprintf(a, sizeof a, "%llu/%llu ⤒%llu", (unsigned long long)g->pids, (unsigned long long)g->pids_max, (unsigned long long)g->pids_hi); else snprintf(a, sizeof a, "%llu ⤒%llu", (unsigned long long)g->pids, (unsigned long long)g->pids_hi); field("pids ", a, g->pids_max && g->pids * 10 >= g->pids_max * 9 ? N11 : N6); }
+	pct_s(b, g->cpu); field("cpu ", b, N6);
 	if (g->n > 1) { pct_s(b, g->cpu_lo); pct_s(d, g->cpu_hi); snprintf(a, sizeof a, "⤓%s ⤒%s", b, d); field("", a, N4); }
 	if (g->cores > 0) { snprintf(a, sizeof a, "%.2g cores", g->cores); field("limit ", a, N6); }
 	if (g->thr_hi > 0) { pct_s(b, g->thr); pct_s(d, g->thr_hi); snprintf(a, sizeof a, "%s ⤒%s", b, d); field("throttled ", a, g->thr > 0 ? N13 : N4); }

@@ -17,7 +17,7 @@
       "programs/claude-code" "programs/foot.nix" "programs/git.nix" "programs/gitui.nix" "programs/helix.nix" "programs/prismlauncher.nix"
       "programs/ssh.nix" "programs/swappy.nix" "programs/tmux.nix" "programs/vscode" "programs/yazi.nix" "services/mpd.nix"
     ];
-    useGlobalPkgs = true; # Faster eval
+    useGlobalPkgs = true; # faster eval
     useUserPackages = true; # skip nix-env profile install on boot
   };
 }

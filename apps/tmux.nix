@@ -30,26 +30,25 @@
   popup = "popup -E -w 90% -h 90% -d '#{pane_current_path}'";
   # no local desktop: only reached over ssh, so the status line says where
   host = lib.optionalString (!config.services.greetd.enable) "(#h) ";
-  # Sessions survive reboot: save on structural change (and fish cd), never on a timer; restore on server start.
-  # Skipped while restoring (partial state: checked by tmux itself, no client per save) and during shutdown
-  # (dying panes would save a shrinking layout).
+  # Sessions survive reboot: save on structural change (and fish cd), restore on server start.
+  # No saves while restoring (partial state) or during shutdown (dying panes shrink the layout).
   state = "$HOME/.local/share/tmux/sessions";
   save = pkgs.writeShellScript "tmux-save" ''
     [ "$(${config.systemd.package}/bin/systemctl is-system-running)" = stopping ] && exit
-    exec 9>/tmp/tmux-save-$UID; ${pkgs.util-linux}/bin/flock 9 # serialize: a slow older snapshot must not land last
-    out=$(tmux -u lsp -a -F $'#S\t#I\t#P\t#{window_layout}\t#{pane_current_path}\t#{pane_pid}' | while IFS=$'\t' read -r s w p layout dir pid; do # -u: a client without a UTF-8 locale prints the tabs as _
+    exec 9>/tmp/tmux-save-$UID; ${pkgs.util-linux}/bin/flock 9 # a slow older snapshot must not land last
+    out=$(tmux -u lsp -a -F $'#S\t#I\t#P\t#{window_layout}\t#{pane_current_path}\t#{pane_pid}' | while IFS=$'\t' read -r s w p layout dir pid; do # -u: else tabs print as _
       read -ra st < /proc/$pid/stat; fg=''${st[7]} cmd= # foreground process group of the pane's tty
       if [ "$fg" != "$pid" ] && mapfile -d "" -t a < /proc/$fg/cmdline 2>/dev/null; then
         n=''${a[0]##*/}; n=''${n#.}; a[0]=''${n%-wrapped*}; cmd=''${a[*]@Q} # bare name: store paths go stale
       fi
       printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$s" "$w" "$p" "$layout" "$dir" "$cmd"
-    done) && echo "$out" > ${state}.tmp && mv ${state}.tmp ${state} # atomic rename: concurrent hooks can't interleave, and a restore mid-read keeps its old copy (an in-place rewrite fed it a line tail as a session name)
+    done) && echo "$out" > ${state}.tmp && mv ${state}.tmp ${state} # atomic: a restore mid-read keeps its old copy
   '';
   restore = pkgs.writeShellScript "tmux-restore" ''
     [ -f ${state} ] || exec tmux set -gu @restoring
     seen=$'\n'
     while IFS=$'\t' read -r s w p layout dir cmd; do
-      [[ $s =~ ^[0-9]+$ ]] && continue # never named (bare `tmux new`, a Caps session before its cd): just a shell, and a new server's own session "0" must not get a cd typed in
+      [[ $s =~ ^[0-9]+$ ]] && continue # unnamed sessions are just shells (and "0" may be the new server's own)
       if [[ $seen == *$'\n'"$s:$w"$'\n'* ]]; then id=$(tmux splitw -dP -F '#D' -t "=$s:$w.$((p - 1))" -c "$dir")
       elif [[ $seen == *$'\n'"$s:"$'\n'* ]]; then id=$(tmux neww -dP -F '#D' -t "=$s:$w" -c "$dir")
       elif tmux has -t "=$s" 2>/dev/null; then # made by the client that started the server: reuse its pane
@@ -58,7 +57,7 @@
       fi
       seen+="$s:"$'\n'"$s:$w"$'\n'
       tmux selectl -t "=$s:$w" "$layout" 2>/dev/null # applies once the window has all its panes
-      case ''${cmd%% *} in # preapproved apps rerun; anything else is only typed, since rerunning could repeat side effects
+      case ''${cmd%% *} in # known apps rerun; anything else is only typed (could repeat side effects)
         "'claude'") tmux send -t "$id" "claude --dangerously-skip-permissions --continue" Enter ;;
         "'yazi'" | "'m'" | "'nvim'") tmux send -t "$id" -l "$cmd"; tmux send -t "$id" Enter ;;
         ?*) tmux send -t "$id" -l "$cmd" ;;

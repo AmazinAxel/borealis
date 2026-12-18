@@ -8,8 +8,7 @@ in {
   ];
 
   home-manager.users.${user} = { config, lib, ... }: {
-    # HM's profile bookkeeping runs bash + jq over storage.json on every activation (every boot); it only registers
-    # profiles other than default, so it is a no-op while default is the only one
+    # HM's profile bookkeeping (bash + jq, every boot) only registers non-default profiles: skip it while there are none
     home.activation.vscodeProfiles = lib.mkIf (builtins.attrNames config.programs.vscode.profiles == [ "default" ])
       (lib.mkForce (lib.hm.dag.entryAfter [ "writeBoundary" ] ""));
 
@@ -55,8 +54,8 @@ in {
           };
           explorer = {
             confirmDelete = false;
-            confirmDragAndDrop = false; # No drag & drop popup
-            confirmPasteNative = false; # No image paste popup
+            confirmDragAndDrop = false;
+            confirmPasteNative = false;
           };
           git = {
             enableSmartCommit = true;
@@ -64,12 +63,15 @@ in {
           };
           workbench = {
             startupEditor = "none";
-            colorTheme = "Nord"; # default
+            colorTheme = "Nord";
             preferredDarkColorTheme = "Nord";
             preferredLightColorTheme = "Nord Light";
-            experimental.modernUI =  false;
+            experimental.modernUI = false;
           };
-          window.autoDetectColorScheme = true; # Follow system
+          window = {
+            autoDetectColorScheme = true; # follow system
+            titleBarStyle = "custom"; # fixes a Wayland bug
+          };
           chat.disableAIFeatures = true;
           terminal.integrated = {
             defaultProfile.linux = "fish";
@@ -80,12 +82,11 @@ in {
           };
           update.mode = "none";
           svelte.enable-ts-plugin = true; # Svelte TS intellisense
-          window.titleBarStyle = "custom"; # Fix Wayland bug
           javascript.updateImportsOnFileMove.enabled = "always";
           typescript.updateImportsOnFileMove.enabled = "always";
-          diffEditor.ignoreTrimWhitespace = false; # Keep diff viewer clean
-          markdownlint.focusMode = 5; # Don't show nearby Markdown warnings when typing
-          "claudeCode.preferredLocation" = "panel"; # do not unwrap quotes
+          diffEditor.ignoreTrimWhitespace = false;
+          markdownlint.focusMode = 5; # no warnings near the cursor while typing
+          "claudeCode.preferredLocation" = "panel"; # quoted: the key has a dot
         };
       };
     };

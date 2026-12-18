@@ -2,19 +2,19 @@
   wayland.windowManager.sway = {
     enable = true;
     systemd = {
-      dbusImplementation = "broker"; # this needs to match the new nixos default
+      dbusImplementation = "broker"; # matches the NixOS default
       variables = [ "WAYLAND_DISPLAY" "SWAYSOCK" "XDG_CURRENT_DESKTOP" "XDG_DATA_DIRS" "PATH" "SSH_AUTH_SOCK" ]; # for user services
     };
     wrapperFeatures.gtk = true;
 
     config = {
       modifier = "Mod4"; # Super
-      bars = []; # No default ugly sway bar
+      bars = []; # flurry is the bar
       gaps.inner = 5;
 
       focus = {
         newWindow = "focus";
-        followMouse = "always"; # "yes"
+        followMouse = "always";
       };
 
       workspaceAutoBackAndForth = true;
@@ -28,7 +28,7 @@
         "type:touchpad" = {
           tap = "enabled";
           drag_lock = "disable";
-          dwt = "disabled"; # disabled while typing
+          dwt = "disabled"; # touchpad works while typing
         };
         "type:keyboard" = {
           repeat_delay = "300";
