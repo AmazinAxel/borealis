@@ -100,7 +100,8 @@ in {
       { on = [ "c" "a" "l" ]; run = "plugin compress -l"; desc = "Archive selected (level)"; }
       { on = "M"; run = "plugin mount"; desc = "Mount manager"; }
       { on = "F"; run = "plugin smart-filter"; desc = "Smart filter"; }
-      { on = [ "g" "v" ]; run = "plugin vcs-files"; desc = "Git changed files"; } # g c is yazi's ~/.config
+      { on = [ "g" "v" ]; run = "plugin vcs-files"; desc = "Git changed files"; }
+      { on = [ "g" "c" ]; run = "noop"; } # drop yazi's g c (~/.config: read-only store config here)
       { on = "<C-o>"; run = "plugin visual-pivot"; desc = "Other end of the selection"; }
       { on = "+"; run = "plugin zoom 1"; desc = "Zoom in"; }
       { on = "-"; run = "plugin zoom -1"; desc = "Zoom out"; }
