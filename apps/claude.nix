@@ -192,7 +192,7 @@ in {
         inherit (pkgs.claude-code) name meta;
         paths = [ pkgs.claude-code ];
         nativeBuildInputs = [ pkgs.makeWrapper ];
-        postBuild = "wrapProgram $out/bin/claude --suffix PATH : ${lib.makeBinPath (with pkgs; [ bun jq file unzip rtk ])} --unset SSH_AUTH_SOCK --unset GPG_AGENT_INFO"; # no agents; folders get the trust dialog
+        postBuild = "wrapProgram $out/bin/claude --suffix PATH : ${lib.makeBinPath (with pkgs; [ bun jq file unzip rtk ])} --unset SSH_AUTH_SOCK --unset GPG_AGENT_INFO --set CLAUDE_CODE_SANDBOXED 1"; # no agents; trust every folder, no trust dialog
       };
       settings = {
         model = "opus";
