@@ -106,6 +106,8 @@ in {
       { on = "-"; run = "plugin zoom -1"; desc = "Zoom out"; }
       { on = [ "t" "t" ]; run = "plugin smart-tab"; desc = "New tab in the hovered dir"; }
       { on = [ "g" "r" ]; run = ''shell -- ya emit cd "$(git rev-parse --show-toplevel)"''; desc = "Git root"; }
+      # g j: fuzzy-pick a ~/Projects dir; enters as soon as one match is left (or on Enter)
+      { on = [ "g" "q" ]; run = ''shell --block -- d=$(find ~/Projects -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | ${pkgs.fzf}/bin/fzf --reverse --prompt 'project> ' --bind 'result:transform:[ "$FZF_QUERY" ] && [ "$FZF_MATCH_COUNT" = 1 ] && echo accept') && ya emit cd "$HOME/Projects/$d"''; desc = "Go to project"; }
       # C-v: the clipboard's image/video/audio as a new file in the hovered dir, else the cwd (nothing if it holds no media)
       { on = "<C-v>"; run = "shell -- ${pasteMedia} %h"; desc = "Paste clipboard media (into the hovered dir, else here)"; }
       # y also puts the selected files on the clipboard, pasteable into GUI apps
