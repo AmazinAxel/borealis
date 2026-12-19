@@ -173,10 +173,10 @@ in {
       set -l sst
       if set -q others[2]; or set -q cold[2]
         set -l extra; for h in $bhs; contains -- $h $cold; and not contains -- $h $others; and set extra $h; end
-        set sst (sh -c 'n=$1; shift; i=0
+        set sst (sh -c 'n=$1; shift; i=0; e=$(mktemp -d)
           for d; do i=$((i+1)); c=true; [ $i -le $n ] && c="sudo -n true 2>/dev/null"
-            ssh -n -o BatchMode=yes -o ConnectTimeout=5 "$d" "$c" 2>/dev/null & eval "p$i=\$!"; done
-          i=0; for d; do i=$((i+1)); eval "wait \$p$i"; s=$?; [ $i -gt $n ] || echo $s; done' sh (count $others) ${user}@$others ${user}@$extra)
+            ssh -n -o BatchMode=yes -o ConnectTimeout=5 "$d" "$c" 2>"$e/$i" & eval "p$i=\$!"; done
+          i=0; for d; do i=$((i+1)); eval "wait \$p$i"; s=$?; [ $s = 255 ] && grep -qE "connect to host|Could not resolve" "$e/$i" && s=254; [ $i -gt $n ] || echo $s; done; rm -r "$e"' sh (count $others) ${user}@$others ${user}@$extra)
       end
       # a live master (just opened above, or kept from earlier) needs no round trip
       for h in $bhs; contains -- $h $others; or ssh -O check ${user}@$h 2>/dev/null; or ssh ${user}@$h true; or return; end
@@ -192,6 +192,7 @@ in {
         end
         switch $s
           case 0
+          case 254; set -a offline $h; continue # unreachable in the parallel probe: no serial retry
           case 255; set -a offline $h; continue
           case '*'
             stty -echo </dev/tty # fish read draws its own echo (● with -s), so read via head with tty echo off
