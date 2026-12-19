@@ -228,13 +228,13 @@ in {
       end
       set -l fail (mktemp -d)
       begin
-        # one build-host call: -u pull and update, then one build of every system, rooted until each host's root is repointed
+        # one build-host call: -u pull and update, then one build of every system, rooted until each host's root is repointed; holds an idle inhibitor so idle suspend never cuts a long build
         set -l tmp ${roots}/.new-${host}-$fish_pid
         set -l run "echo Deploying... >&2 && o=\$(nix build --print-out-paths --out-link $tmp "(string join ' ' -- ${flake}#nixosConfigurations.$hosts.config.system.build.toplevel)") && set -- \$o"
         if set -q _flag_u; echo "Pulling..." >&2; set run "git -C ${flake} pull -q && nix flake update --flake ${flake} && $run"; end
         set -l i 0
         for h in $hosts; set i (math $i + 1); set run "$run && ln -sfn \''${$i} ${roots}/$h"; end
-        set -l syss (${bh}sh -c ${rq}"$run; s=\$?; rm -f $tmp $tmp-*; [ \$s = 0 ] && echo \"\$o\"; exit \$s"${rq})
+        set -l syss (${bh}systemd-inhibit --what=idle --who=nde --why=building sh -c ${rq}"$run; s=\$?; rm -f $tmp $tmp-*; [ \$s = 0 ] && echo \"\$o\"; exit \$s"${rq})
         if test (count $syss) != (count $hosts) # eval or build failed: nothing deploys
           for h in $hosts; true >$fail/$h; end
         else
