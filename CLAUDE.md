@@ -19,7 +19,7 @@ One file per program, all imported in `home.nix`. `sway/{sway,keybinds}.nix`, `f
 
 ## Other
 - `nord.nix`: palette. `scripts/`: fish utils (fetch: every fish host via modules/fish.nix; persist-prune); gc + trim after every nde: `/etc/deploy-gc` in base.nix starts the background `deploy-gc` unit (passwordless sudo rule), on the target and the build host. nde (`nde [-s] [-r] [-u] [host...]`; several hosts in parallel): no nixos-rebuild; one `nix build` of all hosts (one eval), each rooted at `/nix/var/nix/gcroots/hosts/<host>` (build host keeps exactly each host's latest closure, keep-outputs keeps its build deps), nix-env --set + switch-to-configuration; one shared ssh master (`$XDG_RUNTIME_DIR/ssh-%C`, also nsp).
-- `apps/claude.nix`: Claude Code's bubblewrap sandbox is enforced from `/etc/claude-code/managed-settings.json` (above user/project settings): no unsandboxed commands, secrets and agent/dbus/tmux sockets hidden, strict network allowlist (add hosts in user settings' `sandbox.network.allowedDomains`), Edit/Write denied where code runs later. `--dangerously-skip-permissions` relies on it. git runs automatically (yazi, statusline) only under `~/Projects`.
+- `apps/claude.nix`: no sandbox; `/etc/claude-code/managed-settings.json` (above user/project settings) only denies Read of secrets and Edit/Write where code runs later. Launchers use `--dangerously-skip-permissions`: commands run unconfined, unprompted. git runs automatically (yazi, statusline) only under `~/Projects`.
 - Verify from snowflake: `nix eval --no-write-lock-file --override-input borealis git+file:///home/alec/Projects/borealis .#nixosConfigurations.<host>.config.<changed option>`.
 
 ## Accepted risks
