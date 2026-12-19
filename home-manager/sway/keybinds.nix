@@ -81,7 +81,7 @@ in {
       "${mod}+shift+R" = "nop flurry record";
       # R = toggle mic, C = clip last 30s, Space = record
 
-      # only mod+u left for an open key!
+      # only mod+u and mod+w left for open keys!
 
       "XF86PowerOff" = "nop flurry toggle powermenu";
       "${mod}+shift+S" = "nop flurry toggle powermenu";
