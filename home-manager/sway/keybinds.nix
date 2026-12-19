@@ -75,17 +75,17 @@ in {
       "${mod}+Z" = "nop flurry toggleStatus";
 
       "${mod}+V" = "nop flurry toggle clipboard";
-      # Enter = select entry, C = copy 2nd entry, E = edit image with swappy, G = open in gthumb, M = compress video, N = show in the file manager (yazi), W = wipe clipboard
+      # Enter = select entry; Ctrl+: C = copy 2nd entry, E = edit image with swappy, G = open in image viewer, M = compress video, N = show in the file manager (yazi); Ctrl+Shift+W = wipe clipboard
 
       "${mod}+r" = "mode resize";
       "${mod}+shift+R" = "nop flurry record";
-      # R = toggle mic, Q = toggle quality, C = clip last 30s, Space = record
+      # R = toggle mic, C = clip last 30s, Space = record
 
       # only mod+u left for an open key!
 
       "XF86PowerOff" = "nop flurry toggle powermenu";
       "${mod}+shift+S" = "nop flurry toggle powermenu";
-      # S = sleep, Q = shutdown, L = lock, R = restart
+      # S = sleep, H = hibernate, Q = shutdown, L = lock, D = lock + display off, R = restart
 
       # Mpris/spotify
       "control+${mod}+S" = "nop flurry mpris toggle";
