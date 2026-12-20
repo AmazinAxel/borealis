@@ -1,14 +1,15 @@
 { config, lib, pkgs, ... }: let
   nord = (import ../nord.nix).hex;
   hosts = config.borealis.yaziHosts;
-  # clipboard media -> clip-<time>.<ext> in $1 (the cwd when $1 isn't a dir); non-media clipboard: no-op
+  # clipboard media -> clip-<time>.<ext> in $1 (the cwd when $1 isn't a dir); non-media clipboard: no-op, else the new file is revealed + selected
   pasteMedia = pkgs.writeShellScript "yazi-paste-media" ''
-    PATH=${lib.makeBinPath (with pkgs; [ wl-clipboard coreutils gnugrep ])}
+    PATH=${lib.makeBinPath (with pkgs; [ wl-clipboard coreutils gnugrep yazi ])}
     dir=''${1:-.}; [ -d "$dir" ] || dir=.
     type=$(wl-paste -l 2>/dev/null | grep -m1 -E '^(image|video|audio)/') || exit 0
     ext=''${type#*/}; ext=''${ext%%;*}; ext=''${ext#x-}
     case $ext in jpeg) ext=jpg ;; svg+xml) ext=svg ;; quicktime) ext=mov ;; mpeg) ext=mp3 ;; esac
-    wl-paste -n -t "$type" > "$dir/clip-$(date +%Y%m%d-%H%M%S).$ext"
+    f=$(realpath -s "$dir/clip-$(date +%Y%m%d-%H%M%S).$ext")
+    wl-paste -n -t "$type" > "$f" && ya emit reveal "$f" && ya emit toggle "$f" --state=on
   '';
   # the drive under the cwd, else the hovered one; leaves it first so yazi does not keep it busy
   ejectUsb = pkgs.writeShellScript "yazi-eject-usb" ''
