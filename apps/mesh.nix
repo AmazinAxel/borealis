@@ -7,6 +7,9 @@
   # presharedKeys: a per-pair preshared key on top of X25519, so recorded traffic stays sealed against a future quantum
   # computer; free at runtime. The seed lives only on the enrolling desktops (/var/lib/wireguard/psk-seed) and
   # `mesh-psk push` gives each host only its own pairs' keys (/persist, never the store or git). Rollout: ./mesh.md
+  # rosenpass: on top of those, a Rosenpass exchange per pair every two minutes replaces the pair's key with a fresh
+  # post-quantum one (the static key mixed in), so even a stolen seed can't open recorded traffic. It runs inside the
+  # mesh and falls back to the static key when it can't exchange, so it never takes a link down. Rollout: ./mesh.md
   cfg = config.borealis.mesh;
   name = config.networking.hostName;
   # keys applied here, not as option definitions: a key without a peers entry is ignored instead of breaking eval
@@ -29,6 +32,37 @@
   pskDir = "${dir}/psk/${toString cfg.presharedKeys}"; # one file per peer, pushed by mesh-psk (root:systemd-network 0640)
   psk = n: lib.optionalAttrs (cfg.presharedKeys != null) { PresharedKeyFile = "${pskDir}/${n}"; };
   gid = toString config.ids.gids.systemd-network; # static: also right on a card or an extra-files dir
+  # Rosenpass: each host's own key pair in ${dir}/rosenpass (made on the host, secret root 0600), every host's public
+  # key (524 KB) in cfg.rosenpassKeys as <host>.pk (mesh-rp collect). A pair runs it once both ends' public keys are in
+  # the flake: the hub with every host, a trusted host with every host, never two untrusted ones (they can't reach
+  # each other) or a phone (stock WireGuard app). Its packets go to the peer's relay address inside the mesh (wg0
+  # while direct, else through the hub), so no new port faces the internet
+  rpOn = cfg.rosenpass && cfg.presharedKeys != null;
+  rpPort = 51823;
+  rpDir = "${dir}/rosenpass";
+  rpKey = n: let f = cfg.rosenpassKeys + "/${n}.pk"; in if cfg.rosenpassKeys != null && builtins.pathExists f then f else null;
+  rpPeers = lib.optionalAttrs (rpOn && rpKey name != null)
+    (lib.filterAttrs (n: p: rpKey n != null && (isHub || n == cfg.hub || me.trusted || p.trusted)) otherHosts);
+  # who opens the exchange: hosts toward the hub, trusted hosts toward everyone. The hub and untrusted hosts only answer
+  rpEndpoint = n: if isHub || !(n == cfg.hub || me.trusted) then null else "${ip4 1 peers.${n}}:${toString rpPort}";
+  # every WireGuard peer this host has, with its devices: mesh-rosenpass keeps each one's preshared key right
+  wgPeers = lib.zipAttrs ([ (lib.mapAttrs (_: _: "wg0") otherHosts) ]
+    ++ [ (if isHub then lib.mapAttrs (_: _: "wg1") others else { ${cfg.hub} = "wg1"; }) ]
+    ++ [ (if isHub then lib.mapAttrs (_: _: "wgx") (lib.filterAttrs (n: p: p.trusted && !p.mobile) others)
+          else lib.optionalAttrs me.trusted { ${cfg.hub} = "wgx"; }) ]);
+  rpTable = pkgs.writeText "mesh-rosenpass-peers" (lib.concatStrings (lib.mapAttrsToList (n: ds:
+    "${n} ${keyed.${n}.pubkey} ${if rpPeers ? ${n} then "1" else "0"} ${pskDir}/${n} ${toString ds}\n") (lib.filterAttrs (n: _: keyed ? ${n}) wgPeers)));
+  rpConfig = (pkgs.formats.toml { }).generate "mesh-rosenpass.toml" {
+    public_key = "/run/credentials/mesh-rosenpass.service/public";
+    secret_key = "/run/credentials/mesh-rosenpass.service/secret";
+    listen = [ "${ip4 1 me}:${toString rpPort}" ];
+    verbosity = "Quiet";
+    peers = lib.mapAttrsToList (n: _: {
+      public_key = "${rpKey n}";
+      pre_shared_key = "${pskDir}/${n}"; # mixed into every exchange: the result is never weaker than the static key
+      key_out = "/run/mesh-rosenpass/${n}";
+    } // lib.optionalAttrs (rpEndpoint n != null) { endpoint = rpEndpoint n; }) rpPeers;
+  };
   # mesh-psk-bundle <seed file> <epoch> <own pubkey> < "peer pubkey" lines: "peer key" lines, each pair's preshared key
   # (same on both ends: keys sorted, C collation). Runs as root on a desktop: the seed never leaves it
   pskBundle = pkgs.writeShellScript "mesh-psk-bundle" ''
@@ -135,6 +169,10 @@ in {
     # null: off. A number (the epoch) turns them on: `mesh-psk push` the keys first, then every host at once with boot +
     # reboot (a pair with a key on one end only can't handshake). Bump it to rotate every pair's key (mesh.md)
     presharedKeys = mkOption { type = types.nullOr types.ints.positive; default = null; };
+    # Rosenpass on top of the preshared keys (needs them): a fresh post-quantum key per pair every two minutes, the
+    # static key as the fallback (mesh.md). Hosts make their own key pair on the first deploy with this on
+    rosenpass = mkOption { type = types.bool; default = false; };
+    rosenpassKeys = mkOption { type = types.nullOr types.path; default = null; }; # <host>.pk files written by mesh-rp collect: set ./rosenpass-keys at the flake root
     peers = mkOption {
       type = types.attrsOf (types.submodule ({ config, ... }: {
         options = {
@@ -162,6 +200,7 @@ in {
       { assertion = cfg.peers ? ${name} && !me.mobile; message = "borealis.mesh.peers.${name} missing or mobile"; }
       { assertion = hub.pubkey != null -> hub.endpoints.hub != null; message = "borealis.mesh.peers.${cfg.hub}: endpoint or endpoints.hub unset"; } # keyless hub: nobody peers with it yet
       { assertion = isHub -> cfg.externalInterface != null; message = "borealis.mesh.externalInterface unset on the hub"; }
+      { assertion = cfg.rosenpass -> cfg.presharedKeys != null; message = "borealis.mesh.rosenpass needs presharedKeys: it mixes them in and falls back to them"; }
     ];
 
     systemd.services.wireguard-key = {
@@ -197,6 +236,69 @@ in {
       after = wants;
     };
     systemd.tmpfiles.rules = [ "z ${dir} 0751 - systemd-network -" "z ${key}.pub 0644 - - -" ]; # hosts keyed before 0751
+
+    # Rosenpass key pair, made once on the host (McEliece key generation: seconds on a Pi). public 0644: mesh-rp collect
+    # reads it without sudo
+    systemd.services.mesh-rosenpass-key = lib.mkIf rpOn {
+      wantedBy = [ "multi-user.target" ];
+      before = [ "mesh-rosenpass.service" ];
+      unitConfig.RequiresMountsFor = [ dir ];
+      unitConfig.ConditionPathExists = "!${rpDir}/secret";
+      serviceConfig.Type = "oneshot";
+      script = ''
+        umask 077
+        mkdir -p ${rpDir}
+        rm -f ${rpDir}/secret.new ${rpDir}/public.new
+        ${pkgs.rosenpass}/bin/rosenpass gen-keys -s ${rpDir}/secret.new -p ${rpDir}/public.new
+        chmod 755 ${rpDir}; chmod 644 ${rpDir}/public.new
+        mv -f ${rpDir}/public.new ${rpDir}/public
+        mv -f ${rpDir}/secret.new ${rpDir}/secret # last: the condition above
+      '';
+    };
+    # rosenpass plus apps/mesh-rosenpass.sh, which sets every mesh peer's preshared key: the pair's Rosenpass key while
+    # one is fresh (3 min by the boot clock), the static key otherwise. Runs only with someone to exchange with
+    systemd.services.mesh-rosenpass = lib.mkIf (rpPeers != { }) {
+      description = "Rosenpass: post-quantum preshared keys for the mesh";
+      wantedBy = [ "multi-user.target" ];
+      wants = [ "mesh-rosenpass-key.service" ];
+      after = [ "mesh-rosenpass-key.service" "systemd-networkd.service" ];
+      unitConfig.RequiresMountsFor = [ dir ];
+      unitConfig.ConditionPathExists = "${rpDir}/secret";
+      path = [ pkgs.rosenpass wgBin pkgs.coreutils ];
+      serviceConfig = {
+        ExecStart = "${pkgs.writeShellScript "mesh-rosenpass" (builtins.readFile ./mesh-rosenpass.sh)} ${rpConfig} ${rpTable} /run/mesh-rosenpass";
+        Restart = "always";
+        RestartSec = 5; # also covers the boot before wg1 has its address to listen on
+        DynamicUser = true;
+        SupplementaryGroups = [ "systemd-network" ]; # reads the static keys
+        RuntimeDirectory = "mesh-rosenpass";
+        RuntimeDirectoryMode = "0700";
+        LoadCredential = [ "secret:${rpDir}/secret" "public:${rpDir}/public" ];
+        AmbientCapabilities = [ "CAP_NET_ADMIN" ]; # wg set
+        CapabilityBoundingSet = [ "CAP_NET_ADMIN" ];
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        PrivateTmp = true;
+        PrivateDevices = true;
+        ProtectProc = "invisible"; # not ProcSubset=pid: the stale timer reads /proc/uptime
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectKernelLogs = true;
+        ProtectControlGroups = true;
+        ProtectClock = true;
+        ProtectHostname = true;
+        RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_NETLINK" "AF_UNIX" ];
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        LockPersonality = true;
+        MemoryDenyWriteExecute = true;
+        SystemCallArchitectures = "native";
+        SystemCallFilter = [ "@system-service" "@memlock" ]; # libsodium locks its secrets in memory
+        SystemCallErrorNumber = "EPERM";
+        UMask = "0077";
+      };
+    };
 
     systemd.network = {
       netdevs = {
@@ -336,6 +438,8 @@ in {
           ${lib.optionalString (trusted != { }) "iifname ${if isHub then "{ \"wg0\", \"wg1\" }" else "\"wg0\""} ip saddr ${set trusted4} accept"}
           ${lib.optionalString (trusted != { } && isHub) "iifname \"wg1\" ip6 saddr ${set trusted6} accept"}
           ${lib.optionalString (!isHub) (relayRules trustedPhones null + lib.optionalString (cfg.trustRelay && sshPorts != [ ]) (relayRules trustedHosts sshPorts))}
+          ${lib.optionalString (rpOn && isHub) ''iifname { "wg0", "wg1" } udp dport ${toString rpPort} accept''}
+          ${lib.optionalString (rpOn && !isHub && trustedHosts != { }) ''iifname "wg1" ip saddr ${set (lib.mapAttrsToList (_: ip4 1) trustedHosts)} udp dport ${toString rpPort} accept''}
           drop
         }
       '';
@@ -354,7 +458,8 @@ in {
     };
     networking.firewall.interfaces = lib.genAttrs [ "wg0" "wg1" ] (i: {
       allowedTCPPorts = lib.mkIf config.services.openssh.enable config.services.openssh.ports;
-      allowedUDPPorts = lib.optional (i == "wg0") config.services.wgautomesh.settings.gossip_port; # gossip runs over the mesh
+      allowedUDPPorts = lib.optional (i == "wg0") config.services.wgautomesh.settings.gossip_port # gossip runs over the mesh
+        ++ lib.optional rpOn rpPort; # Rosenpass, inside the mesh only; mesh-trust decides who may open an exchange
     });
   }
   # mesh-enroll [host...]: copy the gossip secret where missing, record public keys, redeploy if any changed
@@ -464,6 +569,44 @@ in {
         end
       end
     '';
+    # mesh-rp: Rosenpass (borealis.mesh.rosenpass)
+    #   mesh-rp collect [host...]   copy each host's Rosenpass public key into the flake on the build host (rosenpass-keys/)
+    #   mesh-rp status              this host's peers: pq (fresh post-quantum key), static (fallback) or unknown (just started)
+    environment.etc."fish/functions/mesh-rp.fish".text = let
+      rpKeys = "${config.borealis.flake}/rosenpass-keys";
+    in ''
+      function mesh-rp --description 'mesh Rosenpass: collect public keys, show this host'
+        set -l cmd $argv[1]; set -e argv[1]
+        switch "$cmd"
+          case collect
+            set -l hosts $argv; set -q hosts[1]; or set hosts ${hostNames}
+            set -l changed; set -l missing
+            set -l t (mktemp)
+            for h in $hosts
+              set -l run ssh -o ConnectTimeout=5 ${user}@$h; test $h = ${name}; and set run fish -c
+              $run "cat ${rpDir}/public 2>/dev/null" > $t
+              if test (${pkgs.coreutils}/bin/stat -c %s $t) -ne 524160
+                set -a missing $h; continue # not deployed with rosenpass on yet, offline, or no key made
+              end
+              set -l sum (${pkgs.coreutils}/bin/sha256sum < $t | string sub -l 64)
+              test "$sum" = (${if remote then ''${sshBh} "sha256sum < ${rpKeys}/$h.pk 2>/dev/null"'' else "sha256sum < ${rpKeys}/$h.pk 2>/dev/null"} | string sub -l 64); and continue
+              ${if remote then ''${sshBh} "mkdir -p ${rpKeys}; and cat > ${rpKeys}/$h.pk.new; and mv ${rpKeys}/$h.pk.new ${rpKeys}/$h.pk; and git -C ${config.borealis.flake} add -N rosenpass-keys/$h.pk" < $t''
+                else ''mkdir -p ${rpKeys}; and install -m 644 $t ${rpKeys}/$h.pk; and git -C ${config.borealis.flake} add -N rosenpass-keys/$h.pk''}
+              or begin; echo "$h: could not write its key on ${toString bh}" >&2; continue; end
+              set -a changed $h
+            end
+            rm -f $t
+            set -q missing[1]; and echo "no Rosenpass key from: $missing (deploy them with rosenpass on first; they keep the static keys meanwhile)" >&2
+            set -q changed[1]; or begin; echo "no new Rosenpass keys" >&2; return; end
+            echo "new Rosenpass keys: $changed. Commit rosenpass-keys/ in ${toString bh}:${config.borealis.flake}, then nde -a (a switch is enough: a pair starts once both ends have both keys)" >&2
+          case status
+            sudo cat /run/mesh-rosenpass/.state 2>/dev/null; or echo "mesh-rosenpass not running on ${name} (rosenpass off, no peers with keys yet, or no key made)" >&2
+            sudo journalctl -b -u mesh-rosenpass -o cat -n 10 --no-pager
+          case '*'
+            echo "usage: mesh-rp collect [host...] | status" >&2; return 1
+        end
+      end
+    '';
     environment.etc."fish/functions/mesh-enroll.fish".text = ''
       function mesh-enroll --description 'copy the mesh gossip secret, collect public keys, redeploy'
         set -l kf (mktemp); ${pull}; or return # the build host's copy: nde builds its checkout
@@ -495,6 +638,7 @@ in {
         for m in ${mobileNames}; set enrolled (string match -v -- $m $enrolled); end # phones: no nde
         ${pushPsk "$enrolled"}
         nde -s $enrolled
+        ${lib.optionalString rpOn ''and echo "Rosenpass: new hosts made their key on this deploy; mesh-rp collect $changed, commit, nde -a (until then they use the static keys)" >&2''}
       end
     '';
     # mesh-provision <host> <root>: key a new host on its mounted /persist before first boot, so it joins as it boots
@@ -524,6 +668,7 @@ in {
         echo "$h enrolled; redeploying $rest" >&2
         ${pushPsk "$rest"}
         nde -s $rest
+        ${lib.optionalString rpOn ''echo "Rosenpass: once $h has booted, mesh-rp collect $h, commit, nde -a (until then it uses the static keys)" >&2''}
       end
     '';
     # mesh-phone <phone>: WireGuard app config as a QR code, with a new key that never touches disk
@@ -559,6 +704,7 @@ in {
         set -q argv[1]; or begin; echo "usage: mesh-revoke host..." >&2; return 1; end
         for h in $argv
           ${jq} --arg h $h 'del(.[$h])' $kf > $kf.new; and mv $kf.new $kf; or return
+          ${lib.optionalString rpOn (if remote then ''${sshBh} "rm -f ${config.borealis.flake}/rosenpass-keys/$h.pk"'' else ''rm -f ${config.borealis.flake}/rosenpass-keys/$h.pk'')} # its Rosenpass key goes too
         end
         ${push}; or return
         set -l rest (${jq} -r 'keys[]' $kf); rm -f $kf
