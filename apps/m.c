@@ -850,8 +850,8 @@ static void build(void) {
 			for (int k = 0; k < np; k++) if (par[ix[k]] < 0 && ps[ix[k]].cg < 0 && ps[ix[k]].keep) dfs(ix[k], 0, 0); // cgroup unreadable
 		} else for (int k = 0; k < np; k++) if (par[ix[k]] < 0 && ps[ix[k]].keep) dfs(ix[k], 0, 0);
 	}
-	if (sel >= 0) { // follow the selected row across re-sorts
-		int j = -1; for (int k = 0; k < ndl; k++) if (rkey(dl[k]) == sel_pid) { j = k; break; }
+	if (sel >= 0) { // keep the cursor row; only an opened (Enter) row follows across re-sorts
+		int j = -1; for (int k = 0; k < ndl; k++) if ((det || prompt) && rkey(dl[k]) == sel_pid) { j = k; break; }
 		sel = j >= 0 ? j : MIN(sel, ndl - 1);
 		if (sel >= 0) sel_pid = rkey(dl[sel]); else prompt = 0;
 	}

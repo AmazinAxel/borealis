@@ -161,6 +161,15 @@ in {
     nord6 # bright white
   ];
 
+  # the user may stop the usb automount units (yazi's E: systemd-umount), nothing else under /run/media
+  security.polkit.extraConfig = ''
+    polkit.addRule(function(action, subject) {
+      if (action.id == "org.freedesktop.systemd1.manage-units" && subject.user == "${user}" &&
+          /^run-media-system-[^/]+\.(auto)?mount$/.test(action.lookup("unit") || "")) {
+        return polkit.Result.YES;
+      }
+    });
+  '';
   services = {
     # unused daemons: usb automount is the udev rule below, remote files are yazi's sftp
     colord.enable = false;
