@@ -10,6 +10,15 @@
     case $ext in jpeg) ext=jpg ;; svg+xml) ext=svg ;; quicktime) ext=mov ;; mpeg) ext=mp3 ;; esac
     wl-paste -n -t "$type" > "$dir/clip-$(date +%Y%m%d-%H%M%S).$ext"
   '';
+  # the drive under the cwd, else the hovered one; leaves it first so yazi does not keep it busy
+  ejectUsb = pkgs.writeShellScript "yazi-eject-usb" ''
+    for p in "$PWD" "$1"; do
+      case $p in /run/media/system/?*) r=''${p#/run/media/system/}; d=/run/media/system/''${r%%/*}; break ;; esac
+    done
+    [ -n "''${d:-}" ] || { echo "not on a USB drive"; read -r _; exit; }
+    cd / && ya emit cd /run/media/system
+    ${config.systemd.package}/bin/systemd-umount "$d" || read -r _ # failed: keep the error on screen
+  '';
 in {
   # remote file management over ssh: yazi's own sftp (no FUSE mount, no daemon), keys from the ssh agent
   options.borealis.yaziHosts = lib.mkOption {
@@ -37,7 +46,7 @@ in {
       smart-enter = pkgs.yaziPlugins.smart-enter; # l/Enter: open a file or enter a dir
       smart-paste = pkgs.yaziPlugins.smart-paste; # p: into the hovered dir, else the cwd
       toggle-pane = pkgs.yaziPlugins.toggle-pane;
-      inherit (pkgs.yaziPlugins) chmod compress full-border git mount smart-filter vcs-files zoom;
+      inherit (pkgs.yaziPlugins) chmod compress full-border git smart-filter vcs-files zoom;
       visual-pivot = "${pkgs.yaziPlugins.chmod.src}/visual-pivot.yazi"; # unpackaged: same yazi-rs/plugins checkout as the rest
       # from yazi's tips: t t opens the hovered dir in a new tab; 1-9 switch tabs, creating missing ones
       smart-tab = pkgs.writeTextDir "main.lua" ''
@@ -98,7 +107,9 @@ in {
       { on = [ "c" "a" "p" ]; run = "plugin compress -p"; desc = "Archive selected (password)"; }
       { on = [ "c" "a" "h" ]; run = "plugin compress -ph"; desc = "Archive selected (password + header)"; }
       { on = [ "c" "a" "l" ]; run = "plugin compress -l"; desc = "Archive selected (level)"; }
-      { on = "M"; run = "plugin mount"; desc = "Mount manager"; }
+      # usb drives (udev automount in desktop.nix, no udisks): M lists them, E unmounts the one hovered or entered
+      { on = "M"; run = "cd /run/media/system"; desc = "USB drives"; }
+      { on = "E"; run = ''shell --block -- ${ejectUsb} "$0"''; desc = "Eject USB drive"; }
       { on = "F"; run = "plugin smart-filter"; desc = "Smart filter"; }
       { on = [ "g" "v" ]; run = "plugin vcs-files"; desc = "Git changed files"; }
       { on = [ "g" "c" ]; run = "noop"; } # drop yazi's g c (~/.config: read-only store config here)
