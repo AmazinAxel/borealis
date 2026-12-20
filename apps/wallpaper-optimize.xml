@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- wallpaper-optimize (MAGICK_CONFIGURE_PATH, apps/wallpaper-optimize.nix): it runs on downloaded images, so ImageMagick may read and write
+     only JPEG, PNG and WebP. No other coder (SVG, MVG, MSL, PS/PDF, URL/HTTP, TEXT, EPHEMERAL...), no delegate
+     programs, no @file indirection, and bounded resources. -->
+<policymap>
+  <policy domain="delegate" rights="none" pattern="*"/>
+  <policy domain="coder" rights="none" pattern="*"/>
+  <policy domain="coder" rights="read|write" pattern="{JPEG,JPG,PJPEG,PNG,PNG8,PNG24,PNG32,PNG48,PNG64,WEBP}"/>
+  <policy domain="module" rights="none" pattern="*"/>
+  <policy domain="module" rights="read|write" pattern="{JPEG,PNG,WEBP}"/>
+  <policy domain="path" rights="none" pattern="@*"/>
+  <policy domain="resource" name="width" value="32KP"/>
+  <policy domain="resource" name="height" value="32KP"/>
+  <policy domain="resource" name="area" value="256MP"/>
+  <policy domain="resource" name="memory" value="1GiB"/>
+  <policy domain="resource" name="disk" value="2GiB"/>
+  <policy domain="resource" name="time" value="120"/>
+</policymap>
