@@ -1,7 +1,5 @@
 # Getting started
 
-Borealis is an opinionated NixOS + home-manager base. Your flake imports one of its profiles, adds a few lines of host config, and gets a full sway desktop (or a trimmed server) with impermanence, hardening and the Flurry shell.
-
 ## Create a flake
 
 ```fish
@@ -34,13 +32,13 @@ modules = [
 
 ## Set the essentials
 
-- `borealis.user`: the one login user. Required.
-- `borealis.flake`: path of your flake, used by [`nde`](/docs/borealis/deploying). Defaults to `~/Projects/flake`.
-- Pick a [profile](/docs/borealis/profiles) and any [apps](/docs/borealis/apps).
+- `borealis.user`: your login user. Required.
+- `borealis.flake`: where your flake lives, used by [`nde`](/docs/borealis/deploying). Defaults to `~/Projects/flake`.
+- Pick a [profile](/docs/borealis/profiles) and any [apps](/docs/borealis/apps). Every setting is listed in [Options](/docs/borealis/options).
 
 ## Persist your password
 
-Desktop profiles boot with a tmpfs `/`: anything outside `/persist` is gone on reboot. After changing your password with `passwd`, make sure the hash survives, or you are back to `nixos` on the next boot.
+Desktop profiles wipe `/` on every boot: anything outside `/persist` is gone after a reboot. After changing your password with `passwd`, make sure the hash survives, or you are back to `nixos` on the next boot.
 
 ## Rebuild
 
@@ -51,3 +49,9 @@ sudo nixos-rebuild switch --flake .#nixos
 ```
 
 After that, deploy with `nde`. See [Deploying](/docs/borealis/deploying).
+
+## Next
+
+- [Keybinds](/docs/borealis/keybinds): the sway keys.
+- [Shell and terminal](/docs/borealis/shell): the shell shortcuts.
+- [Using Flurry](/docs/flurry/menus): the launcher, menus and lock screen.

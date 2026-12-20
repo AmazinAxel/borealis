@@ -1,18 +1,18 @@
 # Options
 
-All Borealis options live under `borealis.*`, defined in `modules/options.nix`.
+Every Borealis setting lives under `borealis.*`. Mesh settings are on the [Mesh](/docs/borealis/mesh#setup) page.
 
 ## borealis.user
 
-`string`, required. The login user. Modules use `config.borealis.user`; never hardcode a name.
+Text, required. Your login user.
 
 ## borealis.flake
 
-`string`, default `/home/<user>/Projects/flake`. The flake `nde` builds.
+Text, default `/home/<user>/Projects/flake`. Where your flake lives; [`nde`](/docs/borealis/deploying) builds it.
 
 ## borealis.deploy
 
-`attrsOf (enum [ "boot" "switch" "reboot" ])`, default `{ }`. The default `nde` action per host when neither `-s` nor `-r` is given. `nde -a` deploys every host named here.
+Default `{ }`. What `nde` does on each host when you give neither `-s` nor `-r`: `"boot"`, `"switch"` or `"reboot"`. `nde -a` deploys every host named here.
 
 ```nix
 borealis.deploy = { desktop = "switch"; server = "boot"; pi = "reboot"; };
@@ -20,12 +20,32 @@ borealis.deploy = { desktop = "switch"; server = "boot"; pi = "reboot"; };
 
 ## borealis.buildHost
 
-`null or string`, default `null`. Host that builds for everyone over ssh. On the build host itself this enables a harmonia binary cache on port 5000 (opened on the mesh interfaces) and `keep-outputs`, so rebuilds reuse toolchains and sources. Every other host substitutes from it after cache.nixos.org.
+Host name, default `null`. One machine that builds for all the others over ssh. It also serves what it built as a cache on port 5000 (over the [mesh](/docs/borealis/mesh) only) and keeps build tools around, so rebuilds are fast. Every other host downloads from it after cache.nixos.org.
 
 ## borealis.buildHostCaches
 
-`listOf string`, default `[ ]`. Extra harmonia URLs tried in order. The build host's own URL is prepended automatically.
+List of URLs, default `[ ]`. Extra caches to try after the build host's own.
 
-## borealis.meshInterfaces
+## borealis.persistKeep
 
-`listOf string`, default `[ ]`. WireGuard interfaces where ssh and mesh-only services open. Set by the [mesh](/docs/borealis/mesh) app.
+List of paths, default `[ ]`. Paths under `/persist` that `sudo persist-prune` must never offer to delete, for things you use in place there.
+
+## borealis.yaziHosts
+
+Default `{ }`. Hosts [yazi](/docs/borealis/yazi#remote-hosts) can open over sftp: `g` + key opens that host's home directory.
+
+```nix
+borealis.yaziHosts = { p = "server"; };
+```
+
+## borealis.claudeCaps.sshHosts
+
+List of hosts, default `[ ]`. With [`claude-caps`](/docs/borealis/claude#caps-lock-claude-caps), Claude sessions on these hosts (over interactive ssh) also light the Caps Lock LED. Each host's sshd needs `AllowStreamLocalForwarding` and `StreamLocalBindUnlink` enabled.
+
+## borealis.passSync.signers
+
+List of GPG fingerprints, default `[ ]`. Used by [`pass-sync`](/docs/borealis/pass-sync).
+
+## borealis.wallpaperOptimize.size
+
+Default `{ width = 1920; height = 1080; }`. Your largest screen, in pixels. Used by [`wallpaper-optimize`](/docs/borealis/wallpaper-optimize).

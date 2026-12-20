@@ -52,4 +52,4 @@ Both complete session names. Sessions are saved whenever their layout changes (a
 ## Notes
 
 - Over ssh, the status line shows the host name first.
-- The Flurry launcher lists local sessions and those on `tmuxHosts`; picking one attaches.
+- The Flurry launcher lists local sessions and those on the hosts in Flurry's [`tmuxHosts`](/docs/flurry/settings#apps); picking one attaches.

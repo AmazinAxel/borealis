@@ -23,7 +23,7 @@ in {
         contextMenu = false;
         enterBehavior = 2;
         shiftEnterBehavior = 3;
-        indexMetaUrls = true;
+        indexMetaUrls = false; # true decrypts every entry at browser start (to index url: lines) -> pinentry prompt
         markFillable = false;
         showNewPassButton = false;
         showStatus = false;

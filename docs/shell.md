@@ -4,7 +4,7 @@ fish is the shell on every host; foot is the desktop terminal (**Mod + Enter**).
 
 ## foot
 
-- Iosevka Nerd Font, Nord palette; light/dark follows **Mod + B** (Flurry signals the foot server).
+- Iosevka Nerd Font, Nord palette; light/dark follows **Mod + B**.
 - Runs as a server, so new windows (`footclient`) open instantly.
 - Ctrl + Backspace deletes a word, also inside tmux.
 - Ctrl + Shift + C / V copy and paste; Ctrl + + / - / 0 zoom.

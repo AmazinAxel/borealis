@@ -1,75 +1,99 @@
-# Mesh preshared keys (`borealis.mesh.presharedKeys`)
+# Mesh
 
-WireGuard's handshake is X25519. Someone who records mesh traffic today could decrypt it once a quantum computer
-breaks X25519. A preshared key per pair is hashed into every handshake on top of X25519, so that recorded traffic
-stays sealed (the ChaCha20-Poly1305 data path already resists quantum attacks). Cost: none on the data path. Only the
-handshake hashes the key in, every two minutes per pair.
+The `mesh` module links your hosts and phones over WireGuard:
 
-## Design
-- **Seed:** 32 random bytes in `/var/lib/wireguard/psk-seed` (root 0600). It lives only on the trusted desktops that
-  enrol hosts (`mesh-psk init` on the first, `mesh-psk copy <desktop>` to a second). Never on the build host, a
-  server, the hub, a Pi card, in git or in the Nix store.
-- **Pair key:** `sha256("borealis-mesh-psk-<epoch>", seed, both public keys sorted)`. Both ends get the same key.
-- **Per host:** a host holds only its own pairs' keys, as `/var/lib/wireguard/psk/<epoch>/<peer>`
-  (root:systemd-network 0640, on /persist) that networkd reads as `PresharedKeyFile`. `mesh-psk push` (desktop)
-  derives them and writes them as root over ssh (one `sudo` per host whose keys changed; a public checksum,
-  `psk-<epoch>.sum`, lets it skip hosts that are current). `mesh-provision` writes them onto a new host's card or
-  extra-files dir before it boots. `mesh-enroll` pushes the new pairs to every host before its redeploy. `mesh-phone`
-  puts the phone's key in its QR code and pushes the hub's copy.
-- **What a stolen host gives away:** only traffic it was an end of. The hub, playbox, a lost Pi card or alecpc's
-  unencrypted /persist hold their own pairs, not laptop↔alecpc. Two untrusted hosts (the hub and playbox, say) share
-  one key, their own pair's, and learn nothing about any other pair.
-- **Not covered:** the hub decrypts what it relays over wg1 (it is a router at the IP layer), so relayed traffic is only
-  as safe as the hub against someone who takes it over. ssh, nix copies and https inside the mesh are encrypted end to
-  end on their own (OpenSSH's default key exchange is post-quantum: mlkem768x25519 / sntrup761x25519).
-- **Fails closed:** a peer whose key file is missing is left out of networkd's netdev, so that link stays down instead
-  of falling back to X25519 only.
-- **The gossip secret** (wgautomesh endpoints) is separate and still on every host. It no longer seeds any key: a
-  stolen copy lets someone gossip wrong endpoints (traffic falls back to the relay), nothing more.
-- **Epochs:** the epoch is part of each key and of its path. A new epoch's keys can be pushed while the old ones are
-  in use; the deploy that switches the epoch switches paths. The installer keeps the previous epoch, so rolling back to
-  the last generation still finds its keys.
-- **Speed:** zero at runtime. networkd waits for the `/var/lib/wireguard` bind mount (instant). Enrolling asks one
-  more sudo password per changed host (the push), on top of nde's.
+- Hosts on the same network connect directly and find each other on their own.
+- Everything else goes through a **hub**, one host reachable from anywhere (a public address or a UDP tunnel).
+- Laptops and desktops can send all their traffic out through the hub as a VPN: the shield button in Flurry's Wi-Fi menu (**V**).
+- ssh and mesh-only services (the [build host's](/docs/borealis/options#borealis-buildhost) cache, [Valent](/docs/borealis/valent)) are reachable over the mesh only.
 
-## Commands (desktops that enrol)
-- `mesh-psk init`: make the seed here (refuses if one exists).
-- `mesh-psk copy <desktop>`: give another trusted desktop the seed (refuses the build host, the hub, servers).
-- `mesh-psk push [-e epoch] [host...]`: write every host's pair keys, or the named ones. Default epoch: this config's.
-- `mesh-psk write [-e epoch] <host> <root>`: the same onto a mounted /persist.
+## Setup
 
-## Rollout (turning them on)
-A pair with the key on one end only can't handshake. A host that switches first loses its links to the rest
-mid-deploy, and the build host copies closures over the mesh, so never turn them on (or change the epoch) with a
-`switch`. Copy everywhere first, then activate everywhere at once with `boot` and a reboot:
-1. Deploy this borealis everywhere with `presharedKeys` still unset (no change on the wire), so desktops get `mesh-psk`.
-2. First desktop: `mesh-psk init`. Optionally `mesh-psk copy <second desktop>`.
-3. `mesh-psk push` (every host online). Nothing changes on the wire yet: no running config reads the files.
+Put the same mesh config in every host (a shared file in your flake works well):
+
+```nix
+borealis.mesh = {
+  hub = "server";                  # reachable from anywhere
+  externalInterface = "eth0";      # the hub's internet interface, for the VPN
+  keysFile = ./mesh-keys.json;     # filled in by the mesh-* commands
+  peers = {
+    server  = { id = 1; endpoint = "203.0.113.7"; };
+    desktop = { id = 2; trusted = true; };
+    laptop  = { id = 3; trusted = true; };
+    pi      = { id = 4; openPorts = [ 8080 ]; };
+    phone   = { id = 5; mobile = true; trusted = true; };
+  };
+};
+```
+
+| Peer option | Default | Meaning |
+| --- | --- | --- |
+| `id` | required | A number from 1 to 254, unique in the mesh |
+| `trusted` | `false` | May connect to other hosts (ssh in, use the VPN). Untrusted hosts like servers can only answer, and reach `openPorts` |
+| `openPorts` | `[ ]` | TCP ports on this host that any peer may open |
+| `endpoint` | `null` | Hub only: its public address or hostname |
+| `endpoints.{mesh,hub,exit}` | endpoint + default port | Hub only: set these instead of `endpoint` when it sits behind a UDP tunnel (set `hub` and `exit`, leave `mesh` unset) |
+| `mobile` | `false` | A phone using the WireGuard app |
+
+| Mesh option | Default | Meaning |
+| --- | --- | --- |
+| `hub` | required | The peer reachable from anywhere |
+| `externalInterface` | `null` | The hub's internet interface, where VPN traffic leaves. Required on the hub |
+| `keysFile` | `null` | Set to `./mesh-keys.json` at your flake root; the commands below keep it up to date |
+| `trustRelay` | `true` | Trusted hosts may ssh in through the hub. Turning it off means a compromised hub can't reach your sshd, but you can only ssh to hosts you have a direct link to (same network) |
+| `presharedKeys` | `null` | Quantum-resistant keys, see [below](#preshared-keys) |
+
+## Adding hosts
+
+Add the host to `peers`, then from a desktop:
+
+- `mesh-enroll [host...]`: for hosts that are already running. Records their keys and redeploys the mesh.
+- `mesh-provision <host> <root>`: for a new host before its first boot. Pass its mounted `/persist` (for example the SD card); it joins the mesh as soon as it boots.
+
+Commit `mesh-keys.json` afterward.
+
+## Phones
+
+1. Add the phone to `peers` with `mobile = true` and deploy.
+2. Run `mesh-phone <phone>`: a QR code appears.
+3. Scan it in the WireGuard app and press Enter. The hub is redeployed with the phone's key.
+
+The private key never touches disk and is cleared from the terminal afterward. Run `mesh-phone` again to replace a phone's key.
+
+## Removing a host
+
+`mesh-revoke <host>...` drops a lost or retired host's key and redeploys everyone else. Then remove it from `peers`. If it was a host (not a phone), also follow the printed steps to replace the shared gossip secret.
+
+## Preshared keys
+
+Someone recording mesh traffic today might decrypt it once quantum computers can break WireGuard's key exchange. Preshared keys add a second key per pair of hosts that protects against this, at no speed cost. Each host only holds the keys for its own links, and the master seed stays on your trusted desktops.
+
+| Command | Does |
+| --- | --- |
+| `mesh-psk init` | Create the seed on this desktop |
+| `mesh-psk copy <desktop>` | Give another trusted desktop the seed |
+| `mesh-psk push [-e epoch] [host...]` | Send every host (or the named ones) its keys |
+| `mesh-psk write [-e epoch] <host> <root>` | Write a host's keys onto its mounted `/persist` |
+
+`mesh-enroll`, `mesh-provision` and `mesh-phone` handle the keys for new hosts on their own.
+
+### Turning them on
+
+Two hosts only connect when both have the key, so every host has to switch at the same time. Never turn them on with a `switch` deploy: the first host to switch would lose its links mid-deploy.
+
+1. Deploy with `presharedKeys` still unset, so your desktops get `mesh-psk`.
+2. On a desktop: `mesh-psk init`, and optionally `mesh-psk copy <second desktop>`.
+3. `mesh-psk push` with every host online. Nothing changes yet.
 4. Set `borealis.mesh.presharedKeys = 1;`.
-5. `nde -a -r`: one build, every copy finishes before any activation, then `boot` + reboot on every host.
-   Or activate over a path outside the mesh (LAN or the provider's ssh), never one mesh `switch` after another.
-6. `mesh-phone <phone>` for each phone (new QR with its key).
-7. Check: `sudo wg show all preshared-keys` on a host: a key per peer, never `(none)`.
+5. `nde -a -r`: every host gets the new config first, then all reboot into it together.
+6. `mesh-phone <phone>` for each phone.
+7. Check with `sudo wg show all preshared-keys`: every peer has a key, never `(none)`.
 
-## Rotating every key (new epoch)
-After losing a desktop that held the seed, or any time: on a desktop, if the seed itself may be out, `sudo rm
-/var/lib/wireguard/psk-seed; mesh-psk init` (and `mesh-psk copy` again). Then `mesh-psk push -e <N+1>`, set
-`presharedKeys = <N+1>`, `nde -a -r`, `mesh-phone` again.
+### Replacing every key
 
-A lost or hacked host that never held the seed needs no rotation: `mesh-revoke` it. Its pairs die with its public
-key, and no other pair's key was on it.
+After losing a desktop that held the seed (or any time): if the seed may be compromised, run `sudo rm /var/lib/wireguard/psk-seed; mesh-psk init` and `mesh-psk copy` again. Then `mesh-psk push -e 2` (one more than the current number), set `presharedKeys = 2`, run `nde -a -r`, and `mesh-phone` each phone.
 
-## Adding a host
-As before: `mesh-provision` (card / extra-files, keys written there) or `mesh-enroll <host>`. Both push the new pairs
-to every other host before their `nde -s`, which adds the peer (a new peer's key loads with the deploy that adds it).
-
-## A host that missed the rollout
-It still runs without keys and the rest refuse it. On a trusted desktop on the same LAN:
-`sudo wg set wg0 peer <its public key> preshared-key /dev/null` (this desktop talks to it without a key for now).
-nde copies the closure from the build host over the mesh, so run the same `wg set` on the build host too.
-Then `mesh-psk push <host>`, `nde -r <host>`, and `sudo systemctl restart systemd-networkd` on this desktop and the
-build host to load their keys back.
-A server off the LAN: deploy it over its out-of-mesh path (provider console or Cloudflare Access ssh).
+A lost host that never held the seed only needs `mesh-revoke`: it only had its own links' keys, and they stop working with it.
 
 # Rosenpass on top (`borealis.mesh.rosenpass`)
 
@@ -127,3 +151,13 @@ key that its other end dropped).
 A new host: `mesh-provision`/`mesh-enroll` as usual; it makes its key on first boot. Then `mesh-rp collect <host>`,
 commit, `nde -a`. A lost host: `mesh-revoke` also deletes its `.pk`; nothing to rotate. New epoch of the static keys:
 as above; Rosenpass restarts with the new keys on the same reboot.
+### A host that missed the rollout
+
+It still runs without keys, so the others refuse it. From a trusted desktop on the same network:
+
+1. `sudo wg set wg0 peer <its public key> preshared-key /dev/null`, here and on the build host.
+2. `mesh-psk push <host>`, then `nde -r <host>`.
+3. `sudo systemctl restart systemd-networkd` here and on the build host.
+
+For a server off your network, deploy it through a connection outside the mesh (the provider's console, for example).
+

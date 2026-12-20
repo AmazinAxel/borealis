@@ -1,6 +1,6 @@
 # Keybinds
 
-Sway keybinds set by Borealis (`home-manager/sway/keybinds.nix`, plus `apps/zen.nix` and `apps/claude-caps.nix`). **Mod** is the Super key. Most actions go to Flurry as `nop flurry <cmd>`; see the [Flurry keybinds](/docs/flurry/keybinds) for what each window does once open.
+Sway keybinds set by Borealis. **Mod** is the Super key. For what each Flurry window does once open, see the [Flurry keybinds](/docs/flurry/keybinds).
 
 ## Windows and workspaces
 
