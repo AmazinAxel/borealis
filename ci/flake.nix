@@ -1,6 +1,7 @@
 # CI eval stubs (eval only, never built): the profiles and apps the template doesn't cover. A Pi mesh hub (pi =
 # arm + headless) and an x86 headless server that is also the build host (mesh-enroll/mesh-psk functions), both with
-# mesh preshared keys on, so a flake.lock update that breaks them fails CI instead of merging.
+# mesh preshared keys and Rosenpass on (dummy public keys in ./rosenpass-keys), so a flake.lock update that breaks
+# them fails CI instead of merging.
 # Local: nix eval --no-write-lock-file --override-input borealis git+file://$PWD --json "git+file://$PWD?dir=ci#drvPaths"
 {
   inputs = {
@@ -18,6 +19,8 @@
         mesh = {
           hub = "hub";
           presharedKeys = 1;
+          rosenpass = true;
+          rosenpassKeys = ./rosenpass-keys; # phone has none: stays on the static key
           peers = {
             hub = { id = 1; pubkey = key "hub"; endpoints = { mesh = null; hub = "hub.example:51821"; exit = "hub.example:51822"; }; };
             server = { id = 2; pubkey = key "server"; openPorts = [ 443 ]; };
