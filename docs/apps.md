@@ -1,6 +1,6 @@
 # Apps
 
-Opt-in modules in `apps/`, each exported as `borealis.nixosModules.<name>`. One module bundles the package, its home-manager config and its `/persist` paths, so adding an app is one line:
+Apps are opt-in modules, each available as `borealis.nixosModules.<name>`. A module sets up the app, its config and what it keeps across reboots, so adding one is one line:
 
 ```nix
 modules = [
@@ -10,29 +10,29 @@ modules = [
 ];
 ```
 
-home-manager is only pulled in for apps that configure through it, so servers can import the rest without it.
+Servers can import any of them; desktop-only config is skipped there.
 
 ## Included with desktop
 
-Imported by the desktop profile already, each with a usage page:
+Every desktop gets these:
 
 | App | What |
 | --- | --- |
 | [yazi](/docs/borealis/yazi) | terminal file manager |
-| [tmux](/docs/borealis/tmux) | prefixless, sway-style multiplexer; sessions survive reboots |
-| [gitui](/docs/borealis/gitui) | git TUI, plus git, its shell aliases and pass logins |
+| [tmux](/docs/borealis/tmux) | terminal multiplexer with sway-style keys; sessions survive reboots |
+| [gitui](/docs/borealis/gitui) | git TUI, plus git, its shell shortcuts and pass logins |
 | [Helix](/docs/borealis/helix) | editor |
-| [Zen](/docs/borealis/zen) | browser, PassFF |
+| [Zen](/docs/borealis/zen) | browser, with PassFF for passwords |
 | [GNOME Text Editor](/docs/borealis/gnome-text-editor) | floating notepad |
 
-The shell, foot and the fish helpers are in [Shell and terminal](/docs/borealis/shell).
+The shell, terminal and shell shortcuts are in [Shell and terminal](/docs/borealis/shell).
 
 ## Desktop apps
 
 | Module | What |
 | --- | --- |
 | [`aseprite`](/docs/borealis/desktop-apps#aseprite) | pixel art editor, Nord theme |
-| [`discord`](/docs/borealis/desktop-apps#discord) | Discord without the FHS env (~530M smaller) |
+| [`discord`](/docs/borealis/desktop-apps#discord) | Discord, about 530 MB smaller |
 | [`filezilla`](/docs/borealis/desktop-apps#filezilla) | FTP/SFTP client |
 | [`flashprint`](/docs/borealis/desktop-apps#flashprint) | FlashForge slicer |
 | [`kicad`](/docs/borealis/desktop-apps#kicad) | PCB design |
@@ -41,28 +41,28 @@ The shell, foot and the fish helpers are in [Shell and terminal](/docs/borealis/
 | [`spicetify`](/docs/borealis/desktop-apps#spotify-spicetify) | themed Spotify |
 | [`thunderbird`](/docs/borealis/desktop-apps#thunderbird) | mail |
 | [`vscode`](/docs/borealis/desktop-apps#vs-code) | VS Code |
-| [`valent`](/docs/borealis/valent) | KDE Connect, ports open on the mesh only |
+| [`valent`](/docs/borealis/valent) | KDE Connect, for your phone |
 
 ## System
 
 | Module | What |
 | --- | --- |
-| `mesh` | WireGuard mesh between hosts. See [Mesh preshared keys](/docs/borealis/mesh) |
-| [`bluetooth-audio`](/docs/borealis/bluetooth-audio) | earbuds without stray input events |
-| [`printing`](/docs/borealis/printing) | CUPS over IPP Everywhere |
-| [`dns-strict`](/docs/borealis/desktop-apps#system-modules) | strict DNS for hosts that never meet a captive portal |
-| [`m`](/docs/borealis/m) | tiny C system monitor, a btop replacement |
-| `bun` | the Bun runtime |
-| `pass-sync` | pull the pass store taking only commits signed by `borealis.passSync.signers`; asks on a `.gpg-id` change |
-| `wallpaper-optimize` | wallpapers into baseline JPEGs covering `borealis.wallpaperOptimize.size` (flurry loads them fastest); ImageMagick locked to JPEG/PNG/WebP |
-| `skript` | Skript syntax highlighting in Helix |
-| `playit` | playit agent without the GUI (~38M less), restarts forever |
-| `xfs-slim` | XFS support with only the xfsprogs tools in use (~180M less) |
-| `server-hardening` | extra hardening for internet-facing VPS hosts (with headless + tmpfs-root) |
+| [`mesh`](/docs/borealis/mesh) | WireGuard network between your hosts and phones, with a VPN |
+| [`pass-sync`](/docs/borealis/pass-sync) | safe sync for your password store |
+| [`wallpaper-optimize`](/docs/borealis/wallpaper-optimize) | makes wallpapers load instantly |
+| [`bluetooth-audio`](/docs/borealis/bluetooth-audio) | earbuds without stray input events; two outputs at once |
+| [`printing`](/docs/borealis/printing) | printing over the network |
+| [`m`](/docs/borealis/m) | small system monitor, a btop replacement |
+| [`bun`](/docs/borealis/desktop-apps#bun) | the Bun runtime |
+| [`skript`](/docs/borealis/desktop-apps#skript) | Skript highlighting in Helix |
+| [`dns-strict`](/docs/borealis/desktop-apps#dns-strict) | encrypted DNS with no fallback, for servers |
+| [`playit`](/docs/borealis/desktop-apps#playit) | playit.gg tunnel agent |
+| [`xfs-slim`](/docs/borealis/desktop-apps#xfs-slim) | XFS drive support, about 180 MB smaller |
+| [`server-hardening`](/docs/borealis/desktop-apps#server-hardening) | extra hardening for internet-facing servers |
 
 ## Claude
 
 | Module | What |
 | --- | --- |
-| [`claude`](/docs/borealis/claude) | Claude Code with a statusline and managed settings |
+| [`claude`](/docs/borealis/claude) | Claude Code with a statusline, shortcuts and skills |
 | [`claude-caps`](/docs/borealis/claude#caps-lock-claude-caps) | Caps Lock as the Claude button: its LED shows waiting sessions |

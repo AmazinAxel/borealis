@@ -53,4 +53,4 @@ The Caps Lock LED shows sessions waiting on you: off for none, on for one, blink
 | Mod + Caps Lock | New quick session (`cq`) |
 | Mod + Shift + Caps Lock | Resume a quick session (`cqr`) |
 
-A Caps session names its tmux session after the project as soon as `c` lands in it. Remote sessions report back over ssh for hosts listed in `borealis.claudeCaps.sshHosts` (interactive ssh only). Caps Lock no longer toggles capitals.
+A Caps session names its tmux session after the project as soon as `c` lands in it. Remote sessions report back over ssh for hosts listed in [`borealis.claudeCaps.sshHosts`](/docs/borealis/options#borealis-claudecaps-sshhosts) (interactive ssh only; their sshd needs `AllowStreamLocalForwarding` and `StreamLocalBindUnlink`). Caps Lock no longer toggles capitals.

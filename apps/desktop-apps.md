@@ -1,6 +1,6 @@
 # Desktop apps
 
-The smaller opt-in apps. All start from the Flurry launcher (**Mod + Space**) and keep their settings across reboots.
+The smaller opt-in apps, plus a few system modules [at the end](#other-modules). The apps start from the Flurry launcher (**Mod + Space**) and keep their settings across reboots.
 
 ## aseprite
 
@@ -42,7 +42,30 @@ Mail. Profile persists.
 
 Nord theme with Nix, Svelte, ESLint, Markdown (lint + shortcuts), CSV, GitHub Actions, Live Server, Remote SSH and Live Share extensions. Updates are off (Nix installs it); Claude Code opens in the panel.
 
-## System modules
+## Other modules
 
-- `dns-strict`: DNS-over-TLS with the certificate checked and no fallback, and nothing but resolved may send plain DNS off the box. For servers and home boxes only (`headless` imports it): a captive portal would leave the host with no DNS. Roaming desktops already use strict DoT with `dns-portal` as the escape hatch.
-- `bun`: the Bun JavaScript runtime.
+Modules without a page of their own.
+
+### bun
+
+The Bun JavaScript runtime.
+
+### skript
+
+Syntax highlighting and indentation for Skript (Minecraft scripting) files in [Helix](/docs/borealis/helix).
+
+### dns-strict
+
+Encrypted DNS with no fallback: if the DNS server can't be reached securely, nothing resolves. Servers get it from the `headless` profile. Don't add it to a laptop: Wi-Fi login pages (captive portals) would never load. Desktops already use encrypted DNS, with `dns-portal` to get past login pages (see [Shell and terminal](/docs/borealis/shell#system)).
+
+### playit
+
+The [playit.gg](https://playit.gg) tunnel agent without its GUI, for hosting game servers from behind a router. It restarts forever if it stops.
+
+### xfs-slim
+
+Support for XFS drives, about 180 MB smaller than the standard setup.
+
+### server-hardening
+
+Extra hardening for internet-facing servers on shared hardware (VPS), at a small speed cost. Use it with the `headless` profile and `tmpfs-root`.
