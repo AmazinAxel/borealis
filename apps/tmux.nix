@@ -110,7 +110,7 @@ in {
       bind -n M-Tab last
       bind -n M-f resizep -Z
       bind -n M-r switchc -T resize
-      bind -n M-R command-prompt -I "#S" "rename-session -- '%%'"
+      bind -n M-, command-prompt -I "#S" "rename-session -- '%%'"
       bind -n M-= if -F '#{==:#{session_name},scratch}' detach "${popup} 'TMUX= tmux new -A -s scratch'"
       bind -n M-n ${popup} yazi
       bind -n M-N ${popup} 'sudo -i yazi' # root's login env: its HOME and PATH, never the user's (a ~/.nix-profile/bin binary yazi would run as root)
