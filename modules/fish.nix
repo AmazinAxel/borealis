@@ -9,8 +9,8 @@
   bh = lib.optionalString remote "ssh ${ssh} "; # prefix: run on the build host
   rq = lib.optionalString remote "\\'"; # fish \': a literal ', quoting a build-host arg for the sh that ssh runs it in
   job = "sh -c '\"$@\" || : > \"$0\"' $fail/$h"; # nde: one parallel step; a failure leaves $fail/<host>
-  copy = if remote then "ssh ${ssh} env \"NIX_SSHOPTS='-i /home/${user}/.ssh/id_deploy -o IdentitiesOnly=yes'\" nix copy -s --to ssh://${user}@$h"
-    else "nix copy -s --to ssh://${user}@$h"; # same master as the activation ssh (ssh_config below)
+  copy = if remote then "ssh ${ssh} env \"NIX_SSHOPTS='-i /home/${user}/.ssh/id_deploy -o IdentitiesOnly=yes'\" nix copy -s --to \"ssh://${user}@$h?compress=true\""
+    else "nix copy -s --to \"ssh://${user}@$h?compress=true\""; # same master as the activation ssh (ssh_config below)
   # nde, as root: set the profile, switch in a transient unit (survives a dropped ssh), gc. Low weights so a busy host's players don't lag
   activate = sys: "nix-env -p /nix/var/nix/profiles/system --set ${sys} && systemd-run --collect --pipe --quiet --service-type=exec --unit=nixos-switch -p CPUWeight=20 -p IOWeight=20 -E LOCALE_ARCHIVE -E NIXOS_INSTALL_BOOTLOADER ${sys}/bin/switch-to-configuration $act && /etc/deploy-gc$rb";
 in {

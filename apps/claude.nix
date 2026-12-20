@@ -27,8 +27,10 @@
       [[ $st =~ ([0-9]+)\ del ]] && del=''${BASH_REMATCH[1]}
 
       # limits only update on this session's replies; a change here is the freshest, so share it
-      f=''${XDG_CACHE_HOME:-$HOME/.cache}/claude-statusline
-      p=''${XDG_RUNTIME_DIR:-/tmp}/claude-statusline-$sid
+      # keyed per account: after /login to another account the old one's numbers never merge in
+      acct=$(jq -r '.oauthAccount.accountUuid // "-"' "''${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" 2>/dev/null) || acct=-
+      f=''${XDG_CACHE_HOME:-$HOME/.cache}/claude-statusline-$acct
+      p=''${XDG_RUNTIME_DIR:-/tmp}/claude-statusline-$sid-$acct
       # u: 5h % gained since this session started (includes other sessions running meanwhile)
       ls=-1 lw=-1 lsr=0 lwr=0 u=0
       read -r ls lw lsr lwr u 2>/dev/null <"$p" || true
