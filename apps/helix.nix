@@ -85,7 +85,6 @@ in {
             keybinds = {
               C-z = "undo"; # control+Z
               C-S-z = "redo"; # control+shift+Z
-              A-tab = "goto_last_accessed_file"; # alt-tab, goto_last_modified_file
               C-tab = "buffer_picker"; # ctrl+tab
               S-tab = "unindent";
               tab = "indent";
