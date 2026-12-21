@@ -2,7 +2,7 @@
   inherit (config.borealis) user;
 in {
   environment.sessionVariables.MOZ_DBUS_REMOTE = "1"; # fix zen screensharing
-  environment.persistence."/persist".users.${user}.directories = [ ".config/zen" ];
+  environment.persistence."/persist".users.${user}.directories = [ { directory = ".config/zen"; mode = "0700"; } ];
 
   home-manager.users.${user} = hm: {
     imports = [ borealis.zen-browser.homeModules.beta ];
@@ -16,9 +16,23 @@ in {
       setAsDefaultBrowser = true;
       nativeMessagingHosts = [ pkgs.passff-host ]; # pass store integration
       # PassFF reads managed storage (locks these in its options page); only non-default prefs, and checkDomain
+      policies = {
+        DisableTelemetry = true;
+        DisableFirefoxStudies = true;
+        DisablePocket = true;
+        OfferToSaveLogins = false; # passwords live in pass
+        PasswordManagerEnabled = false;
+        DisableFormHistory = true;
+        # extension allowlist: anything else is blocked (a malicious addon reads every page + passff); add an ID here to install a new one
+        ExtensionSettings = { "*".installation_mode = "blocked"; } // lib.genAttrs [
+          "{333f4540-f467-419b-8410-233078ae8813}" "{5f884915-160e-4276-a216-770a753a3abe}" "{aecec67f-0d10-4fa7-b7c7-609a2db280cf}"
+          "{f4c9e1d6-6630-4600-ad50-d223eab7f3e7}" "addon@darkreader.org" "caramel@devino.ca" "myallychou@gmail.com"
+          "noebayliveFF@pinkavocado.dev" "passff@invicem.pro" "uBlock0@raymondhill.net"
+        ] (_: { installation_mode = "allowed"; });
+      };
       policies."3rdparty".Extensions."passff@invicem.pro" = {
         autoFill = false; # true decrypts on page load -> pinentry prompt
-        autoSubmit = true;
+        autoSubmit = false; # a look-alike page gets no automatic form post of the filled credentials
         checkDomain = 1; # the default, locked: ask before filling a login on a host that doesn't match the entry (a look-alike phishing domain)
         contextMenu = false;
         enterBehavior = 2;
@@ -34,6 +48,11 @@ in {
       profiles.default = {
         settings = { # the rest comes from Mozilla settings sync
           "mousewheel.min_line_scroll_amount" = 50;
+
+          "dom.security.https_only_mode" = true;
+          # WebRTC: no local/LAN addresses leak to pages
+          "media.peerconnection.ice.default_address_only" = true;
+          "media.peerconnection.ice.no_host" = true;
 
           # DoH first: HTTPS records enable ECH (encrypted SNI); falls back to resolved, so captive portals still load
           "network.trr.mode" = 2;

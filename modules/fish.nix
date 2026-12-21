@@ -3,7 +3,7 @@
   inherit (config.borealis) buildHost user flake deploy;
   host = config.networking.hostName;
   remote = buildHost != null && buildHost != host;
-  nixpkgsRev = if config.system.nixos.revision != null then config.system.nixos.revision else "nixos-unstable"; # nsp fallback
+  nixpkgsRev = config.system.nixos.revision; # nsp fallback: null = no fallback
   ssh = "${user}@${buildHost}";
   roots = "/nix/var/nix/gcroots/hosts"; # on the build host (base.nix): one root per host, repointed each deploy
   bh = lib.optionalString remote "ssh ${ssh} "; # prefix: run on the build host
@@ -55,13 +55,14 @@ in {
       batch=(); [[ -t 0 ]] || batch=(-o BatchMode=yes) # tty: ask the key passphrase once (AddKeysToAgent caches it); scripts/claude fail fast
       if out=$(ssh "''${batch[@]}" ${ssh} nix build --no-link --print-out-paths "''${refs[@]}"); then
         mapfile -t paths <<<"$out"
+        for p in "''${paths[@]}"; do [[ $p == /nix/store/* ]] || { echo "nsp: bad build host output: $p" >&2; exit 1; }; done
         nix-store -r --no-gc-warning "''${paths[@]}" >/dev/null # the daemon substitutes: CDN for public paths, then each build host cache path (direct, relay)
         exec nix shell "''${paths[@]}" "''${run[@]}"
       fi
       # build host out of reach (away, or Claude's sandbox: no ssh): evaluate here, at this system's own nixpkgs
       # (no registry entry here, so by revision: the source is fetched once, then nix's cache has it)
       echo "nsp: build host unreachable, evaluating here" >&2
-      exec nix shell "''${refs[@]/#nixpkgs#/github:NixOS/nixpkgs/${nixpkgsRev}#}" "''${run[@]}"
+      ${if nixpkgsRev == null then ''echo "nsp: no nixos revision to evaluate at" >&2; exit 1'' else ''exec nix shell "''${refs[@]/#nixpkgs#/github:NixOS/nixpkgs/${nixpkgsRev}#}" "''${run[@]}"''}
     '' else ''
       exec nix shell "''${refs[@]}" "''${run[@]}"
     '');
@@ -155,6 +156,7 @@ in {
     #    after a long build would stop at pam_fprintd
     nde = ''
       argparse a s r u n -- $argv; or return 1
+      for h in $argv; string match -qr -- '^[A-Za-z0-9._-]+$' $h; or begin; echo "nde: bad host: $h" >&2; return 1; end; end
       set -l hosts $argv; set -q _flag_a; and set -a hosts ${toString (lib.attrNames deploy)}
       set hosts (path sort -u -- $hosts); set -q hosts[1]; or set hosts ${host}
       set -l others (string match -v -- ${host} $hosts)
@@ -231,10 +233,11 @@ in {
         # one build-host call: -u pull and update, then one build of every system, rooted until each host's root is repointed; holds an idle inhibitor so idle suspend never cuts a long build
         set -l tmp ${roots}/.new-${host}-$fish_pid
         set -l run "echo Deploying... >&2 && o=\$(nix build --print-out-paths --out-link $tmp "(string join ' ' -- ${flake}#nixosConfigurations.$hosts.config.system.build.toplevel)") && set -- \$o"
-        if set -q _flag_u; echo "Pulling..." >&2; set run "git -C ${flake} pull -q && nix flake update --flake ${flake} && $run"; end
+        if set -q _flag_u; echo "Pulling..." >&2; set run "git -C ${flake} pull -q --ff-only && nix flake update --flake ${flake} && $run"; end
         set -l i 0
         for h in $hosts; set i (math $i + 1); set run "$run && ln -sfn \''${$i} ${roots}/$h"; end
         set -l syss (${bh}systemd-inhibit --what=idle --who=nde --why=building sh -c ${rq}"$run; s=\$?; rm -f $tmp $tmp-*; [ \$s = 0 ] && echo \"\$o\"; exit \$s"${rq})
+        for s in $syss; string match -qr -- '^/nix/store/[0-9a-z]{32}-[A-Za-z0-9._+?=-]+$' $s; or begin; echo "nde: bad store path from build host" >&2; set syss; break; end; end
         if test (count $syss) != (count $hosts) # eval or build failed: nothing deploys
           for h in $hosts; true >$fail/$h; end
         else

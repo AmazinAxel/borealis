@@ -14,6 +14,7 @@ in {
 
     programs.vscode = {
       enable = true;
+      mutableExtensionsDir = false; # extensions all nix-pinned: a rogue install has nowhere to land
       profiles.default = {
         extensions = with pkgs.vscode-extensions; [
           arcticicestudio.nord-visual-studio-code

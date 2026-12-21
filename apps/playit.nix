@@ -8,7 +8,12 @@
         "install -Dm555 -t $out/bin ${full}/bin/playitd ${full}/bin/playit-cli");
   };
   systemd.services.playit = {
-    serviceConfig = { MemoryMax = "48M"; RestartSec = "5s"; };
+    serviceConfig = lib.mapAttrs (_: lib.mkDefault) {
+      NoNewPrivileges = true; PrivateTmp = true; PrivateDevices = true; ProtectHome = true;
+      ProtectKernelTunables = true; ProtectKernelModules = true; ProtectKernelLogs = true; ProtectControlGroups = true;
+      LockPersonality = true; RestrictNamespaces = true; RestrictRealtime = true; RestrictSUIDSGID = true;
+      SystemCallArchitectures = "native"; CapabilityBoundingSet = ""; RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
+    } // { MemoryMax = "48M"; RestartSec = "5s"; };
     startLimitIntervalSec = 0;
   };
 }

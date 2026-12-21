@@ -35,7 +35,7 @@
   state = "$HOME/.local/share/tmux/sessions";
   save = pkgs.writeShellScript "tmux-save" ''
     [ "$(${config.systemd.package}/bin/systemctl is-system-running)" = stopping ] && exit
-    exec 9>/tmp/tmux-save-$UID; ${pkgs.util-linux}/bin/flock 9 # a slow older snapshot must not land last
+    exec 9>"''${XDG_RUNTIME_DIR:?}/tmux-save.lock"; ${pkgs.util-linux}/bin/flock 9 # a slow older snapshot must not land last
     out=$(tmux -u lsp -a -F $'#S\t#I\t#P\t#{window_layout}\t#{pane_current_path}\t#{pane_pid}' | while IFS=$'\t' read -r s w p layout dir pid; do # -u: else tabs print as _
       read -ra st < /proc/$pid/stat; fg=''${st[7]} cmd= # foreground process group of the pane's tty
       if [ "$fg" != "$pid" ] && mapfile -d "" -t a < /proc/$fg/cmdline 2>/dev/null; then
@@ -49,6 +49,7 @@
     seen=$'\n'
     while IFS=$'\t' read -r s w p layout dir cmd; do
       [[ $s =~ ^[0-9]+$ ]] && continue # unnamed sessions are just shells (and "0" may be the new server's own)
+      [[ $s =~ ^[A-Za-z0-9_.-]+$ && $w =~ ^[0-9]+$ && $p =~ ^[0-9]+$ && $layout =~ ^[0-9a-fx,{}\[\]]+$ ]] || continue # tampered or odd line: skip, never evaluate
       if [[ $seen == *$'\n'"$s:$w"$'\n'* ]]; then id=$(tmux splitw -dP -F '#D' -t "=$s:$w.$((p - 1))" -c "$dir")
       elif [[ $seen == *$'\n'"$s:"$'\n'* ]]; then id=$(tmux neww -dP -F '#D' -t "=$s:$w" -c "$dir")
       elif tmux has -t "=$s" 2>/dev/null; then # made by the client that started the server: reuse its pane

@@ -167,7 +167,7 @@ in {
 
     home-manager.users.${user} = {
       systemd.user.sockets.claude-caps = {
-        Socket = { ListenStream = "%t/claude-caps.sock"; Accept = true; };
+        Socket = { ListenStream = "%t/claude-caps.sock"; Accept = true; SocketMode = "0600"; MaxConnections = 8; };
         Install.WantedBy = [ "sockets.target" ];
       };
       systemd.user.services."claude-caps@".Service = { ExecStart = "${exe} event %i"; StandardInput = "socket"; StandardOutput = "null"; };

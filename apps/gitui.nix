@@ -29,6 +29,8 @@ in {
     package = pkgs.gitMinimal;
     config = {
       init.defaultBranch = "main";
+      safe.bareRepository = "explicit"; # a bare repo nested in a checkout (its config can name programs) is ignored unless --git-dir
+      core.fsmonitor = false;
       # desktops (gpg-agent, pass): pass; elsewhere (a build host, no secret store) the plaintext file, 0600
       credential.helper = if config.programs.gnupg.agent.enable then "${passHelper}"
         else "store --file=${config.users.users.${config.borealis.user}.home}/.local/share/git/credentials";

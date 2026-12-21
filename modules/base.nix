@@ -47,7 +47,8 @@ in {
     shell = pkgs.fish;
     extraGroups = [ "wheel" "audio" "video" "dialout" ];
     # Only applies when the account is first created; set the real password with `passwd` (see tmpfs-root.nix)
-    initialPassword = "nixos";
+    initialHashedPassword = lib.mkDefault "!"; # locked until a password is set (hashedPasswordFile, or passwd from root); existing hosts keep theirs via persist-passwd
+    homeMode = "700";
   };
 
   boot = {
@@ -61,7 +62,7 @@ in {
     kernel.sysctl = {
       "net.ipv4.tcp_congestion_control" = "bbr";
       "net.core.default_qdisc" = "fq"; # goes with BBR
-      "net.ipv4.tcp_fastopen" = 3; # saves a round-trip
+      "net.ipv4.tcp_fastopen" = 1; # client only: no TFO server attack surface # saves a round-trip
       "net.ipv4.tcp_slow_start_after_idle" = 0; # don't reset cwnd after idle
       "net.ipv4.tcp_mtu_probing" = 1; # reduces fragmentation
       "net.ipv4.tcp_notsent_lowat" = 16384; # reduce latency

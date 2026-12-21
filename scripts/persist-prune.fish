@@ -47,7 +47,7 @@ end
 set -l stale $persist/$__pp_stale
 
 echo
-du -sh $stale 2>/dev/null
+du -sh $stale 2>/dev/null | string replace -ra '[\x00-\x08\x0a-\x1f\x7f]' ?
 echo
 
 read -l -P "Delete "(count $stale)" path(s)? [y/N] " ans
@@ -59,13 +59,13 @@ switch $ans
         for p in $stale
             set -l dir (path dirname -- $p)
             if not cd -- $dir 2>/dev/null; or test (pwd -P) != $dir
-                echo "skipped $p: its parent moved" >&2
+                echo "skipped "(string replace -ra '[[:cntrl:]]' ? -- $p)": its parent moved" >&2
                 continue
             end
             set -l name (path basename -- $p)
             chattr -R -i -- $name 2>/dev/null
             $__pp_rm -rf --one-file-system -- $name
-            test -e $name; or test -L $name; or echo "removed $p" # a path rm couldn't remove still exists and is not reported
+            test -e $name; or test -L $name; or echo "removed "(string replace -ra '[[:cntrl:]]' ? -- $p) # a path rm couldn't remove still exists and is not reported
         end
     case '*'
         echo aborted

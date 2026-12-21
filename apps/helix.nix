@@ -112,8 +112,8 @@ in {
               space.o = [ ":sh cp -- '%{buffer_name}' ./"  ":open %sh{basename -- '%{buffer_name}'}" ];
               C-g = [ ":write-all" ":insert-output gitui >/dev/tty" ":redraw" ":reload-all" ]; # gitui
               space.D = [
-                ":sh git diff -U99999 HEAD -- '%{buffer_name}' | sed '1,/^@@/d' > /tmp/hx-diff-show.diff"
-                ":vsplit /tmp/hx-diff-show.diff"
+                ":sh git diff -U99999 HEAD -- '%{buffer_name}' | sed '1,/^@@/d' > $XDG_RUNTIME_DIR/hx-diff-show.diff"
+                ":vsplit $XDG_RUNTIME_DIR/hx-diff-show.diff"
               ];
             };
             insert = keybinds // { tab = "insert_tab"; };
