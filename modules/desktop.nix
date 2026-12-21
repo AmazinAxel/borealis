@@ -6,7 +6,7 @@
   # greetd parses its config itself and rejects the """ strings nix emits for commands containing ", so no nested quotes
   sway = pkgs.writeShellScript "sway-session" "exec fish -lc 'exec sway'";
 in {
-  imports = [ ./tmpfs-root.nix ../apps/yazi.nix ../apps/tmux.nix ../apps/gitui.nix ../apps/helix.nix ../apps/zen.nix ../apps/gnome-text-editor.nix ]; # every desktop: yazi, tmux (Win+N types `f ` in it), gitui, helix, browser, GUI editor
+  imports = [ ../apps/yazi.nix ../apps/tmux.nix ../apps/gitui.nix ../apps/helix.nix ../apps/zen.nix ../apps/gnome-text-editor.nix ]; # every desktop: yazi, tmux (Win+N types `f ` in it), gitui, helix, browser, GUI editor
 
   # Cachy kernel
   nixpkgs.overlays = [ borealis.nix-cachyos-kernel.overlays.pinned (final: prev: {
