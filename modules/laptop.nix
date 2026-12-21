@@ -32,8 +32,10 @@ in {
   };
 
   environment.persistence."/persist".directories = [
-    "/var/lib/bluetooth" # bt paired devices
+    { directory = "/var/lib/bluetooth"; mode = "0700"; } # bt paired devices
   ];
+
+  systemd.tmpfiles.rules = [ "z /persist/var/lib/bluetooth 0700 root root -" ]; # impermanence mode only applies on creation
 
   hardware.bluetooth = {
     enable = true;
@@ -41,6 +43,8 @@ in {
     settings.General = {
       Experimental = true; # battery reporting
       FastConnectable = true;
+      JustWorksRepairing = "never";
+      Privacy = "device";
     };
     settings.Policy = {
       ReconnectAttempts = 7;

@@ -6,6 +6,7 @@
 tmp=
 trap 'rm -f "$tmp"' EXIT # a killed run leaves no half-written copy behind
 for f in "$@"; do
+  case $f in -*) f=./$f ;; esac # a name starting with - is not read as an option
   [ -f "$f" ] || continue
   info=$(magick identify -format '%m %w %h %[interlace] %[orientation]\n' "${f}[0]" 2>/dev/null | head -n 1) || {
     echo "[Wallpaper] skipped (not an image): $f"

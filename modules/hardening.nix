@@ -34,6 +34,13 @@ in {
       "net.ipv6.conf.all.accept_redirects" = 0;
       "net.ipv6.conf.default.accept_redirects" = 0;
       "net.ipv4.tcp_rfc1337" = 1;
+      "kernel.kexec_load_disabled" = 1;
+      "net.core.bpf_jit_harden" = 2;
+      "net.ipv4.conf.all.rp_filter" = 2; # loose: mesh/multi-homed safe
+      "net.ipv4.conf.default.rp_filter" = 2;
+      "net.ipv4.icmp_echo_ignore_broadcasts" = 1;
+      "vm.unprivileged_userfaultfd" = 0;
+      "kernel.perf_event_paranoid" = 2;
     };
   };
 
@@ -51,7 +58,8 @@ in {
   };
   security.pam.loginLimits = [{ domain = "*"; item = "core"; type = "hard"; value = "0"; }];
 
-  nix.settings.allowed-users = lib.mkDefault [ "@wheel" ]; # root is always allowed
+  nix.settings = { allowed-users = lib.mkDefault [ "@wheel" ]; trusted-users = [ "root" ]; require-sigs = true; sandbox = true; };
+  security.pam.services.su.requireWheel = true;
 
   services.openssh.settings = lib.mapAttrs (_: lib.mkDefault) {
     PasswordAuthentication = false; # key auth only
@@ -63,6 +71,12 @@ in {
     AllowAgentForwarding = false;
     AllowTcpForwarding = false;
     AllowStreamLocalForwarding = false;
+    X11Forwarding = false;
+    PermitUserEnvironment = false;
+    ClientAliveInterval = 300;
+    ClientAliveCountMax = 2;
+    MaxSessions = 20; # nde/nsp multiplex over one ControlMaster
+    KexAlgorithms = [ "mlkem768x25519-sha256" "sntrup761x25519-sha512" "sntrup761x25519-sha512@openssh.com" "curve25519-sha256" "curve25519-sha256@libssh.org" ];
   };
 
 }

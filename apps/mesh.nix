@@ -5,7 +5,8 @@
   #   wgx: exit node (wg-exit.service, flurry's VPN button)
   # New host: add peers.<host>.id, then `mesh-provision` before first boot or `mesh-enroll` once it runs.
   # presharedKeys: a per-pair preshared key on top of X25519, so recorded traffic stays sealed against a future quantum
-  # computer; free at runtime. The seed lives only on the enrolling desktops (/var/lib/wireguard/psk-seed) and
+  # computer; free at runtime. Bumping the epoch alone does NOT rotate against a leaked seed (keys derive from seed +
+  # epoch): after a seed leak make a new seed (mesh-psk init) and bump the epoch. The seed lives only on the enrolling desktops (/var/lib/wireguard/psk-seed) and
   # `mesh-psk push` gives each host only its own pairs' keys (/persist, never the store or git). Rollout: ./mesh.md
   # rosenpass: on top of those, a Rosenpass exchange per pair every two minutes replaces the pair's key with a fresh
   # post-quantum one (the static key mixed in), so even a stolen seed can't open recorded traffic. It runs inside the
@@ -113,7 +114,7 @@
       case $b in ""|*[!0-9]*) continue ;; esac
       [ "$b" -ge $((e - 1)) ] || { rm -rf -- "$o" "$d/psk-$b.sum"; }
     done
-    printf '%s' "$all" | sha256sum | cut -c1-64 > "$d/psk-$e.sum.new"; chmod 644 "$d/psk-$e.sum.new"; mv -f "$d/psk-$e.sum.new" "$d/psk-$e.sum"
+    printf '%s' "$all" | sha256sum | cut -c1-64 > "$d/psk-$e.sum.new"; chmod 640 "$d/psk-$e.sum.new"; chgrp ${gid} "$d/psk-$e.sum.new"; mv -f "$d/psk-$e.sum.new" "$d/psk-$e.sum"
     echo "''${changed:- unchanged}"
   '';
   networkctl = "${config.systemd.package}/bin/networkctl";
@@ -271,6 +272,9 @@ in {
         RuntimeDirectory = "mesh-rosenpass";
         RuntimeDirectoryMode = "0700";
         LoadCredential = [ "secret:${rpDir}/secret" "public:${rpDir}/public" ];
+        NoNewPrivileges = true;
+        IPAddressDeny = "any";
+        IPAddressAllow = [ "10.77.1.0/24" ]; # exchanges run over relay addresses only
         AmbientCapabilities = [ "CAP_NET_ADMIN" ]; # wg set
         CapabilityBoundingSet = [ "CAP_NET_ADMIN" ];
         ProtectSystem = "strict";
@@ -413,6 +417,9 @@ in {
     # forwarding is on for the NAT, so only relay and exit traffic may be forwarded
     networking.firewall.filterForward = isHub;
     networking.firewall.extraForwardRules = lib.mkIf isHub (lib.concatStringsSep "\n" ([
+      # exit: never into the hub's LAN, loopback, CGNAT, link-local or cloud metadata
+      ''iifname "wgx" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 } drop''
+      ''iifname "wgx" ip6 daddr { ::/127, ::ffff:0:0/96, 100::/64, fc00::/7, fe80::/10, ff00::/8 } drop''
       ''iifname "wgx" oifname "${cfg.externalInterface}" accept'' # exit: out to the internet only, never into the mesh
     ] ++ lib.optionals (trusted != { }) [
       ''iifname "wg1" oifname "wg1" ip saddr ${set trusted4} accept''
@@ -428,6 +435,7 @@ in {
       content = ''
         chain input {
           type filter hook input priority filter - 1; policy accept;
+          ${lib.optionalString isHub ''iifname "wgx" ct state new drop # exit clients never reach hub-local services''}
           iifname != { "wg0", "wg1" } accept
           ct state != new accept
           iifname "wg0" udp dport ${toString config.services.wgautomesh.settings.gossip_port} accept
@@ -545,7 +553,7 @@ in {
                 rm -f $b; continue
               end
               set -l run ssh -o ConnectTimeout=5 ${user}@$h; test $h = ${name}; and set run fish -c
-              set -l cur ($run "cat ${dir}/psk-$epoch.sum 2>/dev/null" | string trim) # public: a checksum of its keys
+              set -l cur ($run "sudo -n cat ${dir}/psk-$epoch.sum 2>/dev/null" | string trim) # 0640: without passwordless sudo, rewrite
               if test (${pkgs.coreutils}/bin/sha256sum < $b | string sub -l 64) = "$cur"
                 rm -f $b; continue # already has exactly these keys
               end

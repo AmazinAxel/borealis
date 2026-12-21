@@ -53,7 +53,7 @@ in {
         "/var/lib/systemd/backlight"
         "/var/lib/systemd/rfkill" # wifi/bt soft block
         "/var/lib/systemd/timers" # persistent timer stamps
-        "/var/lib/sbctl" # secure boot keys
+        { directory = "/var/lib/sbctl"; mode = "0700"; } # secure boot keys
       ];
       users.${user} = {
         directories = [
@@ -67,10 +67,10 @@ in {
 
           # keys
           { directory = ".gnupg"; mode = "0700"; }
-          ".password-store"
+          { directory = ".password-store"; mode = "0700"; }
 
           # apps
-          ".local/share/fish" # shell history
+          { directory = ".local/share/fish"; mode = "0700"; } # shell history
           ".local/share/mpd"
           ".local/share/flurry-sideview"
           ".local/state/flurry" # last sync time, bluetooth order
@@ -89,6 +89,10 @@ in {
     tmpfiles.rules = [
       "R! ${home}/*/.Trash-* - - - - -" # wipe trash in each persisted folder on boot
       "z /persist${home}/.gnupg 0700 - - -" # impermanence mode only applies on creation
+      "z /persist${home}/.password-store 0700 - - -"
+      "z /persist${home}/.local/share/fish 0700 - - -"
+      "z /persist${home}/.local/share/git 0700 - - -"
+      "z /persist/var/lib/sbctl 0700 root root -"
     ] # xdg user dirs here, not in HM activation (createDirectories is off in home.nix): ~10 ms less before greetd
       ++ map (d: "d ${d} 0755 ${user} ${config.users.users.${user}.group} -") (with config.home-manager.users.${user}.xdg.userDirs;
         lib.filter (d: d != null && d != home) ([ documents download music pictures videos ] ++ lib.attrValues extraConfig));
@@ -134,11 +138,13 @@ in {
     gnupg.agent = { # passff unlocks: flurry asks in a dimmed modal (pinentry-flurry forwards to the running shell)
       enable = true;
       pinentryPackage = null;
+      settings.default-cache-ttl = 300;
+      settings.max-cache-ttl = 1800;
       settings.pinentry-program = "${config.home-manager.users.${user}.programs.flurry.package}/bin/pinentry-flurry";
     };
     ssh = { # passphrase asked once per login, then cached
       startAgent = true;
-      extraConfig = "AddKeysToAgent yes";
+      extraConfig = "AddKeysToAgent 1h"; # key dropped from the agent after an hour
     };
   };
 
@@ -164,7 +170,7 @@ in {
   # the user may stop the usb automount units (yazi's E: systemd-umount), nothing else under /run/media
   security.polkit.extraConfig = ''
     polkit.addRule(function(action, subject) {
-      if (action.id == "org.freedesktop.systemd1.manage-units" && subject.user == "${user}" &&
+      if (action.id == "org.freedesktop.systemd1.manage-units" && subject.user == "${user}" && subject.local && subject.active &&
           /^run-media-system-[^/]+\.(auto)?mount$/.test(action.lookup("unit") || "")) {
         return polkit.Result.YES;
       }
@@ -230,6 +236,7 @@ in {
   security = {
     rtkit.enable = true; # better audio latency
     pam.services.flurry-auth.nodelay = true; # handle our own delays
+    pam.services.flurry-auth.fprintAuth = false;
   };
   # yazi in a floating foot (sway rule for foot-float); suggested: opens where the app asked
   environment.etc."xdg/xdg-desktop-portal-termfilechooser/config".text = ''

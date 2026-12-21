@@ -18,6 +18,7 @@
       ] | @tsv')
       # one git, only when a .git exists from $dir up (a symlink or relative $dir stops the walk)
       # only under ~/Projects: a repo's own .git/config outranks any other config and can name a program for git to run
+      [[ $dir == *..* ]] && dir=""
       add=0 del=0 st="" g=$dir
       if [[ $dir == "$HOME"/Projects/* ]]; then
         while [[ $g == /* && ! -e $g/.git && ! -L $g ]]; do g=''${g%/*}; done
@@ -30,6 +31,7 @@
       # keyed per account: after /login to another account the old one's numbers never merge in
       acct=$(jq -r '.oauthAccount.accountUuid // "-"' "''${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" 2>/dev/null) || acct=-
       f=''${XDG_CACHE_HOME:-$HOME/.cache}/claude-statusline-$acct
+      [[ $sid == */* || $sid == *..* ]] && sid=invalid
       p=''${XDG_RUNTIME_DIR:-/tmp}/claude-statusline-$sid-$acct
       # u: 5h % gained since this session started (includes other sessions running meanwhile)
       ls=-1 lw=-1 lsr=0 lwr=0 u=0
@@ -154,7 +156,7 @@
   home = config.users.users.${user}.home;
   # never read by the Read tool; a Read deny also blocks edits
   secretDirs = [ "~/.ssh" "~/.gnupg" "~/.password-store" "~/.local/share/git" "~/.local/share/keyrings" "~/.local/share/fish"
-    "~/.config/pi-flash" "~/.config/gh" "~/.config/zen" "~/.thunderbird" ];
+    "~/.config/pi-flash" "~/.config/gh" "~/.config/zen" "~/.thunderbird" "/persist" "/var/lib/sbctl" "/var/lib/wireguard" ];
   secretFiles = [ "~/.claude/.credentials.json" ];
   rule = p: if lib.hasPrefix "/" p then "/${p}" else p; # permission rules: //abs, ~/home
   managed = {
