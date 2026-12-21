@@ -27,7 +27,7 @@
     });
   }; };
 in {
-  imports = [ ./options.nix ./hardening.nix ./fish.nix preSwitchChecks ];
+  imports = [ ./options.nix ./hardening.nix ./fish.nix ./tmpfs-root.nix preSwitchChecks ]; # every host: tmpfs /, state on /persist
 
   # Perlless (from nixpkgs profiles/perlless.nix): users and /etc without the perl activation scripts
   system = {
@@ -224,7 +224,7 @@ in {
       hostname-debian iproute2 iputils openssh
     ]);
     systemPackages = with pkgs; [ uutils-coreutils-noprefix uutils-findutils uutils-diffutils ];
-    persistence."/persist".enable = lib.mkDefault false; # apps add paths, tmpfs-root hosts enable it
+    persistence."/persist".enable = lib.mkDefault false; # apps add paths, tmpfs-root.nix enables it
   };
 
   system.stateVersion = lib.mkDefault "24.05";

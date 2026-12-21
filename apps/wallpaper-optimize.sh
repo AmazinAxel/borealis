@@ -1,5 +1,5 @@
 # wallpaper-optimize FILE...: rewrites wallpapers in place as what flurry loads fastest: a baseline JPEG, upright,
-# just covering $W x $H (borealis.wallpaperOptimize.size; decoded straight into its shm buffer; progressive decode is
+# just covering $W x $H (1920x1080; decoded straight into its shm buffer; progressive decode is
 # 3-5x slower). Never upscales. Progressive -> baseline is lossless (jpegtran); anything resized or
 # converted becomes a Lanczos-scaled (linear light) quality 95 4:4:4 JPEG.
 

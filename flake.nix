@@ -89,7 +89,6 @@
       arm = profile [ ./modules/arm.nix ];
       pi = { imports = [ base ./modules/pi.nix (inputs.nixos-raspberrypi + "/modules/system/boot/loader/raspberrypi") (inputs.nixos-raspberrypi + "/modules/configtxt-config.nix") ]; }; # headless: no HM
       headless = keyed "headless" [ ./modules/headless.nix ]; # servers: minimal closure + hardening, included in pi
-      tmpfs-root = keyed "tmpfs-root" [ ./modules/tmpfs-root.nix ];
     } // lib.mapAttrs' (file: _: let app = lib.removeSuffix ".nix" file; in # opt-in apps
       # hm (keyed, so imported once) only for apps that configure through it: tmux, mesh... keep servers HM-less
       lib.nameValuePair app (keyed app (lib.optional (lib.hasInfix "home-manager.users" (builtins.readFile ./apps/${file})) hm ++ [ ./apps/${file} ]))

@@ -154,7 +154,7 @@
   home = config.users.users.${user}.home;
   # never read by the Read tool; a Read deny also blocks edits
   secretDirs = [ "~/.ssh" "~/.gnupg" "~/.password-store" "~/.local/share/git" "~/.local/share/keyrings" "~/.local/share/fish"
-    "~/.config/pi-flash" "~/.config/gh" "~/.config/zen" "~/.config/filezilla" "~/.thunderbird" ];
+    "~/.config/pi-flash" "~/.config/gh" "~/.config/zen" "~/.thunderbird" ];
   secretFiles = [ "~/.claude/.credentials.json" ];
   rule = p: if lib.hasPrefix "/" p then "/${p}" else p; # permission rules: //abs, ~/home
   managed = {

@@ -2,8 +2,8 @@
 
 You are helping a user set up or customize their own NixOS flake built on Borealis. Read this file first, then fetch only the doc pages you need. Never edit Borealis itself: all changes go in the user's flake.
 
-Docs (raw markdown, fetch one at a time): `https://raw.githubusercontent.com/AmazinAxel/borealis/main/<path>`
-Flurry (the desktop shell) docs: `https://raw.githubusercontent.com/AmazinAxel/flurry/main/<path>`
+Docs (raw markdown, fetch one at a time): `https://raw.githubusercontent.com/AmazinAxel/borealis-site/main/content/borealis/<path>`
+Flurry (the desktop shell) docs: `https://raw.githubusercontent.com/AmazinAxel/borealis-site/main/content/flurry/<path>`
 
 ## New setup
 
@@ -23,7 +23,7 @@ Then edit `host.nix`: `borealis.user` (required), `networking.hostName`, `time.t
 - Profiles (pick exactly one): `desktop`, `laptop`, `headless` (servers), `arm`, `pi`, `default`. Page: `docs/profiles.md`.
 - Apps: add `borealis.nixosModules.<name>` to `modules`. List: `docs/apps.md`.
 - Borealis options (`borealis.*`): `docs/options.md`. Mesh options: `apps/mesh.md`.
-- Flurry settings: `home-manager.users.<user>.programs.flurry.settings.*`. Page: `docs/settings.md` in the flurry repo.
+- Flurry settings: `home-manager.users.<user>.programs.flurry.settings.*`. Page: flurry `docs/settings.md`.
 - Any other home-manager config: `home-manager.users.<user>.<option>`. Normal NixOS options work as usual.
 
 ## Rules that save time

@@ -2,7 +2,7 @@
   pi = config.boot.loader ? raspberry-pi && config.boot.loader.raspberry-pi.enable; # pi.nix: firmware boots the kernel directly
 in {
   # Generic aarch64 SD-card device: tmpfs root, /persist on the card; u-boot extlinux unless pi.nix
-  imports = [ ./tmpfs-root.nix ./slim.nix ];
+  imports = [ ./slim.nix ];
 
   boot = {
     loader.generic-extlinux-compatible = lib.mkIf (!pi) { # u-boot extlinux boot (grub is off in base.nix)
