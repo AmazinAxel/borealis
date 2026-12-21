@@ -108,7 +108,7 @@ static void sgr(int bgnd, uint32_t c) {
 	char *p = ob + on; __builtin_memcpy(p, bgnd ? "\x1b[48;2;" : "\x1b[38;2;", 7);
 	p = num(p + 7, c >> 16); *p++ = ';'; p = num(p, c >> 8 & 255); *p++ = ';'; p = num(p, c & 255); *p++ = 'm'; on = p - ob;
 }
-// light terminal background (OSC 11 at start): light grays on the default background become Polar Night, by lightness
+// light terminal background (OSC 11 at start, then mode 2031 reports): light grays on the default background become Polar Night, by lightness
 static int light;
 static uint32_t ink(const Cell *b) {
 	uint32_t c = b->fg;
@@ -1357,7 +1357,7 @@ static void term_size(void) {
 	struct winsize ws; if (!ioctl(1, TIOCGWINSZ, &ws)) W = ws.ws_col, H = ws.ws_row;
 	layout();
 }
-static void restore(void) { raw("\x1b[0m\x1b[?25h\x1b[?1049l", 18); flush(); tcsetattr(0, TCSAFLUSH, &tio0); }
+static void restore(void) { raw("\x1b[?2031l\x1b[0m\x1b[?25h\x1b[?1049l", 26); flush(); tcsetattr(0, TCSAFLUSH, &tio0); }
 static void move_sel(int to) {
 	if (!ndl) return;
 	sel = MAX(0, MIN(to, ndl - 1)); prompt = 0;
@@ -1367,6 +1367,9 @@ static void move_sel(int to) {
 static int key(const char *b, int n) { // returns 0 to quit
 	for (int i = 0; i < n; i++) {
 		unsigned char c = b[i]; int seq = 0;
+		if (i + 9 <= n && !memcmp(b + i, "\x1b[?997;", 7) && b[i + 8] == 'n') { // theme flipped (mode 2031): 1 dark, 2 light; repaint every cell
+			light = b[i + 7] == '2'; if (front) memset(front, 0, sizeof *front * (W * H + 1)); i += 8; continue;
+		}
 		if (c == 27 && i + 1 < n && b[i + 1] == '[') { // CSI: arrows, PgUp/PgDn, Home/End
 			int j = i + 2; while (j < n && (isdigit((unsigned char)b[j]) || b[j] == ';')) j++;
 			if (j < n) {
@@ -1435,7 +1438,7 @@ int main(void) {
 	int tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC);
 	struct itimerspec it = {{1, 0}, {1, 0}}; timerfd_settime(tfd, 0, &it, 0);
 	tcgetattr(0, &tio0); struct termios t = tio0; cfmakeraw(&t); tcsetattr(0, TCSAFLUSH, &t);
-	raw("\x1b[?1049h\x1b[?25l", 14);
+	raw("\x1b[?1049h\x1b[?25l\x1b[?2031h", 22); // 2031: the terminal reports dark/light flips
 	{ // background color (OSC 11), then DA1: every terminal answers DA1, so its reply ends the wait even without OSC 11
 		raw("\x1b]11;?\x1b\\\x1b[c", 11); flush();
 		char r[256]; int n = 0, k;
