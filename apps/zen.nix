@@ -1,4 +1,4 @@
-{ borealis, config, pkgs, ... }: let
+{ borealis, config, lib, pkgs, ... }: let
   inherit (config.borealis) user;
 in {
   environment.sessionVariables.MOZ_DBUS_REMOTE = "1"; # fix zen screensharing
