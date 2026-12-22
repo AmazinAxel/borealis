@@ -262,7 +262,7 @@ in {
       after = [ "mesh-rosenpass-key.service" "systemd-networkd.service" ];
       unitConfig.RequiresMountsFor = [ dir ];
       unitConfig.ConditionPathExists = "${rpDir}/secret";
-      path = [ pkgs.rosenpass wgBin pkgs.coreutils ];
+      path = [ pkgs.rosenpass wgBin pkgs.coreutils pkgs.iproute2 ]; # ip monitor: link events instead of a 5 s check
       serviceConfig = {
         ExecStart = "${pkgs.writeShellScript "mesh-rosenpass" (builtins.readFile ./mesh-rosenpass.sh)} ${rpConfig} ${rpTable} /run/mesh-rosenpass";
         Restart = "always";
@@ -281,7 +281,7 @@ in {
         ProtectHome = true;
         PrivateTmp = true;
         PrivateDevices = true;
-        ProtectProc = "invisible"; # not ProcSubset=pid: the stale timer reads /proc/uptime
+        ProtectProc = "invisible"; # not ProcSubset=pid: the stale deadline reads /proc/uptime
         ProtectKernelTunables = true;
         ProtectKernelModules = true;
         ProtectKernelLogs = true;
