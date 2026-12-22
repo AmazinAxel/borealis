@@ -17,8 +17,8 @@
       case $p in /run/media/system/?*) r=''${p#/run/media/system/}; d=/run/media/system/''${r%%/*}; break ;; esac
     done
     [ -n "''${d:-}" ] || { echo "not on a USB drive"; read -r _; exit; }
-    cd / && ya emit cd /run/media/system
-    ${config.systemd.package}/bin/systemd-umount "$d" || read -r _ # failed: keep the error on screen
+    cd / && ya emit cd "$HOME" # not the drive list yet: previewing the hovered drive remounts it mid-stop ("Job canceled")
+    ${config.systemd.package}/bin/systemd-umount "$d" && ya emit cd /run/media/system || read -r _ # failed: keep the error on screen
   '';
 in {
   # remote file management over ssh: yazi's own sftp (no FUSE mount, no daemon), keys from the ssh agent
