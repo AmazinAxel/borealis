@@ -33,6 +33,9 @@ in {
     Match all
       ServerAliveInterval 5
       ServerAliveCountMax 3
+      # known_hosts is a bind mount or symlink (tmpfs-root.nix): ssh learning a host's other keys renames a new file over it,
+      # which fails with two errors per connection, or swaps the symlink for a tmpfs file lost at reboot
+      UpdateHostKeys no
   '';
   # after a suspend every master's tcp is dead: drop them now, not 15s into the next ssh
   powerManagement.resumeCommands = "${pkgs.procps}/bin/pkill -u ${user} -f '^ssh: /run/user/[0-9]+/ssh-.*\\[mux\\]$' || true";
@@ -61,7 +64,7 @@ in {
         nix-store -r --no-gc-warning "''${paths[@]}" >/dev/null # the daemon substitutes: CDN for public paths, then each build host cache path (direct, relay)
         exec nix shell "''${paths[@]}" "''${run[@]}"
       fi
-      # build host out of reach (away, or Claude's sandbox: no ssh): evaluate here, at this system's own nixpkgs
+      # build host out of reach (away): evaluate here, at this system's own nixpkgs
       # (no registry entry here, so by revision: the source is fetched once, then nix's cache has it)
       echo "nsp: build host unreachable, evaluating here" >&2
       ${if nixpkgsRev == null then ''echo "nsp: no nixos revision to evaluate at" >&2; exit 1'' else ''exec nix shell "''${refs[@]/#nixpkgs#/github:NixOS/nixpkgs/${nixpkgsRev}#}" "''${run[@]}"''}
@@ -232,13 +235,13 @@ in {
       end
       set -l fail (mktemp -d)
       begin
-        # one build-host call: -u pull and update, then one build of every system, rooted until each host's root is repointed; holds an idle inhibitor so idle suspend never cuts a long build
+        # one build-host call: -u pull and update, then one build of every system, rooted until each host's root is repointed; the build holds an idle inhibitor so idle suspend never cuts it (a host without polkit refuses one: built without)
         set -l tmp ${roots}/.new-${host}-$fish_pid
-        set -l run "echo Deploying... >&2 && o=\$(nix build --print-out-paths --out-link $tmp "(string join ' ' -- ${flake}#nixosConfigurations.$hosts.config.system.build.toplevel)") && set -- \$o"
+        set -l run "echo Deploying... >&2 && o=\$(\$i nix build --print-out-paths --out-link $tmp "(string join ' ' -- ${flake}#nixosConfigurations.$hosts.config.system.build.toplevel)") && set -- \$o"
         if set -q _flag_u; echo "Pulling..." >&2; set run "git -C ${flake} pull -q --ff-only && nix flake update --flake ${flake} && $run"; end
         set -l i 0
         for h in $hosts; set i (math $i + 1); set run "$run && ln -sfn \''${$i} ${roots}/$h"; end
-        set -l syss (${bh}systemd-inhibit --what=idle --who=nde --why=building sh -c ${rq}"$run; s=\$?; rm -f $tmp $tmp-*; [ \$s = 0 ] && echo \"\$o\"; exit \$s"${rq})
+        set -l syss (${bh}sh -c ${rq}"i=\"systemd-inhibit --what=idle --who=nde --why=building\"; \$i true 2>/dev/null || i=; $run; s=\$?; rm -f $tmp $tmp-*; [ \$s = 0 ] && echo \"\$o\"; exit \$s"${rq})
         for s in $syss; string match -qr -- '^/nix/store/[0-9a-z]{32}-[A-Za-z0-9._+?=-]+$' $s; or begin; echo "nde: bad store path from build host" >&2; set syss; break; end; end
         if test (count $syss) != (count $hosts) # eval or build failed: nothing deploys
           for h in $hosts; true >$fail/$h; end
