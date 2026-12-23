@@ -4,6 +4,7 @@
     ./sway/sway.nix
 
     ./flurry.nix
+    ./idle.nix
     ./foot.nix
     ./gtk.nix
     ./mimeapps.nix

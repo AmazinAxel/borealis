@@ -44,6 +44,7 @@ in {
         unfocused-style = "unchanged";
         beam-thickness = 1;
       };
+      security.osc52 = "copy-enabled"; # programs (ssh hosts, a cat'ed file) may set the clipboard, not read it back
       text-bindings."\\x1b\\x7f" = "Control+BackSpace"; # legacy ^H is indistinguishable from C-h in tmux
       tweak.delayed-render-lower = 0; # draw output immediately instead of batching
 

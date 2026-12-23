@@ -6,7 +6,8 @@
     allowedTCPPortRanges = [{ from = 1714; to = 1764; }];
     allowedUDPPortRanges = allowedTCPPortRanges;
   });
-  environment.persistence."/persist".users.${config.borealis.user}.directories = [ ".config/valent" ];
+  environment.persistence."/persist".users.${config.borealis.user}.directories = [ { directory = ".config/valent"; mode = "0700"; } ]; # pairing keys
+  systemd.tmpfiles.rules = [ "z /persist${config.users.users.${config.borealis.user}.home}/.config/valent 0700 - - -" ]; # impermanence mode only applies on creation
   home-manager.users.${config.borealis.user}.wayland.windowManager.sway.config.window.commands = [{
     criteria.app_id = "ca.andyholmes.Valent"; # device panel + sms window
     command = "floating enable";

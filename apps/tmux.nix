@@ -47,20 +47,24 @@
   restore = pkgs.writeShellScript "tmux-restore" ''
     [ -f ${state} ] || exec tmux set -gu @restoring
     seen=$'\n'
+    known="^'(yazi|m|nvim|claude)'( '[^'\\\\]*')*$" # no backslash: fish, unlike bash, reads \' inside single quotes as a quote
+    layouts='^[]["0-9A-Za-z,:{}%]+$' # tmux 3.8 writes JSON, older a checksum + cells
     while IFS=$'\t' read -r s w p layout dir cmd; do
       [[ $s =~ ^[0-9]+$ ]] && continue # unnamed sessions are just shells (and "0" may be the new server's own)
-      [[ $s =~ ^[A-Za-z0-9_.-]+$ && $w =~ ^[0-9]+$ && $p =~ ^[0-9]+$ && $layout =~ ^[0-9a-fx,{}\[\]]+$ ]] || continue # tampered or odd line: skip, never evaluate
+      [[ $s =~ ^[A-Za-z0-9_.-]+$ && $w =~ ^[0-9]+$ && $p =~ ^[0-9]+$ && $layout =~ $layouts ]] || continue # tampered or odd line: skip, never evaluate
+      raw=$dir dir=''${dir//#/##} # -c expands tmux formats
       if [[ $seen == *$'\n'"$s:$w"$'\n'* ]]; then id=$(tmux splitw -dP -F '#D' -t "=$s:$w.$((p - 1))" -c "$dir")
       elif [[ $seen == *$'\n'"$s:"$'\n'* ]]; then id=$(tmux neww -dP -F '#D' -t "=$s:$w" -c "$dir")
       elif tmux has -t "=$s" 2>/dev/null; then # made by the client that started the server: reuse its pane
-        id=$(tmux display -p -t "=$s:" '#D'); tmux movew -s "=$s:" -t "=$s:$w" 2>/dev/null; tmux send -t "$id" " cd ''${dir@Q}" Enter
+        id=$(tmux display -p -t "=$s:" '#D'); tmux movew -s "=$s:" -t "=$s:$w" 2>/dev/null; [[ $raw == *\\* ]] || tmux send -t "$id" " cd ''${raw@Q}" Enter # backslash: as in known
       else id=$(tmux new -dP -F '#D' -s "$s" -c "$dir"); tmux movew -s "=$s:" -t "=$s:$w" 2>/dev/null
       fi
       seen+="$s:"$'\n'"$s:$w"$'\n'
       tmux selectl -t "=$s:$w" "$layout" 2>/dev/null # applies once the window has all its panes
       case ''${cmd%% *} in # known apps rerun; anything else is only typed (could repeat side effects)
         "'claude'") tmux send -t "$id" "claude --dangerously-skip-permissions --continue" Enter ;;
-        "'yazi'" | "'m'" | "'nvim'") tmux send -t "$id" -l "$cmd"; tmux send -t "$id" Enter ;;
+        # Enter only for plain single-quoted words: a crafted state line (or an arg with a quote in it) is only typed
+        "'yazi'" | "'m'" | "'nvim'") tmux send -t "$id" -l "$cmd"; [[ $cmd =~ $known ]] && tmux send -t "$id" Enter ;;
         ?*) tmux send -t "$id" -l "$cmd" ;;
       esac
     done < ${state}
@@ -71,14 +75,15 @@
     "window-layout-changed" "window-renamed" "session-created" "session-closed" "session-renamed" "client-detached"
   ];
 in {
-  environment.systemPackages = [ pkgs.foot.terminfo ]; # tmux refuses to start over ssh from foot without it
-  environment.persistence."/persist".users.${config.borealis.user}.directories = [ ".local/share/tmux" ];
+  environment.systemPackages = [ pkgs.foot.terminfo ] # tmux refuses to start over ssh from foot without it
+    ++ map (c: pkgs.writeTextDir "share/fish/vendor_completions.d/${c}.fish" "complete -c ${c} -f -a \"(tmux ls -F '#S' 2>/dev/null)\"\n") [ "t" "tk" ]; # completions loaded on first tab, not every shell start
+  environment.persistence."/persist".users.${config.borealis.user}.directories = [ { directory = ".local/share/tmux"; mode = "0700"; } ]; # saved pane command lines
+  systemd.tmpfiles.rules = [ "z /persist${config.users.users.${config.borealis.user}.home}/.local/share/tmux 0700 - - -" ]; # impermanence mode only applies on creation
   programs.fish.shellFunctions = {
     t.body = "if set -q argv[1]; tmux new -A -s $argv[1]; else; tmux new; end"; # attach or create
     tk.body = "for s in $argv; tmux kill-session -t $s; end";
   };
   programs.fish.interactiveShellInit = ''
-    complete -c t -c tk -f -a "(tmux ls -F '#S' 2>/dev/null)"
     function __tmux_save --on-variable PWD; set -q TMUX; and tmux ${runSave}; end
   '';
 

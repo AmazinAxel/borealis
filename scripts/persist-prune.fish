@@ -29,7 +29,7 @@ function __pp_walk -a pre
         test -L $rel; and continue
         if contains -- $rel $__pp_keep
             continue
-        else if string match -q -- "$rel/*" $__pp_keep
+        else if string match -qr -- '^'(string escape --style=regex -- $rel)/ $__pp_keep # regex-escaped: a name with * ? [ is no wildcard
             __pp_walk $rel/
         else
             set -a __pp_stale $rel
@@ -63,7 +63,7 @@ switch $ans
                 continue
             end
             set -l name (path basename -- $p)
-            chattr -R -i -- $name 2>/dev/null
+            test -L $name; or chattr -R -i -- $name 2>/dev/null # never follow a link swapped in since listing
             $__pp_rm -rf --one-file-system -- $name
             test -e $name; or test -L $name; or echo "removed "(string replace -ra '[[:cntrl:]]' ? -- $p) # a path rm couldn't remove still exists and is not reported
         end

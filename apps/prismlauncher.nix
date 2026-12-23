@@ -8,8 +8,9 @@
   };
 in {
   environment.persistence."/persist".users.${user}.directories = [
-    ".local/share/PrismLauncher"
+    { directory = ".local/share/PrismLauncher"; mode = "0700"; } # Microsoft account tokens
   ];
+  systemd.tmpfiles.rules = [ "z /persist${config.users.users.${user}.home}/.local/share/PrismLauncher 0700 - - -" ]; # impermanence mode only applies on creation
 
   home-manager.users.${user} = hm: let
     data = "${hm.config.xdg.dataHome}/PrismLauncher";

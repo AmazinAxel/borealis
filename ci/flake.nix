@@ -46,7 +46,7 @@
       } ];
       server = host "server" "x86_64-linux" [ borealis.nixosModules.default borealis.nixosModules.headless {
         boot.loader.grub.devices = [ "/dev/vda" ];
-        fileSystems."/" = { device = "/dev/vda1"; fsType = "ext4"; };
+        # "/" is tmpfs (base); /persist comes from the shared stub
       } ];
     };
     drvPaths = builtins.mapAttrs (_: c: c.config.system.build.toplevel.drvPath) nixosConfigurations;

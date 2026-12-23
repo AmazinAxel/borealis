@@ -27,16 +27,15 @@
     "kfence.deferrable=1"
   ] ++ lib.optional pkgs.stdenv.hostPlatform.isx86_64 "vsyscall=none";
   boot.kernel.sysctl = lib.mapAttrs (_: lib.mkOverride 900) {
-    "net.core.bpf_jit_harden" = 2;
-    "kernel.yama.ptrace_scope" = 2; # only root can ptrace
-    "kernel.perf_event_paranoid" = 3;
     "kernel.io_uring_disabled" = 2; # large attack surface, nothing here uses it
-    "vm.unprivileged_userfaultfd" = 0;
+    # coredump is off above, which leaves the pattern at "core": PID 1 gives services no size limit, so a crash wrote its
+    # memory to its working directory. systemd's own value for "no dumps"
+    "kernel.core_pattern" = "|/bin/false";
   } // lib.optionalAttrs config.zramSwap.enable {
     # base.nix's desktop 125 kept 54 MB of a 2 GB host free under pressure; the kernel's 10 keeps 9 MB
     # (kswapd wakes later, so bursts reclaim in the allocating process)
     "vm.watermark_scale_factor" = lib.mkOverride 900 10;
-  };
+  } // lib.mapAttrs (_: lib.mkOverride 899) { "kernel.perf_event_paranoid" = 3; "kernel.yama.ptrace_scope" = 2; }; # over hardening.nix's 2 and 1; ptrace: only root
   security.protectKernelImage = lib.mkDefault true; # no kexec or hibernation
   # fbcon cursor blink redraws 5 times/s: about half of an idle VM's wakeups. The cursor stays, it just doesn't blink
   services.udev.extraRules = ''

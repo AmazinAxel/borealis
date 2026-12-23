@@ -54,7 +54,8 @@ in {
   boot = {
     loader.timeout = lib.mkForce 0; # Hold down space on boot to access
     tmp.useTmpfs = true;
-    kernelParams = [ "nowatchdog" "nmi_watchdog=0" ];
+    kernelParams = [ "nowatchdog" "nmi_watchdog=0" ]
+      ++ lib.optional config.zramSwap.enable "zswap.enabled=0"; # cachyos kernels turn it on: every swapped page compressed twice
     blacklistedKernelModules = [ "sp5100_tco" ]; # speeds up shutdown on amd stop since it doesnt wait for watchdog
     kernelModules = [ "tcp_bbr" ];
 
@@ -83,6 +84,7 @@ in {
     useNetworkd = lib.mkDefault true; # newer
     wireless.iwd = {
       enable = lib.mkDefault true;
+      settings.General.AddressRandomization = lib.mkDefault "network"; # random MAC per network (stable per SSID)
       settings.Scan = { # periodic scans only run while disconnected
         InitialPeriodicScanInterval = 10;
         MaximumPeriodicScanInterval = 300; # low value caused roam flapping between mesh APs
@@ -100,8 +102,11 @@ in {
         DNSDefaultRoute = false;
         IPv6PrivacyExtensions = "yes"; # rotating temporary source addresses
       } // extra;
-      dhcpV4Config = { UseMTU = true; RouteMetric = metric; }; # MTU: avoid fragmentation
-      ipv6AcceptRAConfig = { RouteMetric = metric; Token = "prefixstable"; }; # RFC 7217: no MAC in the SLAAC address
+      # no hostname, MAC client id and link-layer DUID (not machine-id derived) sent to DHCP servers
+      dhcpV4Config = { UseMTU = true; RouteMetric = metric; SendHostname = false; ClientIdentifier = "mac"; }; # MTU: avoid fragmentation
+      dhcpV6Config = { SendHostname = false; DUIDType = "link-layer"; };
+      # RFC 7217: no MAC in the SLAAC address. networkd handles ICMPv6 redirects itself, whatever the accept_redirects sysctl says
+      ipv6AcceptRAConfig = { RouteMetric = metric; Token = "prefixstable"; UseRedirect = false; };
     };
   in {
     # ethernet and USB tethering beat wifi when both are up (DHCP/RA routes default to metric 1024 each)
@@ -158,13 +163,46 @@ in {
 
   nixpkgs.config.allowUnfree = true;
   # gc after every deploy instead of a timer, in the background; a deploy mid-gc reruns it against the newest roots
-  systemd.services.deploy-gc = {
-    description = "Nix gc and fstrim after a deploy";
-    serviceConfig = { Type = "oneshot"; Nice = 19; IOSchedulingClass = "idle"; };
-    script = ''
-      ${config.nix.package}/bin/nix-collect-garbage --delete-older-than 14d
-      ${pkgs.util-linux}/bin/fstrim -a || : # SD cards without discard
-    '';
+  systemd.services = let
+    sandbox = {
+      NoNewPrivileges = true; PrivateTmp = true; PrivateNetwork = true;
+      ProtectKernelTunables = true; ProtectKernelModules = true; ProtectKernelLogs = true; ProtectControlGroups = true;
+      ProtectClock = true; ProtectHostname = true; RestrictNamespaces = true;
+      RestrictRealtime = true; RestrictSUIDSGID = true; LockPersonality = true; MemoryDenyWriteExecute = true;
+      SystemCallArchitectures = "native"; SystemCallFilter = [ "@system-service" ];
+      Type = "oneshot"; Nice = 19; IOSchedulingClass = "idle";
+    };
+  in {
+    deploy-gc = {
+      description = "Nix gc after a deploy";
+      # trim even if the gc failed
+      unitConfig = { OnSuccess = [ "deploy-trim.service" ]; OnFailure = [ "deploy-trim.service" ]; };
+      environment.NIX_REMOTE = "daemon"; # the daemon deletes store paths: this unit only drops profile generations
+      serviceConfig = sandbox // {
+        PrivateDevices = true; ProtectSystem = "strict"; ProtectHome = "read-only";
+        RestrictAddressFamilies = [ "AF_UNIX" ]; # daemon socket only
+        ReadWritePaths = [ "/nix/var/nix/profiles" "-/root/.local/state/nix" "-/root/.cache/nix" ];
+        CapabilityBoundingSet = [ "CAP_DAC_OVERRIDE" "CAP_FOWNER" ]; # per-user profile dirs aren't root's
+      };
+      script = "${config.nix.package}/bin/nix-collect-garbage --quiet --delete-older-than 14d"; # quiet: a line per deleted path pushes everything else out of the 20M journal
+    };
+    # needs the block devices and rw mounts (fstrim -a skips read-only ones): no PrivateDevices/ProtectSystem
+    deploy-trim = {
+      description = "fstrim after a deploy gc";
+      serviceConfig = sandbox // {
+        RestrictAddressFamilies = [ "AF_UNIX" ]; # no ProtectHome: it hides /home from fstrim -a
+        CapabilityBoundingSet = [ "CAP_SYS_ADMIN" "CAP_DAC_READ_SEARCH" ]; # it opens one mountpoint per disk, which may be a 0700 dir of a user
+        ExecStart = "-${pkgs.util-linux}/bin/fstrim -a"; # SD cards without discard
+      };
+    };
+    # iwd parses frames from anyone in radio range, as root: on top of its unit's own limits, only the sockets it uses
+    # (AF_ALG: WPA crypto, AF_PACKET: EAPOL) and ordinary syscalls. No ProtectKernelTunables: it sets arp/ndisc sysctls
+    iwd = lib.mkIf config.networking.wireless.iwd.enable { serviceConfig = {
+      RestrictAddressFamilies = [ "AF_UNIX" "AF_NETLINK" "AF_PACKET" "AF_ALG" "AF_INET" "AF_INET6" ];
+      RestrictNamespaces = true; RestrictRealtime = true; RestrictSUIDSGID = true; LockPersonality = true;
+      MemoryDenyWriteExecute = true; ProtectKernelLogs = true; ProtectHostname = true;
+      SystemCallArchitectures = "native"; SystemCallFilter = [ "@system-service" ];
+    }; };
   };
   environment.etc.deploy-gc = {
     mode = "0755"; # a real file, not a store symlink: the sudo rule matches this exact path

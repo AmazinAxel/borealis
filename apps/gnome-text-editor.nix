@@ -3,7 +3,8 @@
   nord = (import ../nord.nix).hex;
 in {
   environment.systemPackages = [ pkgs.gnome-text-editor ];
-  environment.persistence."/persist".users.${user}.directories = [ ".local/share/org.gnome.TextEditor" ]; # session + unsaved drafts
+  environment.persistence."/persist".users.${user}.directories = [ { directory = ".local/share/org.gnome.TextEditor"; mode = "0700"; } ]; # session + unsaved drafts
+  systemd.tmpfiles.rules = [ "z /persist${config.users.users.${user}.home}/.local/share/org.gnome.TextEditor 0700 - - -" ]; # impermanence mode only applies on creation
 
   home-manager.users.${user} = hm: {
     dconf.settings."org/gnome/TextEditor" = {

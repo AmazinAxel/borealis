@@ -85,9 +85,13 @@ static inline void setc(Cell *e, const char *s, int l, uint32_t f, uint32_t b, u
 static void out(const char *s, size_t n) { // utf-8 glyphs at the cursor, clipped to the grid
 	Cell *row = (unsigned)cy < (unsigned)H ? back + cy * W : 0;
 	for (size_t i = 0; i < n;) {
-		unsigned char c = s[i]; int l = glen(c);
-		if (i + l > n) break;
-		int ctl = c < 0x20 || c == 0x7f || (c == 0xC2 && l == 2 && (unsigned char)s[i + 1] < 0xA0); // control bytes (a process name can hold any) would move the terminal cursor and smear other rows: shown as ?
+		unsigned char c = s[i]; int l = 1, ctl = c < 0x20 || c == 0x7f; // control bytes (a process name can hold any) would run as escape sequences: shown as ?
+		if (c >= 0x80) { // so would one hidden behind a lead byte: a broken sequence is a ? too, a stray continuation byte nothing (as cells() counts them)
+			if (c < 0xC0) { i++; continue; }
+			int e = glen(c); if (i + e > n) break;
+			while (l < e && (s[i + l] & 0xC0) == 0x80) l++;
+			ctl = l < e || c < 0xC2 || c > 0xF4 || (c == 0xC2 && (unsigned char)s[i + 1] < 0xA0);
+		}
 		if (row && (unsigned)cx < (unsigned)W) setc(row + cx, ctl ? "?" : s + i, ctl ? 1 : l, cur_fg, cur_bg, cur_at);
 		cx++; i += l;
 	}
@@ -142,7 +146,7 @@ static void frame_end(void) {
 			if (on + 2 + 2 * 11 > sizeof ob) flush();
 			char *p = ob + on; *p++ = 27; *p++ = '['; p = num(p, y + 1); *p++ = ';'; p = num(p, x + 1); *p++ = 'H'; on = p - ob;
 		}
-		if (b->at != tat) { raw("\x1b[22;27m", 9); if (b->at & 1) raw("\x1b[1m", 4); if (b->at & 2) raw("\x1b[7m", 4); tat = b->at; }
+		if (b->at != tat) { raw("\x1b[22;27m", 8); if (b->at & 1) raw("\x1b[1m", 4); if (b->at & 2) raw("\x1b[7m", 4); tat = b->at; }
 		uint32_t ef = ink(b); if (!blank && ef != tf) { sgr(0, ef); tf = ef; }
 		if (b->bg != tb) { sgr(1, b->bg); tb = b->bg; }
 		if (on + 4 > sizeof ob) flush();
@@ -228,6 +232,7 @@ static void rw_s(char *s, u64 r, u64 w) { // "↓read ↑write" per second, 11 c
 // ── sources ─────────────────────────────────────────────────────────────────────────────────────────
 static int openr(const char *p) { return open(p, O_RDONLY | O_CLOEXEC); }
 static int rd(int fd, char *b, int n) { ssize_t r = fd < 0 ? -1 : pread(fd, b, n - 1, 0); r = r < 0 ? 0 : r; b[r] = 0; return r; }
+static int rdall(int fd, char *b, int n) { int o = 0; for (ssize_t r; o < n - 1 && (r = pread(fd, b + o, n - 1 - o, o)) > 0;) o += r; b[o] = 0; return o; } // for lists: the kernel hands out a page at most per read
 static long long rnum(int fd) { char b[32]; return rd(fd, b, sizeof b) ? strtoll(b, 0, 10) : -1; }
 static u64 dec(const char *s) { u64 v = 0; while ((unsigned)(*s - '0') < 10) v = v * 10 + (*s++ - '0'); return v; } // unsigned field: strtoull minus its locale and sign handling
 
@@ -320,12 +325,18 @@ static void s_mem(void) {
 	char pb[256]; // pressure: share of the last 10 s some / all tasks stalled on memory
 	if (fd_psi >= 0 && rd(fd_psi, pb, sizeof pb)) { psi_some0 = psi_some; psi_full0 = psi_full; psi_some = (q = strstr(pb, "some avg10=")) ? strtod(q + 11, 0) : 0; psi_full = (q = strstr(pb, "full avg10=")) ? strtod(q + 11, 0) : 0; }
 }
+static void unesc(char *s) { // the mount table's \040 (space), \011, \012, \134
+	char *o = s;
+	for (; *s; s++) if (*s == '\\' && s[1] && s[2] && s[3]) *o++ = (char)((s[1] - '0') << 6 | (s[2] - '0') << 3 | (s[3] - '0')), s += 3; else *o++ = *s;
+	*o = 0;
+}
 static void disks_scan(void) { // block-device mounts (+ "/" even on tmpfs), first mount per device, minus excludes
-	static char b[1 << 16]; rd(fd_mounts, b, sizeof b); nd = 0;
+	static char b[1 << 16]; rdall(fd_mounts, b, sizeof b); nd = 0;
 	for (char *l = b; *l && nd < MAXDISK;) {
 		char *e = strchr(l, '\n'); if (e) *e = 0;
 		char src[256], mnt[256], type[64];
 		if (sscanf(l, "%255s %255s %63s", src, mnt, type) == 3) {
+				unesc(mnt);
 			int ok = !strcmp(mnt, "/") || (!strncmp(src, "/dev/", 5) && strncmp(src, "/dev/loop", 9)) || !strcmp(type, "zfs") || !strcmp(type, "bcachefs");
 			for (unsigned i = 0; ok && i < sizeof disk_exclude / sizeof *disk_exclude; i++) ok = strcmp(mnt, disk_exclude[i]);
 			for (int i = 0; ok && i < nd; i++) ok = strcmp(dk[i].mnt, mnt) && (strcmp(srcs[i], src) || !strcmp(mnt, "/"));
@@ -343,7 +354,7 @@ static void disks_scan(void) { // block-device mounts (+ "/" even on tmpfs), fir
 	}
 }
 static void s_disks(void) {
-	static char b[1 << 16]; rd(fd_dstat, b, sizeof b);
+	static char b[1 << 16]; rdall(fd_dstat, b, sizeof b);
 	for (int i = 0; i < nd; i++) {
 		Disk *d = &dk[i]; struct statvfs v;
 		if (!statvfs(d->mnt, &v)) { d->tot = (u64)v.f_blocks * v.f_frsize; d->used = d->tot - (u64)v.f_bfree * v.f_frsize; }
@@ -364,7 +375,7 @@ static int fd_net;
 static char ifname[32];
 static u64 n_rx, n_tx, n_up, n_dn, n_upk, n_dnk, uph[HN], dnh[HN]; // k: peak since start
 static void s_net(void) {
-	static char b[1 << 14]; rd(fd_net, b, sizeof b);
+	static char b[1 << 14]; rdall(fd_net, b, sizeof b);
 	char best[32] = ""; u64 brx = 0, btx = 0;
 	char *p = strchr(b, '\n'); p = p ? strchr(p + 1, '\n') : 0;
 	while (p && *++p) {
@@ -509,7 +520,7 @@ static void s_proc(void) {
 		p->cg = cgmode ? cg_of(p, same ? &pp[j] : 0) : -1;
 		if (same && !strcmp(pp[j].comm, comm)) memcpy(p->name, pp[j].name, sizeof p->name); else proc_name(df, e->d_name, comm, p->name);
 		memcpy(p->comm, comm, sizeof comm);
-		if (same && dtot) p->cpu = (p->ticks - pp[j].ticks) * 100.0f / dtot;
+		if (same && dtot) p->cpu = (p->ticks - MIN(p->ticks, pp[j].ticks)) * 100.0f / dtot;
 		else p->cpu = life > p->start ? p->ticks * 100.0f / (float)(life - p->start) / ncpu : 0; // first sight: lifetime average
 		p->ior = p->iow = p->rr = p->wr = p->nr = p->nt = 0;
 		if (io_on || (det && pid == det_pid)) { // disk bytes; other users' processes are unreadable without root (-2: don't retry)
@@ -589,7 +600,7 @@ static void s_pnet(void) {
 	if (fd_diag < 0) return;
 	Sk *t = skp; skp = sk; sk = t; int c = skpcap; skpcap = skcap; skcap = c; nskp = nsk; nsk = 0;
 	int fresh = sk_ns != ns - 1, need = 0; sk_ns = ns; // fresh: previous counters stale, this tick is the baseline
-	sk_dump(); qsort(sk, nsk, sizeof *sk, skcmp);
+	sk_dump(); if (nsk) qsort(sk, nsk, sizeof *sk, skcmp); // no sockets yet: sk is still null
 	for (int i = 0, j = 0; i < nsk; i++) {
 		Sk *s = &sk[i]; while (j < nskp && skp[j].ino < s->ino) j++;
 		s->drx = s->rx; s->dtx = s->tx; // new socket: everything it moved is new
@@ -692,7 +703,7 @@ static void cg_read(CG *g) {
 	struct stat st; char path[48];
 	snprintf(path, sizeof path, "/proc/%d/net/dev", g->pid0);
 	if (g->pid0 && !stat(path, &st) && (u64)st.st_ino != host_netns) {
-		int fd = openr(path); rd(fd, b, sizeof b); if (fd >= 0) close(fd);
+		int fd = openr(path); rdall(fd, b, sizeof b); if (fd >= 0) close(fd);
 		u64 rx = 0, tx = 0; char *p = strchr(b, '\n'); p = p ? strchr(p + 1, '\n') : 0;
 		while (p && *++p) {
 			char *c = strchr(p, ':'); if (!c) break;
@@ -706,7 +717,7 @@ static void cg_read(CG *g) {
 	} else g->netns = 0;
 	g->q_lim = g->q_used = g->qi_lim = g->qi_used = 0; // disk: its user's quota on its processes' filesystem (root only)
 	snprintf(path, sizeof path, "/proc/%d/cwd", g->pid0);
-	int fd = g->pid0 && g->uid > 0 ? open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
+	int fd = g->pid0 && g->uid > 0 ? open(path, O_PATH | O_DIRECTORY | O_CLOEXEC) : -1; // O_PATH: a user's fuse or dead network cwd can't hang it
 	if (fd >= 0) {
 #ifdef SYS_quotactl_fd
 		struct dqblk d; if (!syscall(SYS_quotactl_fd, fd, QCMD(Q_GETQUOTA, USRQUOTA), g->uid, &d)) g->q_used = d.dqb_curspace, g->q_lim = d.dqb_bhardlimit * 1024, g->qi_used = d.dqb_curinodes, g->qi_lim = d.dqb_ihardlimit;
@@ -795,11 +806,12 @@ static int rkid(int e) { return e >= 0 ? ps[e].kid : cg[-2 - e].kid; }
 static int rkeep(int e) { return e >= 0 ? ps[e].keep : cg[-2 - e].keep; }
 static void rset(int e, int kid, int v) { int *f = e >= 0 ? (kid ? &ps[e].kid : &ps[e].sib) : (kid ? &cg[-2 - e].kid : &cg[-2 - e].sib); *f = v; }
 static void row(int i, int dep, int mask) { dl[ndl] = i; ddep[ndl] = dep; dmask[ndl++] = mask; }
+static int last(int k, int l) { return l < 32 && dmask[k] >> l & 1; } // row k: its ancestor at depth l is a last child (not kept past 31)
 static void dfs(int e, int dep, int mask) {
 	row(e, dep, mask);
 	for (int c = rkid(e); c != -1;) {
 		int n = rsib(c); while (n != -1 && !rkeep(n)) n = rsib(n);
-		if (rkeep(c)) dfs(c, dep + 1, mask | (n == -1 && dep < 31 ? 1 << (dep + 1) : 0));
+		if (rkeep(c)) dfs(c, dep + 1, mask | (n == -1 && dep < 31 ? (int)(1u << (dep + 1)) : 0));
 		c = n;
 	}
 }
@@ -850,10 +862,11 @@ static void build(void) {
 			for (int k = 0; k < np; k++) if (par[ix[k]] < 0 && ps[ix[k]].cg < 0 && ps[ix[k]].keep) dfs(ix[k], 0, 0); // cgroup unreadable
 		} else for (int k = 0; k < np; k++) if (par[ix[k]] < 0 && ps[ix[k]].keep) dfs(ix[k], 0, 0);
 	}
-	if (sel >= 0) { // keep the cursor row; only an opened (Enter) row follows across re-sorts
-		int j = -1; for (int k = 0; k < ndl; k++) if ((det || prompt) && rkey(dl[k]) == sel_pid) { j = k; break; }
+	if (sel >= 0) { // keep the cursor row; only an opened (Enter) row or a signal's target follows across re-sorts
+		int j = -1; for (int k = 0; k < ndl; k++) if ((det || prompt || sigmenu) && rkey(dl[k]) == sel_pid) { j = k; break; }
+		if (j < 0) prompt = sigmenu = 0; // the target left the list: never offer the row's next process
 		sel = j >= 0 ? j : MIN(sel, ndl - 1);
-		if (sel >= 0) sel_pid = rkey(dl[sel]); else prompt = 0;
+		if (sel >= 0) sel_pid = rkey(dl[sel]);
 	}
 }
 
@@ -886,7 +899,7 @@ static void layout(void) {
 	for (int i = 0; i < 4; i++) if (order[i] != prio) o[k++] = order[i];
 	if (prio >= 0 && prio != B_CPU) o[k++] = prio;
 	for (int i = 0; i < k && !fits(s); i++) if (s & ~(1u << o[i])) s &= ~(1u << o[i]);
-	small = s && !fits(s); shown = small ? 0 : s; proc_on = HAS(shown, B_PROC);
+	small = s && !fits(s); shown = small ? 0 : s; proc_on = HAS(shown, B_PROC); if (!proc_on) prompt = sigmenu = 0;
 	if (!shown) return;
 	unsigned b = shown & (1 << B_MEM | 1 << B_NET | 1 << B_PROC);
 	int bw, bh, ch = 0, gh = 0; bottom_min(shown, &bw, &bh);
@@ -950,12 +963,12 @@ static void cpu_section(int x, int y, int w, int h) {
 	int base = (w - (cols - 1)) / cols, rem = (w - (cols - 1)) % cols, lab = cw - 9, cx = x;
 	uint8_t v[HN];
 	for (int c = 0; c < cols; c++) {
-		int ww = base + (c < rem), sw = ww - lab - 6;
+		int ww = base + (c < rem), sw = MIN(ww - lab - 6, HN);
 		for (int r = 0; r < MIN(crows, rows); r++) {
 			int i = c * crows + r; if (i >= ncpu) break;
 			fg(N4); mv(y + 1 + r, cx); outf("C%-*d", lab - 1, i);
 			ring(v, chist + (size_t)(i + 1) * HN, sw); spark(y + 1 + r, cx + lab + 1, sw, v, G_USE);
-			fg(gt[G_USE][cpct[i + 1]]); outf(" %3d%%", cpct[i + 1]);
+			fg(gt[G_USE][cpct[i + 1]]); mv(y + 1 + r, cx + ww - 5); outf(" %3d%%", cpct[i + 1]);
 		}
 		cx += ww + 1;
 	}
@@ -1254,7 +1267,7 @@ static void detail(int x, int y, int w, int h) { // Enter: the selected process 
 		if (room >= 8) { char t[260]; if (c > room) { while (c > room - 1) c -= (*++s & 0xC0) != 0x80; snprintf(t, sizeof t, "…%s", s); } else snprintf(t, sizeof t, "%s", s); field("cwd ", t, N4); }
 	}
 	int net = det_has_net(); if (h < 5 - !net) return;
-	int full = h >= 8 - 2 * !net, gy = y + 1, pc = MIN((int)(p->cpu + 0.5f), 100), mp = m_tot ? (int)(p->rss * 100 / m_tot) : 0; // full: graph row + bar row each, net up + down
+	int full = h >= 8 - 2 * !net, gy = y + 1, pc = (int)MIN(p->cpu + 0.5f, 100), mp = m_tot ? (int)(p->rss * 100 / m_tot) : 0; // full: graph row + bar row each, net up + down
 	snprintf(a, sizeof a, "%3d%%", pc); det_meter(gy, x, w, 1 + full, "CPU", det_cpu, 100, pc, a, gt[G_USE][pc]); gy += 1 + full;
 	size_s(a, p->rss); det_meter(gy, x, w, 1 + full, "MEM", det_mem, 100000000, MIN(mp, 100), a, N4); gy += 1 + full;
 	rw_s(a, p->rr, p->wr); det_graph(gy, x, w, 1, "IO", det_io, 1000000, p->iofd >= 0 ? a : ""); gy++;
@@ -1298,8 +1311,8 @@ static void draw_proc(void) {
 		int thv = p ? p->thr : (int)g->pids; u64 sec = p ? p->ticks / hz : g->usage / 1000000, iov = p ? p->rr + p->wr : g->rr + g->wr;
 		u64 nv = p ? p->nr + p->nt : g->nr + g->nt, mv_ = p ? p->rss : g->mem; float cv = p ? p->cpu : g->cpu; char st = p ? p->st : 'S';
 		char nm[200]; int n = 0;
-		for (int l = 1; l < ddep[off + k] && n < 120; l++) n = stpcpy(nm + n, dmask[off + k] >> l & 1 ? "  " : "│ ") - nm;
-		if (ddep[off + k]) n = stpcpy(nm + n, dmask[off + k] >> ddep[off + k] & 1 ? "└ " : "├ ") - nm;
+		for (int l = 1; l < ddep[off + k] && n < 120; l++) n = stpcpy(nm + n, last(off + k, l) ? "  " : "│ ") - nm;
+		if (ddep[off + k]) n = stpcpy(nm + n, last(off + k, ddep[off + k]) ? "└ " : "├ ") - nm;
 		const char *nsrc = p ? p->name : g->label; int nl = MIN((int)strlen(nsrc), (int)sizeof nm - n - 1); memcpy(nm + n, nsrc, nl); nm[n + nl] = 0; // cut to fit, like snprintf
 		if (g && !selr) fg(skey == K_NAME ? sc : lerp(N7, N3, fd, MAX(rows, 1))); else COL(K_NAME); // cgroups in frost green
 		if (st != 'S') { // not sleeping: state after the name, kept visible by clipping the name instead
@@ -1416,9 +1429,9 @@ static int key(const char *b, int n) { // returns 0 to quit
 		case 'r': srev ^= 1; build(); break;
 		case 'e': tree = (tree + 1) % 3; cgmode = tree == 2; if (cgmode) { for (int i = 0; i < np; i++) ps[i].cg = cg_of(&ps[i], 0); s_cg(); } else cg_reset(); build(); break; // list → process tree → cgroup tree
 		case '/': filtering = 1; break;
-		case 's': if (sel >= 0 && sel_pid > 0) sigmenu = 1, prompt = 0; break;
-		case 't': if (sel >= 0 && sel_pid > 0) prompt = SIGTERM; break;
-		case 'K': if (sel >= 0 && sel_pid > 0) prompt = SIGKILL; break;
+		case 's': if (proc_on && sel >= 0 && sel_pid > 0) sigmenu = 1, prompt = 0; break;
+		case 't': if (proc_on && sel >= 0 && sel_pid > 0) prompt = SIGTERM; break;
+		case 'K': if (proc_on && sel >= 0 && sel_pid > 0) prompt = SIGKILL; break;
 		case 27: if (det) det = 0; else sel = -1; prompt = 0; break;
 		case 13: case 10: if (sel < 0) break; if (det && det_pid == sel_pid) det = 0; else det = 1, det_pid = sel_pid, det_n = 0, det_due = 1; break;
 		}
@@ -1459,7 +1472,7 @@ int main(void) {
 			while (read(sfd, &si, sizeof si) == sizeof si) if (si.ssi_signo != SIGWINCH) run = 0;
 			term_size();
 		}
-		if (pf[2].revents & POLLIN) { u64 x; if (read(tfd, &x, sizeof x) > 0) { sample(); build(); layout(); } }
+		if (pf[2].revents & POLLIN) { u64 x; if (read(tfd, &x, sizeof x) > 0) { sample(); if (proc_on) build(); layout(); } }
 		if (pf[0].revents & POLLIN) { // a key-repeat burst in one read, one draw; a sequence cut at the buffer end waits for its rest
 			static char b[4096]; static int kn; int n = read(0, b + kn, sizeof b - kn);
 			if (n <= 0) run = 0;

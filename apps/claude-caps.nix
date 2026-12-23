@@ -127,7 +127,7 @@
       [[ ''${CLAUDE_CAPS:-} && ''${TMUX_PANE:-} ]] || exit 0
       n=''${CLAUDE_PROJECT_DIR:-$PWD}
       case $n in "$HOME"/Projects/?*) n=''${n#"$HOME"/Projects/} ;; *) n=''${n##*/} ;; esac
-      n=''${n//[.:]/_}
+      n=''${n//[.:#]/_} # rename-session expands # formats
       s=$(tmux display -p -t "$TMUX_PANE" '#S')
       [[ $s == "$n" || $s == "$n"-[2-9] ]] && exit 0
       for t in "$n" "$n"-{2..9}; do tmux rename-session -t "$TMUX_PANE" "$t" 2>/dev/null && exit 0; done

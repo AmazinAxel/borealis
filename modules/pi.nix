@@ -97,6 +97,8 @@ in {
   systemd.enableEmergencyMode = false; # a failed unit at boot carries on (ssh still comes up) instead of a dead shell
   systemd.network.wait-online.timeout = lib.mkForce 30; # brcmfmac probes ~25s into boot: the shared 10s always failed
 
+  # a fixed LAN host: its real MAC (DHCP reservations), no per-network random one (base.nix); the handheld keeps it
+  networking.wireless.iwd.settings.General.AddressRandomization = lib.mkOverride 900 "disabled"; # over base.nix's mkDefault, under a host's plain setting
   networking.wireless.iwd.settings.DriverQuirks = {
     DefaultInterface = "brcmfmac"; # don't recreate wlan0
     PowerSaveDisable = "brcmfmac"; # stops network drops

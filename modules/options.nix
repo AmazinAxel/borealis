@@ -9,6 +9,10 @@
       type = lib.types.listOf lib.types.str;
       default = [ ];
     };
+    sshKeys = lib.mkOption { # ~/.ssh keys kept across reboots (each plus its .pub); the rest of ~/.ssh is tmpfs
+      type = lib.types.listOf lib.types.str;
+      default = [ "id_ed25519" ];
+    };
     buildHostCaches = lib.mkOption { # the build host's harmonia: nix tries them in order
       type = lib.types.listOf lib.types.str;
       default = [ ];
