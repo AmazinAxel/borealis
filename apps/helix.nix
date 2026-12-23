@@ -18,7 +18,7 @@ in {
   environment.variables.EDITOR = "hx"; # system level: HM session vars only reach fish through HM fish, which is off
   environment.persistence."/persist".users.${user}.directories = [ ".local/share/helix/workspace_trust" ]; # trust grants survive reboots
   programs.fish.shellFunctions.h.body = "__cdp_arg $argv[1]; or return; hx .";
-  programs.fish.interactiveShellInit = ''complete -c h -f -a "(__proj_dirs)"'';
+  environment.systemPackages = [ (pkgs.writeTextDir "share/fish/vendor_completions.d/h.fish" ''complete -c h -f -a "(__proj_dirs)"'') ]; # loaded on first tab, not every shell start
 
   home-manager.users.${user} = {
     programs = {

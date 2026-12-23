@@ -22,7 +22,16 @@
       add=0 del=0 st="" g=$dir
       if [[ $dir == "$HOME"/Projects/* ]]; then
         while [[ $g == /* && ! -e $g/.git && ! -L $g ]]; do g=''${g%/*}; done
-        if [[ $g || ''${GIT_DIR:-} ]]; then st=$(exec git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$dir" diff --shortstat HEAD 2>/dev/null) || true; fi
+        # and not at all when the repo config names a program or pulls in another file (filter/diff drivers, core.sshCommand/
+        # pager/editor, include) or can't be read; submodules (a config of their own) are not entered, and a partial clone's
+        # missing objects not fetched (runs remote.*.uploadpack)
+        risky='^(filter|diff)\.|^core\.(fsmonitor|sshcommand|pager|editor|hookspath|askpass|gitproxy)$|^include(if)?\.'
+        if [[ $g || ''${GIT_DIR:-} ]]; then
+          rc=0; r=$(exec git -C "$dir" config --show-scope --get-regexp "$risky" 2>/dev/null) || rc=$? # 1: no match
+          if (( rc <= 1 )) && [[ $'\n'$r != *$'\n'@(local|worktree)$'\t'* ]]; then
+            st=$(GIT_NO_LAZY_FETCH=1 exec git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$dir" diff --ignore-submodules=dirty --shortstat HEAD 2>/dev/null) || true
+          fi
+        fi
       fi
       [[ $st =~ ([0-9]+)\ ins ]] && add=''${BASH_REMATCH[1]}
       [[ $st =~ ([0-9]+)\ del ]] && del=''${BASH_REMATCH[1]}
@@ -37,7 +46,7 @@
       ls=-1 lw=-1 lsr=0 lwr=0 u=0
       read -r ls lw lsr lwr u 2>/dev/null <"$p" || true
       if [[ "$s $w $sr $wr" != "$ls $lw $lsr $lwr" ]]; then
-        if (( sr != lsr && ls >= 0 )); then (( u += s )); elif (( ls >= 0 && s > ls )); then (( u += s - ls )); fi
+        if (( sr != lsr && ls >= 0 )); then u=$(( u + s )); elif (( ls >= 0 && s > ls )); then (( u += s - ls )); fi
         echo "$s $w $sr $wr $u" >"$p"
       fi
       # merge per window, so an idle session's stale numbers never beat fresher ones:
@@ -111,7 +120,7 @@
       fit $(( cols - ''${#l} - 2 )) || { sep=$'\n'; fit "$cols" || k=0; }
       right="" rw=0
       for (( i = 0; i < k; i++ )); do bar "''${pct[i]}" "$bw" "''${rst[i]}" "''${thr[i]}"; done
-      right="''${right% }$r"; (( rw && rw-- ))
+      right="''${right% }$r"; (( rw && rw-- )) || :
 
       if [[ $sep == "  " ]]; then
         printf '%s%*s%s' "$left" $(( cols - ''${#l} - rw )) "" "$right"
@@ -156,8 +165,11 @@
   home = config.users.users.${user}.home;
   # never read by the Read tool; a Read deny also blocks edits
   secretDirs = [ "~/.ssh" "~/.gnupg" "~/.password-store" "~/.local/share/git" "~/.local/share/keyrings" "~/.local/share/fish"
-    "~/.config/pi-flash" "~/.config/gh" "~/.config/zen" "~/.thunderbird" "/persist" "/var/lib/sbctl" "/var/lib/wireguard" ];
-  secretFiles = [ "~/.claude/.credentials.json" ];
+    "~/.config/pi-flash" "~/.config/gh" "~/.config/zen" "~/.thunderbird"
+    "~/.mozilla" "~/.config/chromium" "~/.config/Code" "~/.vscode" "~/.vscode-shared" "~/.config/discord" "~/.config/spotify" "~/.cache/spotify"
+    "~/.config/valent" "~/.local/share/pki" "~/.local/share/tmux" "~/.local/share/Steam/config"
+    "/persist" "/var/lib/sbctl" "/var/lib/wireguard" ];
+  secretFiles = [ "~/.claude/.credentials.json" "~/.local/share/PrismLauncher/accounts.json" "~/.bash_history" ];
   rule = p: if lib.hasPrefix "/" p then "/${p}" else p; # permission rules: //abs, ~/home
   managed = {
     permissions.deny = map (d: "Read(${rule d}/**)") secretDirs ++ map (f: "Read(${f})") secretFiles ++ [
@@ -165,14 +177,14 @@
       # settings and MCP list; in the project, git hooks/config, Claude/MCP/editor settings
       "Edit(~/.config/**)" "Edit(~/.local/**)" "Edit(~/.bashrc)" "Edit(~/.bash_profile)" "Edit(~/.profile)"
       "Edit(~/.claude/*.json)" "Edit(~/.claude.json)"
-      "Edit(.git/hooks/**)" "Edit(.git/config)" "Edit(.claude/settings*.json)" "Edit(.mcp.json)" "Edit(.vscode/**)" "Edit(.helix/**)"
+      "Edit(**/.git/hooks/**)" "Edit(**/.git/config)" "Edit(**/.claude/settings*.json)" "Edit(**/.mcp.json)" "Edit(**/.vscode/**)" "Edit(**/.helix/**)"
     ];
   };
 
 in {
   environment.etc."claude-code/managed-settings.json" = { text = builtins.toJSON managed; mode = "0644"; }; # a root-owned copy, not a store symlink
   programs.fish.shellFunctions = lib.mapAttrs (_: flags: { body = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions ${flags}$argv[2..]"; }) launchers;
-  programs.fish.interactiveShellInit = ''complete ${lib.concatMapStrings (n: "-c ${n} ") (lib.attrNames launchers)}-f -a "(__proj_dirs)"'';
+  environment.systemPackages = [ (pkgs.runCommandLocal "claude-completions" { } (lib.concatMapStrings (n: "install -Dm444 /dev/stdin $out/share/fish/vendor_completions.d/${n}.fish <<< 'complete -c ${n} -f -a \"(__proj_dirs)\"'\n") (lib.attrNames launchers))) ]; # loaded on first tab, not every shell start
   environment.persistence."/persist".users.${user} = {
     directories = [ ".claude/projects" ]; # transcripts, memory
     files = [

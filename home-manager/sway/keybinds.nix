@@ -3,6 +3,9 @@
   # the system's yazi, as nixos/modules/programs/yazi.nix builds it: apps/yazi.nix's settings, plugins and ouch
   # (HM's programs.yazi.package is the bare pkgs.yazi: no config, and a second wrapper in the closure)
   yazi = with osConfig.programs.yazi; lib.getExe (if enable then package.override { inherit settings initLua plugins flavors; } else package);
+  # root yazi: no previewers, preloaders or git fetcher, only yazi's own mime one, file(1), which opening by type needs (a crafted file in /root or another user's dir would be parsed by a
+  # decoder running as root; git.yazi would run git on any repo config)
+  rootYazi = with osConfig.programs.yazi; lib.getExe (if enable then package.override { inherit initLua plugins flavors; settings = lib.recursiveUpdate settings { yazi.plugin = { prepend_previewers = [{ url = "*"; run = "noop"; }]; prepend_preloaders = [{ url = "*"; run = "noop"; }]; prepend_fetchers = [ ]; }; }; } else package);
   # next/prev workspace clamped to 1-9
   workspace = dir: "nop flurry workspace ${dir}";
   moveItemToWorkspace = dir: "nop flurry workspace move${dir}";
@@ -16,8 +19,11 @@
     }) [ dir vim ])) { left = "h"; right = "l"; up = "k"; down = "j"; };
   # flurry toggles fire once when held (sway repeats bindsym by default); steps keep repeating
   stepping = [ "nop flurry volume up" "nop flurry volume down" "nop flurry brightness " "nop flurry workspace " "nop flurry media vol" ];
-  noRepeat = lib.mapAttrs' (key: cmd: lib.nameValuePair
-    (if lib.hasPrefix "nop flurry " cmd && !lib.any (p: lib.hasPrefix p cmd) stepping then "--no-repeat ${key}" else key) cmd);
+  # work on the lock screen too: the commands flurry's app.rs `request` lets through while locked
+  whileLocked = map (c: "nop flurry ${c}") [ "volume " "media " "mpris " "brightness " "dim" ];
+  bindFlags = lib.mapAttrs' (key: cmd: lib.nameValuePair
+    (lib.optionalString (lib.any (p: lib.hasPrefix p cmd) whileLocked) "--locked "
+      + lib.optionalString (lib.hasPrefix "nop flurry " cmd && !lib.any (p: lib.hasPrefix p cmd) stepping) "--no-repeat " + key) cmd);
 in {
   wayland.windowManager.sway = {
     config.modes.resize = { Escape = "mode default"; Return = "mode default"; }
@@ -25,7 +31,7 @@ in {
         "shrink width" = [ "h" "Left" ]; "grow height" = [ "j" "Down" ];
         "shrink height" = [ "k" "Up" ]; "grow width" = [ "l" "Right" ];
       };
-    config.keybindings = noRepeat (directionBinds // {
+    config.keybindings = bindFlags (directionBinds // {
       # Volume
       "XF86AudioRaiseVolume" = "nop flurry volume up";
       "XF86AudioLowerVolume" = "nop flurry volume down";
@@ -43,7 +49,7 @@ in {
       # Apps
       "${mod}+return" = "nop flurry terminal";
       "${mod}+N" = "nop flurry terminal ${yazi}";
-      "${mod}+shift+N" = "nop flurry terminal sudo -i ${yazi}"; # root yazi, the terminal asks for the password; root's login env, not the user's (-E kept HOME and PATH)
+      "${mod}+shift+N" = "nop flurry terminal sudo -i ${rootYazi}"; # root yazi, the terminal asks for the password; root's login env, not the user's (-E kept HOME and PATH)
 
       # Flurry
       "${mod}+space" = "nop flurry toggle launcher";

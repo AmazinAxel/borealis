@@ -5,7 +5,7 @@
   pasteMedia = pkgs.writeShellScript "yazi-paste-media" ''
     PATH=${lib.makeBinPath (with pkgs; [ wl-clipboard coreutils gnugrep yazi ])}
     dir=''${1:-.}; [ -d "$dir" ] || dir=.
-    type=$(wl-paste -l 2>/dev/null | grep -m1 -E '^(image|video|audio)/') || exit 0
+    type=$(wl-paste -l 2>/dev/null | grep -m1 -E '^(image|video|audio)/[A-Za-z0-9.+-]+(;|$)') || exit 0
     ext=''${type#*/}; ext=''${ext%%;*}; ext=''${ext#x-}
     case $ext in jpeg) ext=jpg ;; svg+xml) ext=svg ;; quicktime) ext=mov ;; mpeg) ext=mp3 ;; esac
     f=$(realpath -s "$dir/clip-$(date +%Y%m%d-%H%M%S).$ext")
@@ -20,6 +20,43 @@
     cd / && ya emit cd "$HOME" # not the drive list yet: previewing the hovered drive remounts it mid-stop ("Job canceled")
     ${config.systemd.package}/bin/systemd-umount "$d" && ya emit cd /run/media/system || read -r _ # failed: keep the error on screen
   '';
+  cacheDir = "${config.users.users.${config.borealis.user}.home}/.cache/yazi";
+  # decoders yazi runs on whatever file is hovered (a hostile image/video/pdf/archive is one exploit away from running as
+  # the user): each runs in bwrap with no network, no namespaces shared, the whole fs read-only, $HOME, /persist, /tmp and
+  # /run/user (agent sockets, wayland) masked, only the preview cache writable and the absolute paths among its args
+  # (minus a JPG:-style prefix or [n] suffix) bound back read-only. <when> (shell test): sandbox only these calls
+  # (7zz/ouch also create and extract archives in the cwd for compress.yazi and the extract opener)
+  sandbox = name: real: when: pkgs.writeShellScriptBin name ''
+    set -u
+    ${when} || exec ${real} "$@"
+    a=(--ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run/user --tmpfs /persist --tmpfs "''${HOME:-/root}" --bind-try ${cacheDir} ${cacheDir})
+    for x in "$@"; do
+      case $x in [A-Za-z0-9]*:/*) x=/''${x#*:/} ;; esac
+      x=''${x%\[*\]}
+      case $x in ${cacheDir}/*) ;; /*) [ -e "$x" ] && a+=(--ro-bind "$x" "$x") ;; esac
+    done
+    exec ${pkgs.bubblewrap}/bin/bwrap "''${a[@]}" --unshare-all --unshare-user --disable-userns --die-with-parent --new-session --cap-drop ALL -- ${real} "$@"
+  '';
+  decoders = pkgs.symlinkJoin { name = "yazi-decoders"; paths = with pkgs; [
+    (sandbox "magick" (lib.getExe' imagemagick "magick") "true")
+    (sandbox "ffmpeg" (lib.getExe' ffmpeg-headless "ffmpeg") "true")
+    (sandbox "ffprobe" (lib.getExe' ffmpeg-headless "ffprobe") "true")
+    (sandbox "pdftoppm" (lib.getExe' poppler-utils "pdftoppm") "true")
+    (sandbox "resvg" (lib.getExe resvg) "true")
+    (sandbox "chafa" (lib.getExe chafa) "true")
+    (sandbox "7zz" (lib.getExe' _7zz "7zz") ''{ [ "''${1-}" = l ] || [[ " $* " == *" -so "* ]]; }'') # archive previews: l, x -so | l -si
+    (sandbox "ouch" (lib.getExe ouch) ''[ "''${1-}" = l ]'') # ouch.yazi previews: ouch l
+  ]; };
+  # the git and vcs-files plugins' git: nothing at all when the repo config names a program or pulls in another file
+  # (filter/diff drivers, core.sshCommand/pager/editor, include) or can't be read; no fetch of a partial clone's missing
+  # objects (runs remote.*.uploadpack). Submodules have a config of their own: callers pass --ignore-submodules=dirty
+  gitGuard = pkgs.writeShellScript "yazi-git" ''
+    PATH=${lib.makeBinPath [ pkgs.gitMinimal ]}
+    risky='^(filter|diff)\.|^core\.(fsmonitor|sshcommand|pager|editor|hookspath|askpass|gitproxy)$|^include(if)?\.'
+    r=$(git config --show-scope --get-regexp "$risky" 2>/dev/null); (( $? <= 1 )) || exit 1 # 1: no match
+    [[ $'\n'$r == *$'\n'@(local|worktree)$'\t'* ]] && { echo "repo config names a program" >&2; exit 1; }
+    GIT_NO_LAZY_FETCH=1 exec git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"
+  '';
 in {
   # remote file management over ssh: yazi's own sftp (no FUSE mount, no daemon), keys from the ssh agent
   options.borealis.yaziHosts = lib.mkOption {
@@ -31,7 +68,10 @@ in {
   config.programs.yazi = {
     enable = true;
     package = pkgs.yazi.override {
-      extraPackages = with pkgs; [ ouch _7zz zip zstd ]; # compress.yazi: 7zz, zip, zstd (tar, gzip, xz, bzip2 are on every host)
+      # the stock decoders swapped for sandboxed ones (ouch, 7zz among them: compress.yazi uses 7zz, zip, zstd; tar, gzip,
+      # xz, bzip2 are on every host)
+      optionalDeps = with pkgs; [ jq fd ripgrep fzf zoxide decoders ];
+      extraPackages = with pkgs; [ zip zstd ];
       # patches: no preview flicker while scrolling, a which-key popup that fits the width, synchronized sixel
       # redraws; every built-in border square
       yazi-unwrapped = pkgs.yazi-unwrapped.overrideAttrs (o: {
@@ -47,7 +87,16 @@ in {
       smart-enter = pkgs.yaziPlugins.smart-enter; # l/Enter: open a file or enter a dir
       smart-paste = pkgs.yaziPlugins.smart-paste; # p: into the hovered dir, else the cwd
       toggle-pane = pkgs.yaziPlugins.toggle-pane;
-      inherit (pkgs.yaziPlugins) chmod compress full-border git smart-filter vcs-files zoom;
+      inherit (pkgs.yaziPlugins) chmod compress full-border smart-filter zoom;
+      # both through gitGuard: a repo's own config can name programs
+      git = pkgs.runCommand "git.yazi" { } ''
+        cp -r ${pkgs.yaziPlugins.git} $out; chmod -R u+w $out
+        substituteInPlace $out/main.lua --replace-fail 'Command("git")' 'Command("${gitGuard}")' --replace-fail '"status",' '"status", "--ignore-submodules=dirty",'
+      '';
+      vcs-files = pkgs.runCommand "vcs-files.yazi" { } ''
+        cp -r ${pkgs.yaziPlugins.vcs-files} $out; chmod -R u+w $out
+        substituteInPlace $out/main.lua --replace-fail 'Command("git")' 'Command("${gitGuard}")' --replace-fail '"diff",' '"diff", "--ignore-submodules=dirty",'
+      '';
       visual-pivot = "${pkgs.yaziPlugins.chmod.src}/visual-pivot.yazi"; # unpackaged: same yazi-rs/plugins checkout as the rest
       # from yazi's tips: t t opens the hovered dir in a new tab; 1-9 switch tabs, creating missing ones
       smart-tab = pkgs.writeTextDir "main.lua" ''
@@ -76,7 +125,7 @@ in {
         scrolloff = 8;
       };
       preview = {
-        cache_dir = "${config.users.users.${config.borealis.user}.home}/.cache/yazi"; # default: $TMPDIR, lost every boot
+        cache_dir = cacheDir; # default: $TMPDIR, lost every boot
         image_delay = 0; # default: 30ms wait before each image preview
         image_filter = "nearest"; # cheapest downscale (default triangle): faster previews, rougher edges
         # previews scale to the pane up to this (default 600x900, so a maximized pane showed them small); cached at this size
@@ -84,7 +133,7 @@ in {
         max_height = 2560;
       };
       tasks.preload_workers = 4; # pre-render neighbors' previews (default 2)
-      opener.extract = [{ run = ''ouch d -y "$@"''; desc = "Extract here"; }];
+      opener.extract = [{ run = ''ouch d -y %s''; desc = "Extract here"; }];
       plugin.prepend_previewers = [{ mime = "application/{*zip,tar,bzip2,7z*,rar,xz,zstd,java-archive}"; run = "ouch"; }];
       # git.yazi: status signs in the file list, only in ~/Projects: git runs programs a repo's own .git/config names
       # (core.fsmonitor, clean filters) on a plain status, so a .git in an extracted archive or on a USB stick ran code
@@ -110,7 +159,7 @@ in {
       { on = [ "c" "a" "l" ]; run = "plugin compress -l"; desc = "Archive selected (level)"; }
       # usb drives (udev automount in desktop.nix, no udisks): M lists them, E unmounts the one hovered or entered
       { on = "M"; run = "cd /run/media/system"; desc = "USB drives"; }
-      { on = "E"; run = ''shell --block -- ${ejectUsb} "$0"''; desc = "Eject USB drive"; }
+      { on = "E"; run = ''shell --block -- ${ejectUsb} %h''; desc = "Eject USB drive"; }
       { on = "F"; run = "plugin smart-filter"; desc = "Smart filter"; }
       { on = [ "g" "v" ]; run = "plugin vcs-files"; desc = "Git changed files"; }
       { on = [ "g" "c" ]; run = "noop"; } # drop yazi's g c (~/.config: read-only store config here)

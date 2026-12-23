@@ -33,6 +33,32 @@ in {
     };
   };
 
+  # kernel self-protection: no slab merging, zeroed allocations, randomized kernel stack and page allocator, no debugfs
+  # (a host that needs debugfs appends debugfs=on: the last one wins). IOMMU on Intel too, strict (synchronous) TLB flushes
+  boot.kernelParams = [
+    "slab_nomerge" "init_on_alloc=1" "randomize_kstack_offset=on" "page_alloc.shuffle=1" "debugfs=off"
+    "intel_iommu=on" "iommu.strict=1"
+  ];
+  boot.lanzaboote.settings.editor = false; # no editing the kernel command line at the boot menu
+  services.hardware.bolt.enable = true; # thunderbolt devices need authorizing before they get DMA
+
+  # NTS-authenticated time (desktops have an RTC, so strict DoT can resolve the NTS names at boot; arm/headless keep
+  # timesyncd: no RTC there, and DoT certificate checks need the clock first)
+  services.chrony = {
+    enable = true;
+    enableNTS = true;
+    servers = [ "time.cloudflare.com" "nts.netnod.se" "ptbtime1.ptb.de" ];
+    makestep = { threshold = 1; limit = 3; }; # step a large boot offset instead of slewing for hours
+    # a dead RTC: skip the NTS certificates' validity check until the first clock update (else no NTS source ever syncs);
+    # the pinned address below still resolves while the wrong date breaks strict DoT. No plain NTP server as a last
+    # resort: authselectmode mix never selects one while no NTS source answers
+    extraConfig = "nocerttimecheck 1";
+  };
+  networking.hosts = lib.genAttrs [ "162.159.200.123" "162.159.200.1" ] (_: [ "time.cloudflare.com" ]);
+
+  # git (system gitconfig): no fsmonitor hooks, and no implicit bare repos (embedded bare repos can carry a hostile config)
+  programs.git.config = { core.fsmonitor = false; safe.bareRepository = "explicit"; };
+
   home-manager = {
     users.${user}.imports = [ ../home-manager/home.nix ];
     backupFileExtension = "backup2";
@@ -50,6 +76,7 @@ in {
     ];
     persistence."/persist" = {
       directories = [
+        { directory = "/var/lib/chrony"; user = toString config.ids.uids.chrony; group = toString config.ids.gids.chrony; mode = "0750"; } # drift, NTS cookies; by number: activation creates it before userborn adds the user
         "/var/lib/systemd/backlight"
         "/var/lib/systemd/rfkill" # wifi/bt soft block
         "/var/lib/systemd/timers" # persistent timer stamps

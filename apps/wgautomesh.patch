@@ -1,0 +1,761 @@
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,9 +1,10 @@
+-use std::collections::HashMap;
+-use std::net::{IpAddr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
+-use std::process::Command;
++use std::collections::{HashMap, HashSet};
++use std::io::BufRead;
++use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
++use std::process::{Command, Stdio};
+ use std::sync::Mutex;
+ use std::thread;
+-use std::time::Duration;
++use std::time::{Duration, Instant};
+ 
+ use anyhow::{anyhow, bail, Result};
+ use log::*;
+@@ -21,13 +22,19 @@ const TIMEOUT: Duration = Duration::from_secs(300);
+ /// Interval at which to gossip last_seen info
+ const GOSSIP_INTERVAL: Duration = Duration::from_secs(300);
+ 
+-const PERSIST_INTERVAL: Duration = Duration::from_secs(600);
+-
+ const LAN_BROADCAST_INTERVAL: Duration = Duration::from_secs(60);
+ 
+ const IGD_INTERVAL: Duration = Duration::from_secs(60);
+ const IGD_LEASE_DURATION: Duration = Duration::from_secs(300);
+ 
++/// A direct link counts while its handshake is younger than this: WireGuard makes a new one with the first packet
++/// after 120 s, on an idle link the next 30 s keepalive
++const DIRECT: u64 = 160;
++/// Hellos to a peer that hasn't answered, one per TRY_INTERVAL
++const HELLO_TRIES: u8 = 3;
++/// WireGuard can't forget an endpoint: this one keeps its packets on the host
++const PARKED: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9);
++
+ type Pubkey = String;
+ 
+ #[derive(Deserialize)]
+@@ -52,6 +59,11 @@ struct Config {
+     /// The list of peers we try to connect to
+     #[serde(default)]
+     peers: Vec<Peer>,
++
++    /// Third octet of the peers' relay addresses (10.77.0.N -> 10.77.1.N)
++    relay_octet: u8,
++    /// The hub's relay address (unset on the hub)
++    hub: Option<IpAddr>,
+ }
+ 
+ #[derive(Deserialize)]
+@@ -102,6 +114,59 @@ fn time() -> u64 {
+         .as_secs()
+ }
+ 
++fn expected(e: &str) -> bool {
++    e.contains("(os error 89)") || e.contains("(os error 126)")
++}
++
++fn is_lan(a: &SocketAddr) -> bool {
++    matches!(a.ip(), IpAddr::V4(v) if v.is_private())
++}
++
++/// Worth telling other networks about
++fn is_public(a: &SocketAddr) -> bool {
++    match a.ip() {
++        IpAddr::V4(v) => {
++            let o = v.octets();
++            let cgnat = o[0] == 100 && o[1] & 0xc0 == 64;
++            !(cgnat || o[0] >= 224 || v.is_private() || v.is_loopback() || v.is_link_local() || v.is_unspecified())
++        }
++        IpAddr::V6(v) => v.segments()[0] & 0xe000 == 0x2000,
++    }
++}
++
++/// The network we are on (hash of the default gateway's MAC and address) and our address there.
++/// 0 without a default route, None before the gateway's MAC is known
++fn read_net() -> Option<(u64, Option<IpAddr>)> {
++    let routes = std::fs::read_to_string("/proc/self/net/route").ok()?;
++    let default = routes
++        .lines()
++        .filter_map(|l| {
++            let f = l.split_whitespace().collect::<Vec<_>>();
++            if f.len() < 8 || f[1] != "00000000" || f[7] != "00000000" || f[2] == "00000000" {
++                return None;
++            }
++            let gw = Ipv4Addr::from(u32::from_str_radix(f[2], 16).ok()?.to_ne_bytes());
++            Some((f[6].parse::<u32>().ok()?, f[0], gw))
++        })
++        .min();
++    let Some((_, dev, gw)) = default else { return Some((0, None)) };
++    let arp = std::fs::read_to_string("/proc/self/net/arp").ok()?;
++    let gw_str = gw.to_string();
++    let mac = arp.lines().find_map(|l| {
++        let f = l.split_whitespace().collect::<Vec<_>>();
++        (f.len() == 6 && f[0] == gw_str && f[5] == dev && f[2] != "0x0").then(|| f[3])
++    });
++    // connect() on UDP sends nothing: it only picks the source address
++    let s = UdpSocket::bind("0.0.0.0:0").ok()?;
++    s.connect((gw, 9)).ok()?;
++    let Some(mac) = mac else {
++        let _ = s.send(&[]); // makes the kernel look it up, whatever else uses this gateway
++        return None;
++    };
++    let id = fasthash(format!("{} {}", mac, gw).as_bytes());
++    Some((id.max(1), Some(s.local_addr().ok()?.ip())))
++}
++
+ fn fasthash(data: &[u8]) -> u64 {
+     use xxhash_rust::xxh3::Xxh3;
+ 
+@@ -115,7 +180,7 @@ fn kdf(secret: &str) -> xsalsa20poly1305::Key {
+     hash.as_bytes().clone().into()
+ }
+ 
+-fn wg_dump(config: &Config) -> Result<(Pubkey, u16, Vec<(Pubkey, Option<SocketAddr>, u64)>)> {
++fn wg_dump(config: &Config) -> Result<(Pubkey, u16, Vec<(Pubkey, Option<SocketAddr>, u64, bool)>)> {
+     let output = Command::new("wg")
+         .args(["show", &config.interface, "dump"])
+         .output()?;
+@@ -134,13 +199,14 @@ fn wg_dump(config: &Config) -> Result<(Pubkey, u16, Vec<(Pubkey, Option<SocketAd
+     let peers = lines
+         .filter_map(|line| {
+             let fields = line.split('\t').collect::<Vec<_>>();
+-            if fields.len() < 5 {
++            if fields.len() < 8 {
+                 None
+             } else {
+                 Some((
+                     fields[0].to_string(),
+                     fields[2].parse::<SocketAddr>().ok(),
+                     fields[4].parse::<u64>().unwrap(),
++                    fields[7] == "30",
+                 ))
+             }
+         })
+@@ -167,6 +233,10 @@ struct PeerInfo {
+     // Info retrieved from wireguard
+     endpoint: Option<SocketAddr>,
+     last_seen: u64,
++    /// Keepalive already at its connected value
++    steady: bool,
++    /// Pointed at a new endpoint then, and nothing has come back through it yet
++    trying: Option<u64>,
+     // Info received by LAN broadcast
+     lan_endpoint: Option<(SocketAddr, u64)>,
+ }
+@@ -184,6 +254,12 @@ enum Gossip {
+         pubkey: Pubkey,
+         listen_port: u16,
+     },
++    /// Over the relay: the network we are on (0: not known yet) and our WireGuard address there
++    Lan {
++        net: u64,
++        endpoint: Option<SocketAddr>,
++        reply: bool,
++    },
+ }
+ 
+ impl Daemon {
+@@ -203,6 +279,12 @@ impl Daemon {
+             state: Mutex::new(State {
+                 peers: HashMap::new(),
+                 gossip: HashMap::new(),
++                net: 0,
++                addr: None,
++                lan: HashMap::new(),
++                routes: HashSet::new(),
++                tries: HashMap::new(),
++                synced: false,
+             }),
+         })
+     }
+@@ -212,22 +294,20 @@ impl Daemon {
+             error!("Error while initializing Wireguard configuration: {}", e);
+         }
+ 
+-        if let Err(e) = self.load_persisted_data() {
+-            warn!("Error while loading/reannouncing persisted data: {}", e);
+-        }
+-
+         let request = self.make_packet(&Gossip::Request)?;
+         for peer in self.config.peers.iter() {
+             let addr = SocketAddr::new(peer.address, self.config.gossip_port);
+             if let Err(e) = self.socket.send_to(&request, addr) {
+-                error!("Error sending initial request to {}: {}", addr, e);
++                if !expected(&e.to_string()) {
++                    error!("Error sending initial request to {}: {}", addr, e);
++                }
+             }
+         }
+ 
+         thread::scope(|s| {
+             s.spawn(|| self.wg_loop());
+             s.spawn(|| self.recv_loop());
+-            s.spawn(|| self.persist_loop());
++            s.spawn(|| self.net_loop());
+             s.spawn(|| self.lan_broadcast_loop());
+             s.spawn(|| self.igd_loop());
+         });
+@@ -236,19 +316,17 @@ impl Daemon {
+ 
+     fn initialize(&self) -> Result<()> {
+         let mut state = self.state.lock().unwrap();
++        state.read_routes(self)?;
+         state.read_wg_peers(self)?;
+-        state.setup_wg_peers(self, 0)?;
+-        Ok(())
+-    }
+-
+-    fn load_persisted_data(&self) -> Result<()> {
+-        if let Some(file) = &self.config.persist_file {
+-            let mut state = self.state.lock().unwrap();
+-            let persisted: HashMap<_, _> = bincode::deserialize(&std::fs::read(file)?)?;
+-            for (pubkey, addrs) in persisted.into_iter() {
+-                state.handle_announce(self, pubkey, addrs)?;
+-            }
++        state.load_lan(self);
++        // our links' endpoints are from this network (a restart) or unset (a boot): nothing to park
++        if let Some((id, addr)) = read_net() {
++            state.net = id;
++            state.addr = addr;
++            state.try_known(self)?;
+         }
++        state.start_hello(self);
++        state.setup_wg_peers(self, 0)?;
+         Ok(())
+     }
+ 
+@@ -256,18 +334,67 @@ impl Daemon {
+         let mut i = 0;
+         loop {
+             if let Err(e) = self.wg_loop_iter(i) {
+-                error!("Wireguard configuration loop error: {}", e);
++                if !expected(&e.to_string()) {
++                    error!("Wireguard configuration loop error: {}", e);
++                }
+             }
+             i = i + 1;
++            let (wall, awake) = (time(), Instant::now());
+             std::thread::sleep(TRY_INTERVAL);
++            // slept through a suspend: peers may have moved without us hearing
++            if time() > wall + awake.elapsed().as_secs() + 5 {
++                self.state.lock().unwrap().reset_hello(self);
++            }
+         }
+     }
+ 
++    /// Follows default route changes: a new network is acted on at once
++    fn net_loop(&self) {
++        let e = match Command::new("ip")
++            .args(["-4", "monitor", "address", "route"])
++            .stdout(Stdio::piped())
++            .spawn()
++        {
++            Ok(mut child) => {
++                for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
++                    let Ok(line) = line else { break };
++                    let mut state = self.state.lock().unwrap();
++                    let gone = line.strip_prefix("Deleted ");
++                    let route = gone.unwrap_or(&line).starts_with("default ");
++                    // the kernel drops a dead link's routes silently, but not its address
++                    if route || gone.is_some_and(|g| g.contains(" inet ")) {
++                        if let Err(e) = state.refresh_net(self, gone.is_some()) {
++                            error!("Network change error: {}", e);
++                        }
++                        // the hello itself makes the kernel look up the gateway's MAC
++                        if state.net == 0 {
++                            state.start_hello(self);
++                        }
++                    } else if let Some(gone) = gone {
++                        if gone.contains(" table 77") {
++                            // networkd dropped it: the next pass puts it back
++                            if let Some(Ok(ip)) = gone.split(' ').next().map(str::parse) {
++                                state.routes.remove(&ip);
++                            }
++                        }
++                    }
++                }
++                "ended".to_string()
++            }
++            Err(e) => e.to_string(),
++        };
++        error!("ip monitor: {}", e);
++        std::process::exit(1); // systemd restarts us
++    }
++
+     fn wg_loop_iter(&self, i: usize) -> Result<()> {
+         let mut state = self.state.lock().unwrap();
+ 
+         // 1. Update local peers info of peers
+         state.read_wg_peers(self)?;
++        state.refresh_net(self, false)?;
++        state.update_links(self)?;
++        state.hello(self);
+ 
+         // 2. Send gossip for peers where there is a big update
+         let announces = state
+@@ -275,7 +402,8 @@ impl Daemon {
+             .iter()
+             .filter_map(|(pk, info)| info.endpoint.map(|ip| (pk, ip, info.last_seen)))
+             .filter(|(pk, ip, last_seen)| {
+-                state
++                is_public(ip)
++                    && state
+                     .gossip
+                     .get(pk.as_str())
+                     .unwrap_or(&vec![])
+@@ -297,9 +425,9 @@ impl Daemon {
+ 
+     fn recv_loop(&self) -> ! {
+         loop {
++            // one bad packet must not hold up the rest (or fill the log)
+             if let Err(e) = self.recv_loop_iter() {
+-                error!("Receive loop error: {}", e);
+-                std::thread::sleep(Duration::from_secs(10));
++                debug!("Receive loop error: {}", e);
+             }
+         }
+     }
+@@ -331,11 +459,17 @@ impl Daemon {
+                     }
+                 }
+             }
++            Gossip::Lan {
++                net,
++                endpoint,
++                reply,
++            } => state.handle_lan(self, from, net, endpoint, reply)?,
+             Gossip::Ping => {
++                state.arrived(self, from.ip())?;
+                 let packet = self.make_packet(&Gossip::Pong)?;
+                 self.socket.send_to(&packet, from)?;
+             }
+-            Gossip::Pong => (),
++            Gossip::Pong => state.arrived(self, from.ip())?,
+         }
+         Ok(())
+     }
+@@ -347,7 +481,14 @@ impl Daemon {
+         };
+ 
+         let mut buf = vec![0u8; 1500];
+-        let (amt, src) = self.socket.recv_from(&mut buf)?;
++        let (amt, src) = match self.socket.recv_from(&mut buf) {
++            Ok(r) => r,
++            Err(e) => {
++                error!("Socket error: {}", e);
++                std::thread::sleep(Duration::from_secs(10));
++                return Err(e.into());
++            }
++        };
+ 
+         if amt < NONCE_SIZE {
+             bail!("invalid packet");
+@@ -363,23 +504,6 @@ impl Daemon {
+         Ok((src, gossip))
+     }
+ 
+-    fn persist_loop(&self) {
+-        if let Some(file) = &self.config.persist_file {
+-            loop {
+-                if let Err(e) = self.persist_state(file) {
+-                    error!("Could not write persistent state to disk: {}", e);
+-                }
+-                std::thread::sleep(PERSIST_INTERVAL);
+-            }
+-        }
+-    }
+-
+-    fn persist_state(&self, file: &str) -> Result<()> {
+-        let data = bincode::serialize(&self.state.lock().unwrap().gossip)?;
+-        std::fs::write(file, &data)?;
+-        Ok(())
+-    }
+-
+     fn lan_broadcast_loop(&self) {
+         if self.config.lan_discovery {
+             loop {
+@@ -449,6 +573,24 @@ impl Daemon {
+         Ok(())
+     }
+ 
++    fn relay(&self, address: IpAddr) -> IpAddr {
++        match address {
++            IpAddr::V4(v) => {
++                let [a, b, _, d] = v.octets();
++                IpAddr::from([a, b, self.config.relay_octet, d])
++            }
++            v6 => v6,
++        }
++    }
++
++    fn wg_set(&self, pubkey: &str, args: &[&str]) -> Result<()> {
++        Command::new("wg")
++            .args(["set", &self.config.interface, "peer", pubkey])
++            .args(args)
++            .output()?;
++        Ok(())
++    }
++
+     fn make_packet(&self, gossip: &Gossip) -> Result<Vec<u8>> {
+         use xsalsa20poly1305::{
+             aead::{Aead, KeyInit, OsRng},
+@@ -470,9 +612,240 @@ impl Daemon {
+ struct State {
+     peers: HashMap<Pubkey, PeerInfo>,
+     gossip: HashMap<Pubkey, Vec<(SocketAddr, u64)>>,
++    /// The network we are on (0: none, or its gateway not resolved yet) and our address there
++    net: u64,
++    addr: Option<IpAddr>,
++    /// Where each peer last had a working LAN link: network, endpoint
++    lan: HashMap<Pubkey, (u64, SocketAddr)>,
++    /// Relay addresses routed over the direct link (table 77)
++    routes: HashSet<IpAddr>,
++    /// Hellos left for peers that haven't answered since the last network change
++    tries: HashMap<Pubkey, u8>,
++    /// The hub answered since then: the relay works
++    synced: bool,
++}
++
++impl PeerInfo {
++    fn direct(&self) -> bool {
++        matches!(self.endpoint, Some(e) if e != PARKED) && self.trying.is_none() && time() < self.last_seen + DIRECT
++    }
+ }
+ 
+ impl State {
++    fn load_lan(&mut self, daemon: &Daemon) {
++        if let Some(data) = daemon.config.persist_file.as_ref().and_then(|f| std::fs::read(f).ok()) {
++            self.lan = bincode::deserialize(&data).unwrap_or_default();
++        }
++    }
++
++    fn read_routes(&mut self, daemon: &Daemon) -> Result<()> {
++        let out = Command::new("ip")
++            .args(["-4", "route", "show", "table", "77", "dev", &daemon.config.interface])
++            .output()?;
++        self.routes = String::from_utf8_lossy(&out.stdout)
++            .lines()
++            .filter_map(|l| l.split(' ').next()?.parse().ok())
++            .collect();
++        Ok(())
++    }
++
++    /// Relay address over the direct link, or back through the hub
++    fn set_route(&mut self, daemon: &Daemon, gossip_ip: IpAddr, direct: bool) -> Result<()> {
++        let relay = daemon.relay(gossip_ip);
++        if self.routes.contains(&relay) == direct {
++            return Ok(());
++        }
++        let mut ip = Command::new("ip");
++        ip.args(["route", if direct { "replace" } else { "del" }, &format!("{}/32", relay)])
++            .args(["dev", &daemon.config.interface, "table", "77"]);
++        if direct {
++            // from our relay address: connections outlive a move to the relay and back
++            if let Some(us) = daemon.config.peers.iter().find(|p| p.pubkey == daemon.our_pubkey) {
++                ip.args(["src", &daemon.relay(us.address).to_string()]);
++            }
++            if ip.output()?.status.success() {
++                self.routes.insert(relay);
++            }
++        } else {
++            ip.output()?;
++            self.routes.remove(&relay);
++        }
++        Ok(())
++    }
++
++    /// Routes follow the links; remember where LAN links work, for when the hub is down
++    fn update_links(&mut self, daemon: &Daemon) -> Result<()> {
++        let peers = self.peers.iter().map(|(pk, i)| (pk.clone(), i.gossip_ip, i.endpoint, i.direct()));
++        let mut changed = false;
++        for (pk, ip, endpoint, direct) in peers.collect::<Vec<_>>() {
++            self.set_route(daemon, ip, direct)?;
++            if let Some(e) = endpoint.filter(|e| direct && self.net != 0 && is_lan(e)) {
++                changed |= self.lan.insert(pk, (self.net, e)) != Some((self.net, e));
++            }
++        }
++        if let Some(file) = daemon.config.persist_file.as_ref().filter(|_| changed) {
++            if let Err(e) = std::fs::write(file, bincode::serialize(&self.lan)?) {
++                error!("Could not write {}: {}", file, e);
++            }
++        }
++        Ok(())
++    }
++
++    /// A ping or pong came in: over the direct link that means it works both ways
++    fn arrived(&mut self, daemon: &Daemon, from: IpAddr) -> Result<()> {
++        if let Some(info) = self.peers.values_mut().find(|i| i.gossip_ip == from) {
++            info.trying = None;
++            self.set_route(daemon, from, true)?;
++        }
++        Ok(())
++    }
++
++    fn refresh_net(&mut self, daemon: &Daemon, left: bool) -> Result<()> {
++        let (id, addr) = match read_net() {
++            Some(n) => n,
++            None if left => (0, None),
++            None => return Ok(()), // gateway not resolved yet
++        };
++        let moved = std::mem::replace(&mut self.addr, addr) != addr;
++        if id == self.net {
++            // same network, other address (cable to Wi-Fi): packets from it move the peers' endpoints over
++            if moved && id != 0 {
++                self.start_hello(daemon);
++            }
++            return Ok(());
++        }
++        info!("Network {:x} -> {:x}", self.net, id);
++        self.net = id;
++        self.read_wg_peers(daemon)?;
++        // before anything else: nothing may chase the old network's addresses on this one
++        for pk in self.peers.keys().cloned().collect::<Vec<_>>() {
++            self.park(daemon, &pk)?;
++        }
++        if id != 0 {
++            self.try_known(daemon)?;
++            self.start_hello(daemon);
++        }
++        Ok(())
++    }
++
++    /// Forget a peer's LAN endpoint and send its traffic through the hub
++    fn park(&mut self, daemon: &Daemon, pk: &str) -> Result<()> {
++        let Some(info) = self.peers.get_mut(pk) else { return Ok(()) };
++        if !matches!(info.endpoint, Some(e) if is_lan(&e)) {
++            return Ok(());
++        }
++        info.endpoint = Some(PARKED);
++        let ip = info.gossip_ip;
++        daemon.wg_set(pk, &["endpoint", &PARKED.to_string(), "persistent-keepalive", "0"])?;
++        self.set_route(daemon, ip, false)
++    }
++
++    /// Links that worked on this network before, without waiting for the relay
++    fn try_known(&mut self, daemon: &Daemon) -> Result<()> {
++        let known = self.lan.iter().filter(|(_, (net, _))| *net == self.net);
++        for (pk, e) in known.map(|(pk, (_, e))| (pk.clone(), *e)).collect::<Vec<_>>() {
++            self.try_lan(daemon, &pk, e)?;
++        }
++        Ok(())
++    }
++
++    /// Point WireGuard at a peer on our network: only the real one can answer the handshake
++    fn try_lan(&mut self, daemon: &Daemon, pk: &str, endpoint: SocketAddr) -> Result<()> {
++        let Some(info) = self.peers.get_mut(pk) else { return Ok(()) };
++        // an endpoint inside the mesh would send the tunnel into itself
++        let inside = matches!((endpoint.ip(), info.gossip_ip), (IpAddr::V4(e), IpAddr::V4(g)) if e.octets()[..2] == g.octets()[..2]);
++        if !is_lan(&endpoint) || inside || (info.direct() && info.endpoint == Some(endpoint)) {
++            return Ok(());
++        }
++        info!("Trying {} at {}", pk, endpoint);
++        info.endpoint = Some(endpoint);
++        info.trying = Some(time());
++        let ip = info.gossip_ip;
++        let addr = SocketAddr::new(ip, daemon.config.gossip_port);
++        self.set_route(daemon, ip, false)?; // the relay until something comes back
++        daemon.wg_set(pk, &["endpoint", &endpoint.to_string(), "persistent-keepalive", "10"])?;
++        if let Err(e) = daemon.socket.send_to(&daemon.make_packet(&Gossip::Ping)?, addr) {
++            debug!("Ping to {}: {}", addr, e); // the keepalive starts the handshake too
++        }
++        Ok(())
++    }
++
++    fn reset_hello(&mut self, daemon: &Daemon) {
++        self.synced = daemon.config.hub.is_none();
++        self.tries = self.peers.keys().map(|pk| (pk.clone(), HELLO_TRIES)).collect();
++    }
++
++    fn start_hello(&mut self, daemon: &Daemon) {
++        self.reset_hello(daemon);
++        self.hello(daemon);
++    }
++
++    /// The hub first, until it answers: then the relay works, and everyone else hears it
++    fn hello(&mut self, daemon: &Daemon) {
++        if let Some(hub) = daemon.config.hub.filter(|_| !self.synced) {
++            return self.send_lan(daemon, hub, false);
++        }
++        for (pk, n) in std::mem::take(&mut self.tries) {
++            if let Some(info) = self.peers.get(&pk) {
++                self.send_lan(daemon, daemon.relay(info.gossip_ip), false);
++                if n > 1 {
++                    self.tries.insert(pk, n - 1);
++                }
++            }
++        }
++    }
++
++    fn send_lan(&self, daemon: &Daemon, to: IpAddr, reply: bool) {
++        let sent = daemon
++            .make_packet(&Gossip::Lan {
++                net: self.net,
++                endpoint: self.addr.map(|a| SocketAddr::new(a, daemon.listen_port)),
++                reply,
++            })
++            .and_then(|p| Ok(daemon.socket.send_to(&p, (to, daemon.config.gossip_port))?));
++        if let Err(e) = sent {
++            debug!("Hello to {}: {}", to, e); // relay not up yet: tried again
++        }
++    }
++
++    /// The sender is known by its source address, pinned by WireGuard: a host can only speak for itself
++    fn handle_lan(
++        &mut self,
++        daemon: &Daemon,
++        from: SocketAddr,
++        net: u64,
++        endpoint: Option<SocketAddr>,
++        reply: bool,
++    ) -> Result<()> {
++        let from = from.ip();
++        let sender = self
++            .peers
++            .iter()
++            .find(|(_, i)| i.gossip_ip == from || daemon.relay(i.gossip_ip) == from);
++        let Some((pk, ip)) = sender.map(|(pk, i)| (pk.clone(), i.gossip_ip)) else {
++            return Ok(());
++        };
++        self.refresh_net(daemon, false)?;
++        self.read_wg_peers(daemon)?;
++        self.tries.remove(&pk);
++        if net != 0 && net == self.net {
++            if let Some(e) = endpoint {
++                self.try_lan(daemon, &pk, e)?;
++            }
++        } else if !reply || (net != 0 && self.net != 0) {
++            // it left our network: our side of the direct link is dead too
++            self.park(daemon, &pk)?;
++        }
++        if !reply {
++            self.send_lan(daemon, daemon.relay(ip), true);
++        }
++        if !self.synced && daemon.config.hub == Some(daemon.relay(ip)) {
++            self.synced = true;
++            self.hello(daemon);
++        }
++        Ok(())
++    }
++
+     fn send_gossip(&self, daemon: &Daemon, gossip: Gossip) -> Result<()> {
+         let packet = daemon.make_packet(&gossip)?;
+ 
+@@ -481,7 +854,10 @@ impl State {
+         let mut peer_vec = self
+             .peers
+             .iter()
+-            .filter(|(_, info)| now < info.last_seen + TIMEOUT.as_secs() && info.endpoint.is_some())
++            .filter(|(_, info)| {
++                now < info.last_seen + TIMEOUT.as_secs()
++                    && matches!(info.endpoint, Some(e) if e != PARKED)
++            })
+             .map(|(_, info)| (info.gossip_ip, info.gossip_prio))
+             .collect::<Vec<_>>();
+         peer_vec.sort_by_key(|(_, prio)| *prio);
+@@ -501,6 +877,13 @@ impl State {
+         pubkey: Pubkey,
+         mut endpoints: Vec<(SocketAddr, u64)>,
+     ) -> Result<()> {
++        // LAN addresses mean nothing on another network: those go in Gossip::Lan
++        // Any host can send these: only our peers, and no time that would outrank every real one for good
++        let now = time();
++        endpoints.retain(|(a, t)| is_public(a) && *t <= now + TIMEOUT.as_secs());
++        if endpoints.is_empty() || !daemon.config.peers.iter().any(|p| p.pubkey == pubkey) {
++            return Ok(());
++        }
+         let propagate = {
+             match self.gossip.get_mut(&pubkey) {
+                 Some(existing) => {
+@@ -549,11 +932,16 @@ impl State {
+             peer.endpoint = None;
+         }
+ 
+-        for (pk, endpoint, last_seen) in wg_peers {
++        let now = time();
++        for (pk, endpoint, last_seen, steady) in wg_peers {
++            // a handshake from the future (the clock was set back) would look fresh until then
++            let last_seen = if last_seen > now { 0 } else { last_seen };
+             match self.peers.get_mut(&pk) {
+                 Some(i) => {
+                     i.endpoint = endpoint;
+                     i.last_seen = last_seen;
++                    i.steady = steady;
++                    i.trying = i.trying.filter(|t| last_seen <= *t);
+                 }
+                 None => {
+                     let gossip_ip = match daemon.config.peers.iter().find(|x| x.pubkey == pk) {
+@@ -569,6 +957,8 @@ impl State {
+                             gossip_prio,
+                             gossip_ip,
+                             last_seen,
++                            steady,
++                            trying: None,
+                         },
+                     );
+                 }
+@@ -581,8 +971,8 @@ impl State {
+     fn setup_wg_peers(&mut self, daemon: &Daemon, i: usize) -> Result<()> {
+         let now = time();
+         for peer_cfg in daemon.config.peers.iter() {
+-            // Skip ourself
+-            if peer_cfg.pubkey == daemon.our_pubkey {
++            // Skip ourself, and peers networkd left out (no preshared key file): wg set would add them without one
++            if peer_cfg.pubkey == daemon.our_pubkey || !self.peers.contains_key(&peer_cfg.pubkey) {
+                 continue;
+             }
+ 
+@@ -601,7 +991,10 @@ impl State {
+ 
+                 // if peer is connected and endpoint is the correct one,
+                 // set higher keepalive and then skip reconfiguring it
+-                if !bad_endpoint && now < peer.last_seen + TIMEOUT.as_secs() {
++                if !bad_endpoint && peer.endpoint != Some(PARKED) && now < peer.last_seen + TIMEOUT.as_secs() {
++                    if peer.steady {
++                        continue;
++                    }
+                     Command::new("wg")
+                         .args([
+                             "set",
+@@ -616,6 +1009,11 @@ impl State {
+                 }
+             }
+ 
++            // on our LAN as far as we know: keep trying there
++            if matches!(self.lan.get(&peer_cfg.pubkey), Some((net, _)) if *net == self.net) {
++                continue;
++            }
++
+             // For disconnected peers, cycle through the endpoint addresses that we know of
+             let lan_endpoint = self
+                 .peers
+@@ -670,7 +1068,7 @@ impl State {
+                         "persistent-keepalive",
+                         "10",
+                         "allowed-ips",
+-                        &format!("{}/32", peer_cfg.address),
++                        &format!("{}/32,{}/32", peer_cfg.address, daemon.relay(peer_cfg.address)),
+                     ])
+                     .output()?;
+                 let packet = daemon.make_packet(&Gossip::Ping)?;
+@@ -678,18 +1076,6 @@ impl State {
+                     &packet,
+                     SocketAddr::new(peer_cfg.address, daemon.config.gossip_port),
+                 )?;
+-            } else {
+-                info!("Configure {} with no known endpoint", peer_cfg.pubkey);
+-                Command::new("wg")
+-                    .args([
+-                        "set",
+-                        &daemon.config.interface,
+-                        "peer",
+-                        &peer_cfg.pubkey,
+-                        "allowed-ips",
+-                        &format!("{}/32", peer_cfg.address),
+-                    ])
+-                    .output()?;
+             }
+         }
+ 

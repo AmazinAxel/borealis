@@ -11,8 +11,10 @@
   job = "sh -c '\"$@\" || : > \"$0\"' $fail/$h"; # nde: one parallel step; a failure leaves $fail/<host>
   copy = if remote then "ssh ${ssh} env \"NIX_SSHOPTS='-i /home/${user}/.ssh/id_deploy -o IdentitiesOnly=yes'\" nix copy -s --to \"ssh://${user}@$h?compress=true\""
     else "nix copy -s --to \"ssh://${user}@$h?compress=true\""; # same master as the activation ssh (ssh_config below)
-  # nde, as root: set the profile, switch in a transient unit (survives a dropped ssh), gc. Low weights so a busy host's players don't lag
-  activate = sys: "nix-env -p /nix/var/nix/profiles/system --set ${sys} && systemd-run --collect --pipe --quiet --service-type=exec --unit=nixos-switch -p CPUWeight=20 -p IOWeight=20 -E LOCALE_ARCHIVE -E NIXOS_INSTALL_BOOTLOADER ${sys}/bin/switch-to-configuration $act && /etc/deploy-gc$rb";
+  # nde, as root: set the profile, switch in a transient unit (survives a dropped ssh), gc. Low weights so a busy host's players don't lag.
+  # ${pending} exists until all of it worked: a failed or cut-off activation is redone by the next nde, not "unchanged"
+  pending = "/nix/var/nix/nde-pending";
+  activate = sys: "touch ${pending} && nix-env -p /nix/var/nix/profiles/system --set ${sys} && systemd-run --collect --pipe --quiet --service-type=exec --unit=nixos-switch -p CPUWeight=20 -p IOWeight=20 -E LOCALE_ARCHIVE -E NIXOS_INSTALL_BOOTLOADER ${sys}/bin/switch-to-configuration $act && rm ${pending} && /etc/deploy-gc$rb";
 in {
   # environment.shellAliases as autoloaded functions instead of an alias call per shell start (~4ms)
   imports = [ ({ config, lib, ... }: let
@@ -244,13 +246,13 @@ in {
           set -l pids # this deploy's jobs: a bare wait would also wait on the shell's other background jobs
           set -l i 0
           set -l cps # each target's system profile and running system, all in parallel over the open masters
-          for h in $others; ssh -o BatchMode=yes ${user}@$h "readlink -f /nix/var/nix/profiles/system /run/current-system" </dev/null >$fail/.cur-$h 2>/dev/null &; set -a cps $last_pid; end
+          for h in $others; ssh -o BatchMode=yes ${user}@$h "readlink -f /nix/var/nix/profiles/system /run/current-system; readlink -e ${pending}" </dev/null >$fail/.cur-$h 2>/dev/null &; set -a cps $last_pid; end
           set -q cps[1]; and wait $cps
           for h in $hosts
             set i (math $i + 1)
-            # already its system (profile, and running too unless a boot deploy without reboot): no copy, activation or reboot
-            set -l cur; if test $h = ${host}; set cur (readlink -f /nix/var/nix/profiles/system /run/current-system); else; set cur (cat $fail/.cur-$h 2>/dev/null); end
-            if test "$cur[1]" = $syss[$i]; and begin; test "$cur[2]" = $syss[$i]; or test $acts[$i] = boot -a -z "$rbs[$i]"; end
+            # already its system (profile, and running too unless a boot deploy without reboot; no activation pending): no copy, activation or reboot
+            set -l cur; if test $h = ${host}; set cur (readlink -f /nix/var/nix/profiles/system /run/current-system; readlink -e ${pending}); else; set cur (cat $fail/.cur-$h 2>/dev/null); end
+            if test "$cur[1]" = $syss[$i]; and not set -q cur[3]; and begin; test "$cur[2]" = $syss[$i]; or test $acts[$i] = boot -a -z "$rbs[$i]"; end
               true >$fail/.same-$h; echo "$h: unchanged, skipped" >&2; continue
             end
             if test $h = ${host}

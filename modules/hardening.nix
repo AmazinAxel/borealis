@@ -3,13 +3,14 @@
   unused = [
     "dccp" "sctp" "rds" "tipc" "n-hdlc" "ax25" "netrom" "x25" "rose" "decnet" "econet" "ieee802154_socket" "ipx"
     "appletalk" "psnap" "p8023" "p8022" "can" "atm" "rxrpc" "kcm" "smc" "phonet" "llc2"
+    "af_key" "algif_rng" "nfc" # any user's socket() loads them too; IPsec tools use netlink
     "l2tp_ip" "l2tp_ip6" # L2TPv3 over bare IP: any user's socket(AF_INET, SOCK_DGRAM, 115) loads it (L2TP VPNs use UDP)
     "cramfs" "freevxfs" "jffs2" "hfs" "hfsplus" "udf"
     "firewire-core" "firewire-ohci" "firewire-sbp2"
   ];
 in {
   # Every host: hardening that costs nothing and breaks no desktop use. Servers add more in headless.nix.
-  # Left out on purpose: the hardened kernel, init_on_alloc/free and hardened malloc (slower), lockdown (blocks
+  # Left out on purpose: the hardened kernel, init_on_free and hardened malloc (slower; desktop.nix adds init_on_alloc), lockdown (blocks
   # unsigned modules, NixOS modules are unsigned) and modules_disabled (breaks on-demand nftables/veth/tun modules).
   boot = {
     extraModprobeConfig = lib.concatMapStrings (m: "install ${m} ${pkgs.coreutils}/bin/false\n") unused;
@@ -31,8 +32,7 @@ in {
       "net.ipv4.conf.default.secure_redirects" = 0;
       "net.ipv4.conf.all.send_redirects" = 0;
       "net.ipv4.conf.default.send_redirects" = 0;
-      "net.ipv6.conf.all.accept_redirects" = 0;
-      "net.ipv6.conf.default.accept_redirects" = 0;
+      "net.ipv6.conf.*.accept_redirects" = 0; # IPv6 ignores "all", and "default" misses interfaces that already exist
       "net.ipv4.tcp_rfc1337" = 1;
       "kernel.kexec_load_disabled" = 1;
       "net.core.bpf_jit_harden" = 2;
@@ -40,7 +40,8 @@ in {
       "net.ipv4.conf.default.rp_filter" = 2;
       "net.ipv4.icmp_echo_ignore_broadcasts" = 1;
       "vm.unprivileged_userfaultfd" = 0;
-      "kernel.perf_event_paranoid" = 2;
+      "kernel.perf_event_paranoid" = 2; # headless.nix: 3
+      "kernel.yama.ptrace_scope" = 1; # only ancestors can ptrace (no same-uid process memory reads); headless.nix: 2
     };
   };
 
@@ -59,8 +60,10 @@ in {
   security.pam.loginLimits = [{ domain = "*"; item = "core"; type = "hard"; value = "0"; }];
 
   nix.settings = { allowed-users = lib.mkDefault [ "@wheel" ]; trusted-users = [ "root" ]; require-sigs = true; sandbox = true; };
-  security.pam.services.su.requireWheel = true;
+  security.pam.services = lib.genAttrs [ "su" "su-l" ] (_: { requireWheel = true; }); # su-l: `su -`
 
+  # keys only from users.users.<name>.openssh.authorizedKeys (/etc/ssh/authorized_keys.d), never ~/.ssh/authorized_keys
+  services.openssh.authorizedKeysInHomedir = lib.mkDefault false;
   services.openssh.settings = lib.mapAttrs (_: lib.mkDefault) {
     PasswordAuthentication = false; # key auth only
     KbdInteractiveAuthentication = false;
@@ -73,6 +76,7 @@ in {
     AllowStreamLocalForwarding = false;
     X11Forwarding = false;
     PermitUserEnvironment = false;
+    PermitUserRC = false; # no ~/.ssh/rc run at login
     ClientAliveInterval = 300;
     ClientAliveCountMax = 2;
     MaxSessions = 20; # nde/nsp multiplex over one ControlMaster

@@ -45,7 +45,14 @@ in {
     }) // {
       persist-passwd = {
         unitConfig.RequiresMountsFor = [ "/var/lib/nixos" ];
-        serviceConfig.Type = "oneshot";
+        serviceConfig = { # only reads /etc and writes /var/lib/nixos
+          Type = "oneshot"; ProtectSystem = "strict"; ReadWritePaths = [ "/var/lib/nixos" ]; ProtectHome = true;
+          PrivateTmp = true; PrivateDevices = true; PrivateNetwork = true; NoNewPrivileges = true; RestrictAddressFamilies = [ "AF_UNIX" ];
+          ProtectKernelTunables = true; ProtectKernelModules = true; ProtectKernelLogs = true; ProtectControlGroups = true; ProtectClock = true;
+          ProtectHostname = true; RestrictNamespaces = true; RestrictRealtime = true; RestrictSUIDSGID = true; LockPersonality = true;
+          MemoryDenyWriteExecute = true; SystemCallArchitectures = "native"; SystemCallFilter = [ "@system-service" ];
+          CapabilityBoundingSet = [ "CAP_DAC_OVERRIDE" "CAP_CHOWN" "CAP_FOWNER" ]; # cp -p of shadow (mode 0000)
+        };
         script = ''
           for f in passwd group shadow; do
             [ -f /etc/$f ] && [ ! -L /etc/$f ] || continue # still the symlink: nothing to keep
@@ -57,8 +64,9 @@ in {
     };
 
     # fresh tmpfs home has no nix profile dir, so home-manager activation fails at boot ("Could not find suitable profile directory")
-    systemd.tmpfiles.rules = let home = config.users.users.${user}.home; in
-      map (d: "d ${home}/${d} 0755 ${user} ${config.users.users.${user}.group} -") [ ".local" ".local/share" ".local/state" ".local/state/nix" ".local/state/nix/profiles" ];
+    # /root takes the mode impermanence created /persist/root with (0755)
+    systemd.tmpfiles.rules = [ "z /persist/root 0700 root root -" "z /root 0700 root root -" ] ++ (let home = config.users.users.${user}.home; in
+      map (d: "d ${home}/${d} 0755 ${user} ${config.users.users.${user}.group} -") [ ".local" ".local/share" ".local/state" ".local/state/nix" ".local/state/nix/profiles" ]);
 
     environment.persistence."/persist" = {
       enable = true;
@@ -76,10 +84,13 @@ in {
         "/etc/machine-id" # stable id
       ];
 
-      users.${user}.directories = [
-        { directory = ".local/share/git"; mode = "0700"; } # github login
-        { directory = ".ssh"; mode = "0700"; } # ssh keys, on every impermanent host
-      ];
+      users.${user} = {
+        # ssh: only the keys and known_hosts, not a writable ~/.ssh (rc, config, authorized_keys dropped there stay on tmpfs).
+        # Which keys: borealis.sshKeys (options.nix). known_hosts is a bind mount: `ssh-keygen -R` fails on it (it renames a
+        # new file over it), so remove a stale host key by hand, writing in place (sed -i renames too): ssh-keygen -f copy, then cat it back
+        files = map (file: { inherit file; parentDirectory.mode = "0700"; })
+          ([ ".ssh/known_hosts" ] ++ lib.concatMap (k: [ ".ssh/${k}" ".ssh/${k}.pub" ]) config.borealis.sshKeys);
+      };
     };
   };
 }

@@ -57,7 +57,8 @@ in {
     gsy = "git pull --rebase -q; or return; test (git rev-list --count '@{u}..HEAD' 2>/dev/null; or echo 1) -gt 0; and git push -q"; # sync: pull, then push only if ahead (skips a no-op push round trip)
     g = "__cdp_arg $argv[1]; or return; gitui"; # g [project]: gitui there
   };
-  programs.fish.interactiveShellInit = ''complete -c g -f -a "(__proj_dirs)"'';
+  environment.persistence."/persist".users.${config.borealis.user}.directories = [ { directory = ".local/share/git"; mode = "0700"; } ]; # the plaintext file above; not on servers without this module
+  environment.systemPackages = [ (pkgs.writeTextDir "share/fish/vendor_completions.d/g.fish" ''complete -c g -f -a "(__proj_dirs)"'') ]; # loaded on first tab, not every shell start
   # Rust git TUI; commits open $EDITOR (helix)
   home-manager.users.${config.borealis.user}.programs.gitui = {
     enable = true;

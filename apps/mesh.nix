@@ -1,6 +1,6 @@
 { lib, config, pkgs, ... }: let
   # Kernel WireGuard mesh, one key per host:
-  #   wg0: direct links between NixOS hosts; wgautomesh gossips endpoints and finds LAN peers
+  #   wg0: direct links between NixOS hosts; wgautomesh finds the ones on the same LAN by asking over wg1
   #   wg1: every host and phone through the hub. `<host>` (its wg1 address) goes over wg0 while a direct link is up
   #   wgx: exit node (wg-exit.service, flurry's VPN button)
   # New host: add peers.<host>.id, then `mesh-provision` before first boot or `mesh-enroll` once it runs.
@@ -24,7 +24,6 @@
   hosts = lib.filterAttrs (_: p: !p.mobile) keyed;
   otherHosts = lib.filterAttrs (n: _: n != name) hosts;
   trusted = lib.filterAttrs (_: p: p.trusted) keyed;
-  lanSide = !isHub || hub.endpoints.mesh == null; # on a LAN: every host but a datacenter hub
   ip4 = net: p: "10.77.${toString net}.${toString p.id}";
   ip6 = net: p: "fd77:${toString net}::${toString p.id}";
   dir = "/var/lib/wireguard";
@@ -41,6 +40,15 @@
   rpOn = cfg.rosenpass && cfg.presharedKeys != null;
   rpPort = 51823;
   rpDir = "${dir}/rosenpass";
+  rpCred = "/run/credentials/mesh-rosenpass.service"; # LoadCredential: secret, public, psk_<peer> (snapshotted at start)
+  # oneshots that only write under ${dir}
+  oneshotSandbox = {
+    ProtectSystem = "strict"; ReadWritePaths = [ "-${dir}" ]; ProtectHome = true; PrivateTmp = true; PrivateDevices = true; PrivateNetwork = true;
+    ProtectKernelTunables = true; ProtectKernelModules = true; ProtectKernelLogs = true; ProtectControlGroups = true; ProtectClock = true;
+    ProtectHostname = true; ProtectProc = "invisible"; RestrictAddressFamilies = [ "AF_UNIX" ]; RestrictNamespaces = true; RestrictRealtime = true;
+    RestrictSUIDSGID = true; LockPersonality = true; MemoryDenyWriteExecute = true; NoNewPrivileges = true; SystemCallArchitectures = "native";
+    SystemCallFilter = [ "@system-service" "@memlock" ]; SystemCallErrorNumber = "EPERM";
+  };
   rpKey = n: let f = cfg.rosenpassKeys + "/${n}.pk"; in if cfg.rosenpassKeys != null && builtins.pathExists f then f else null;
   rpPeers = lib.optionalAttrs (rpOn && rpKey name != null)
     (lib.filterAttrs (n: p: rpKey n != null && (isHub || n == cfg.hub || me.trusted || p.trusted)) otherHosts);
@@ -52,15 +60,15 @@
     ++ [ (if isHub then lib.mapAttrs (_: _: "wgx") (lib.filterAttrs (n: p: p.trusted && !p.mobile) others)
           else lib.optionalAttrs me.trusted { ${cfg.hub} = "wgx"; }) ]);
   rpTable = pkgs.writeText "mesh-rosenpass-peers" (lib.concatStrings (lib.mapAttrsToList (n: ds:
-    "${n} ${keyed.${n}.pubkey} ${if rpPeers ? ${n} then "1" else "0"} ${pskDir}/${n} ${toString ds}\n") (lib.filterAttrs (n: _: keyed ? ${n}) wgPeers)));
+    "${n} ${keyed.${n}.pubkey} ${if rpPeers ? ${n} then "1" else "0"} ${rpCred}/psk_${n} ${toString ds}\n") (lib.filterAttrs (n: _: keyed ? ${n}) wgPeers)));
   rpConfig = (pkgs.formats.toml { }).generate "mesh-rosenpass.toml" {
-    public_key = "/run/credentials/mesh-rosenpass.service/public";
-    secret_key = "/run/credentials/mesh-rosenpass.service/secret";
+    public_key = "${rpCred}/public";
+    secret_key = "${rpCred}/secret";
     listen = [ "${ip4 1 me}:${toString rpPort}" ];
     verbosity = "Quiet";
     peers = lib.mapAttrsToList (n: _: {
       public_key = "${rpKey n}";
-      pre_shared_key = "${pskDir}/${n}"; # mixed into every exchange: the result is never weaker than the static key
+      pre_shared_key = "${rpCred}/psk_${n}"; # mixed into every exchange: the result is never weaker than the static key
       key_out = "/run/mesh-rosenpass/${n}";
     } // lib.optionalAttrs (rpEndpoint n != null) { endpoint = rpEndpoint n; }) rpPeers;
   };
@@ -118,6 +126,25 @@
     echo "''${changed:- unchanged}"
   '';
   networkctl = "${config.systemd.package}/bin/networkctl";
+  nft = "${pkgs.nftables}/bin/nft";
+  exitDns = let d = config.services.resolved.settings.Resolve.DNS or [ ]; in if builtins.isList d then d else lib.splitString " " d;
+  # exit client kill switch (wg-exit): idempotent load (declare, delete, define)
+  killswitch = pkgs.writeText "mesh-exit-killswitch.nft" ''
+    table inet mesh-exit-killswitch
+    delete table inet mesh-exit-killswitch
+    table inet mesh-exit-killswitch {
+      chain output {
+        type filter hook output priority filter; policy accept;
+        oifname { "lo", "wgx", "wg0", "wg1" } accept
+        meta mark ${toString mark} accept
+        udp sport 68 udp dport 67 accept
+        udp sport 546 udp dport 547 accept
+        ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 224.0.0.0/4, 255.255.255.255 } accept
+        ip6 daddr { fe80::/10, ff00::/8 } accept
+        reject
+      }
+    }
+  '';
   mark = 51820; # wireguard's own udp: skips the exit route
   port = { mesh = 51820; hub = 51821; exit = 51822; };
   netdev = n: extra: { netdevConfig = { Name = n; Kind = "wireguard"; } // lib.optionalAttrs (n != "wg0" && tunnelled) { MTUBytes = "1280"; }; wireguardConfig = { PrivateKeyFile = key; FirewallMark = mark; } // extra; };
@@ -131,19 +158,13 @@
   link = n: extra: { matchConfig.Name = n; linkConfig.RequiredForOnline = "no"; } // extra;
   # the bare wg binary: wireguard-tools' wrapper pulls in iptables, iproute2, openresolv and procps (110 MiB)
   wgBin = pkgs.runCommand "wg-${pkgs.wireguard-tools.version}" { disallowedReferences = [ pkgs.wireguard-tools ]; } "install -Dm555 ${pkgs.wireguard-tools}/bin/.wg-wrapped $out/bin/wg";
-  # wgautomesh, patched: each peer's relay address (10.77.1.N) routes over wg0 (table 77) while its handshake is
-  # under 130s, so one name per host works at home and away. Also silences errno 89/126, the normal state of a
-  # peer with no direct path
-  wgautomeshOverlay = _: prev: { wgautomesh = prev.wgautomesh.overrideAttrs (old: { postPatch = (old.postPatch or "") + ''
-    substituteInPlace src/main.rs \
-      --replace-fail '    peers: Vec<Peer>,' '    peers: Vec<Peer>, #[serde(default)] relay_octet: Option<u8>,' \
-      --replace-fail '&format!("{}/32", peer_cfg.address),' '&match relay { Some(r) => format!("{}/32,{}/32", peer_cfg.address, r), None => format!("{}/32", peer_cfg.address) },' \
-      --replace-fail '            if let Some(peer) = self.peers.get_mut(&peer_cfg.pubkey) {' '            let relay = match (peer_cfg.address, daemon.config.relay_octet) { (IpAddr::V4(v), Some(o)) => { let mut b = v.octets(); b[2] = o; Some(IpAddr::from(b)) } _ => None }; if let Some(r) = relay { let direct = self.peers.get(&peer_cfg.pubkey).map_or(false, |p| now < p.last_seen + 130); let dst = format!("{}/32", r); let _ = Command::new("ip").args(["route", if direct { "replace" } else { "del" }, &dst[..], "dev", &daemon.config.interface[..], "table", "77"]).output(); } if let Some(peer) = self.peers.get_mut(&peer_cfg.pubkey) {' \
-      --replace-fail 'fn fasthash(' 'fn expected(e: &str) -> bool { e.contains("(os error 89)") || e.contains("(os error 126)") } fn fasthash(' \
-      --replace-fail 'error!("Error sending initial request to {}: {}", addr, e);' 'if !expected(&e.to_string()) { error!("Error sending initial request to {}: {}", addr, e); }' \
-      --replace-fail 'error!("Wireguard configuration loop error: {}", e);' 'if !expected(&e.to_string()) { error!("Wireguard configuration loop error: {}", e); }' \
-      --replace-fail 'error!("Receive loop error: {}", e);' 'if !expected(&e.to_string()) { error!("Receive loop error: {}", e); }'
-  ''; }); };
+  # wgautomesh, patched: each peer's relay address (10.77.1.N) routes over wg0 (table 77) while its link is up, so one
+  # name per host works at home and away. No LAN broadcast and no port open outside the mesh: on every new default route
+  # a host tells the others, over the relay, which network it is on (hash of the gateway's MAC) and its address there.
+  # Two on the same one try a WireGuard handshake, which only the real peer can answer; one that left is moved to the
+  # relay on both ends at once, and nothing is sent to a LAN address on another network. Links that worked are
+  # remembered per network (persisted), so they come back with the hub down
+  wgautomeshOverlay = _: prev: { wgautomesh = prev.wgautomesh.overrideAttrs (old: { patches = (old.patches or [ ]) ++ [ ./wgautomesh.patch ]; }); };
   set = xs: "{ ${lib.concatStringsSep ", " xs} }";
   # trusted sources over wg0 (pinned to their keys) and wg1 (only the hub could forge these)
   trusted4 = lib.concatLists (lib.mapAttrsToList (_: p: [ (ip4 0 p) (ip4 1 p) ]) trusted);
@@ -170,6 +191,8 @@ in {
     # Rosenpass on top of the preshared keys (needs them): a fresh post-quantum key per pair every two minutes, the
     # static key as the fallback (mesh.md). Hosts make their own key pair on the first deploy with this on
     rosenpass = mkOption { type = types.bool; default = false; };
+    # strict: a pair without a fresh post-quantum key gets a random preshared key only one end knows (link down) instead of the static fallback
+    rosenpassStrict = mkOption { type = types.bool; default = false; };
     rosenpassKeys = mkOption { type = types.nullOr types.path; default = null; }; # <host>.pk files written by mesh-rp collect: set ./rosenpass-keys at the flake root
     peers = mkOption {
       type = types.attrsOf (types.submodule ({ config, ... }: {
@@ -208,9 +231,10 @@ in {
       unitConfig.RequiresMountsFor = [ dir ];
       unitConfig.ConditionPathExists = "!${key}";
       path = [ wgBin ];
-      serviceConfig = {
+      serviceConfig = oneshotSandbox // {
         Type = "oneshot";
-        ExecStartPost = "-${networkctl} reload"; # first switch: networkd already skipped the keyless netdevs
+        CapabilityBoundingSet = [ "CAP_CHOWN" ]; # chgrp systemd-network
+        ExecStartPost = "+-${networkctl} reload"; # unsandboxed (D-Bus). First switch: networkd already skipped the keyless netdevs
       };
       script = ''
         umask 027
@@ -223,7 +247,11 @@ in {
         mv ${key}.new ${key}
       '';
     };
-    environment.persistence."/persist".directories = [{ directory = dir; group = "systemd-network"; mode = "0751"; }];
+    environment.persistence."/persist".directories = [
+      { directory = dir; group = "systemd-network"; mode = "0751"; }
+      # wgautomesh's known LAN links, written only when one changes; DynamicUser refuses a /var/lib/private that isn't 0700
+      { directory = "/var/lib/private/wgautomesh"; mode = "0700"; defaultPerms = { user = "root"; group = "root"; mode = "0700"; }; }
+    ];
     environment.systemPackages = [ wgBin ]; # `sudo wg show`, the runbooks' `wg set`
 
     # preshared keys: ${pskDir}/<peer>, pushed by mesh-psk from a desktop (no unit here makes them: a host never sees
@@ -242,7 +270,7 @@ in {
       before = [ "mesh-rosenpass.service" ];
       unitConfig.RequiresMountsFor = [ dir ];
       unitConfig.ConditionPathExists = "!${rpDir}/secret";
-      serviceConfig.Type = "oneshot";
+      serviceConfig = oneshotSandbox // { Type = "oneshot"; CapabilityBoundingSet = [ "" ]; };
       script = ''
         umask 077
         mkdir -p ${rpDir}
@@ -262,20 +290,21 @@ in {
       after = [ "mesh-rosenpass-key.service" "systemd-networkd.service" ];
       unitConfig.RequiresMountsFor = [ dir ];
       unitConfig.ConditionPathExists = "${rpDir}/secret";
-      path = [ pkgs.rosenpass wgBin pkgs.coreutils pkgs.iproute2 ]; # ip monitor: link events instead of a 5 s check
+      stopIfChanged = false; # a deploy restarts it (stop + start would drop the runtime directory)
+      path = [ pkgs.rosenpass wgBin pkgs.coreutils pkgs.iproute2 pkgs.util-linux ]; # ip monitor: link events; util-linux: setpriv drops rosenpass's capabilities
       serviceConfig = {
-        ExecStart = "${pkgs.writeShellScript "mesh-rosenpass" (builtins.readFile ./mesh-rosenpass.sh)} ${rpConfig} ${rpTable} /run/mesh-rosenpass";
+        ExecStart = "${pkgs.writeShellScript "mesh-rosenpass" (builtins.readFile ./mesh-rosenpass.sh)} ${rpConfig} ${rpTable} /run/mesh-rosenpass 180 ${if cfg.rosenpassStrict then "1" else "0"}";
         Restart = "always";
         RestartSec = 5; # also covers the boot before wg1 has its address to listen on
         DynamicUser = true;
-        SupplementaryGroups = [ "systemd-network" ]; # reads the static keys
         RuntimeDirectory = "mesh-rosenpass";
         RuntimeDirectoryMode = "0700";
-        LoadCredential = [ "secret:${rpDir}/secret" "public:${rpDir}/public" ];
+        RuntimeDirectoryPreserve = "restart"; # .since: a restart loop still falls back to the static key
+        LoadCredential = [ "secret:${rpDir}/secret" "public:${rpDir}/public" "psk:${pskDir}" ]; # static keys as psk_<peer>: no systemd-network group
         NoNewPrivileges = true;
         IPAddressDeny = "any";
         IPAddressAllow = [ "10.77.1.0/24" ]; # exchanges run over relay addresses only
-        AmbientCapabilities = [ "CAP_NET_ADMIN" ]; # wg set
+        AmbientCapabilities = [ "CAP_NET_ADMIN" ]; # wg set in the loop only: rosenpass itself runs under setpriv with none
         CapabilityBoundingSet = [ "CAP_NET_ADMIN" ];
         ProtectSystem = "strict";
         ProtectHome = true;
@@ -321,6 +350,8 @@ in {
           address = addrs 2 me true;
         } else {
           address = addrs 2 me false;
+          # DNS through the exit while it's up: the global servers, as this link's catch-all
+          networkConfig = { DNS = exitDns; Domains = "~."; DNSDefaultRoute = true; };
           linkConfig = { RequiredForOnline = "no"; ActivationPolicy = "manual"; };
           routingPolicyRules = [ # wg-quick's: main table except its default route, then everything else (minus wireguard's own udp) via wgx
             { Table = "main"; SuppressPrefixLength = 0; Family = "both"; Priority = 31000; }
@@ -333,12 +364,24 @@ in {
     # exit node toggle for the user (flurry's VPN button): the unit holds wgx up while it runs
     systemd.services.wg-exit = lib.mkIf (!isHub && me.trusted) {
       description = "All traffic through the mesh hub";
-      after = [ "systemd-networkd.service" ];
+      # kill switch: while active only the tunnels, wireguard's own udp, DHCP and LAN addresses leave; it follows nftables reloads
+      after = [ "systemd-networkd.service" "nftables.service" ];
+      partOf = [ "nftables.service" ];
+      unitConfig.ReloadPropagatedFrom = [ "nftables.service" ];
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
+        ExecStartPre = "${nft} -f ${killswitch}"; # first: nothing leaks while wgx comes up
         ExecStart = "${networkctl} up wgx";
+        ExecReload = "${nft} -f ${killswitch}"; # nftables reloads may flush the ruleset
         ExecStop = "${networkctl} down wgx";
+        ExecStopPost = "-${nft} delete table inet mesh-exit-killswitch";
+        # sandbox: D-Bus to networkd, netlink for nft
+        ProtectSystem = "strict"; ProtectHome = true; PrivateTmp = true; PrivateDevices = true; ProtectKernelTunables = true;
+        ProtectKernelModules = true; ProtectKernelLogs = true; ProtectControlGroups = true; ProtectClock = true; ProtectHostname = true;
+        ProtectProc = "invisible"; RestrictAddressFamilies = [ "AF_UNIX" "AF_NETLINK" ]; RestrictNamespaces = true; RestrictRealtime = true;
+        RestrictSUIDSGID = true; LockPersonality = true; MemoryDenyWriteExecute = true; NoNewPrivileges = true; SystemCallArchitectures = "native";
+        SystemCallFilter = [ "@system-service" ]; SystemCallErrorNumber = "EPERM"; CapabilityBoundingSet = [ "CAP_NET_ADMIN" ];
       };
     };
     security.polkit.extraConfig = lib.mkIf (!isHub && me.trusted && config.security.polkit.enable) ''
@@ -360,11 +403,12 @@ in {
       logLevel = "warn"; # info logs every endpoint attempt
       # the secret comes in as a credential instead
       enableGossipEncryption = false;
-      openFirewall = lanSide; # LAN discovery broadcasts; a datacenter hub gossips over wg0 only
+      openFirewall = false; # gossip runs inside the mesh only
       settings = {
         interface = "wg0";
         gossip_secret_file = "/run/credentials/wgautomesh.service/gossip_secret";
-        lan_discovery = lanSide; # no LAN peers in a datacenter
+        lan_discovery = false; # upstream's broadcasts; the patch asks over the relay
+        hub = lib.mkIf (!isHub) (ip4 1 hub); # patched in, like relay_octet
         relay_octet = 1; # patched in (above): 10.77.0.N -> relay 10.77.1.N, routed direct while connected
         peers = lib.mapAttrsToList (n: p: {
           inherit (p) pubkey;
@@ -387,7 +431,7 @@ in {
         PrivateTmp = true;
         PrivateDevices = true;
         ProtectProc = "invisible";
-        ProcSubset = "pid";
+        # not ProcSubset=pid: it hides /proc/self/net/{route,arp}, which tell which network this is
         ProtectKernelTunables = true;
         ProtectKernelModules = true;
         ProtectKernelLogs = true;
@@ -421,6 +465,7 @@ in {
       ''iifname "wgx" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 } drop''
       ''iifname "wgx" ip6 daddr { ::/127, ::ffff:0:0/96, 100::/64, fc00::/7, fe80::/10, ff00::/8 } drop''
       ''iifname "wgx" oifname "${cfg.externalInterface}" accept'' # exit: out to the internet only, never into the mesh
+      ''iifname "wg1" oifname "wg1" ip daddr 10.77.1.0/24 udp dport ${toString config.services.wgautomesh.settings.gossip_port} accept'' # untrusted hosts too: same network? (encrypted with the gossip secret)
     ] ++ lib.optionals (trusted != { }) [
       ''iifname "wg1" oifname "wg1" ip saddr ${set trusted4} accept''
       ''iifname "wg1" oifname "wg1" ip6 saddr ${set trusted6} accept''
@@ -435,10 +480,12 @@ in {
       content = ''
         chain input {
           type filter hook input priority filter - 1; policy accept;
-          ${lib.optionalString isHub ''iifname "wgx" ct state new drop # exit clients never reach hub-local services''}
+          iifname "wgx" ct state new drop # exit clients never reach hub-local services, nor the hub a client's open ports
+          iifname != { "lo", "wg0", "wg1", "wgx" } ip saddr 10.77.0.0/16 drop # mesh sources only from the tunnels (rogue LAN/DHCP/RA)
+          iifname != { "lo", "wg0", "wg1", "wgx" } ip6 saddr fd77::/16 drop
           iifname != { "wg0", "wg1" } accept
           ct state != new accept
-          iifname "wg0" udp dport ${toString config.services.wgautomesh.settings.gossip_port} accept
+          iifname { "wg0", "wg1" } udp dport ${toString config.services.wgautomesh.settings.gossip_port} accept
           ${lib.optionalString (me.openPorts != [ ]) "tcp dport ${tcpSet me.openPorts} accept"}
           ${lib.optionalString (trusted != { }) "iifname ${if isHub then "{ \"wg0\", \"wg1\" }" else "\"wg0\""} ip saddr ${set trusted4} accept"}
           ${lib.optionalString (trusted != { } && isHub) "iifname \"wg1\" ip6 saddr ${set trusted6} accept"}
@@ -446,6 +493,11 @@ in {
           ${lib.optionalString (rpOn && isHub) ''iifname { "wg0", "wg1" } udp dport ${toString rpPort} accept''}
           ${lib.optionalString (rpOn && !isHub && trustedHosts != { }) ''iifname "wg1" ip saddr ${set (lib.mapAttrsToList (_: ip4 1) trustedHosts)} udp dport ${toString rpPort} accept''}
           drop
+        }
+        chain output { # a rogue DHCP/RA route must not capture mesh destinations onto the LAN
+          type filter hook output priority filter - 1; policy accept;
+          oifname != { "lo", "wg0", "wg1", "wgx" } ip daddr 10.77.0.0/16 drop
+          oifname != { "lo", "wg0", "wg1", "wgx" } ip6 daddr fd77::/16 drop
         }
       '';
     };
@@ -461,9 +513,9 @@ in {
       # second gate behind the mesh-trust table (whole ranges until any key exists)
       settings.AllowUsers = map (from: "${config.borealis.user}@${from}") (if trusted != { } then trusted4 ++ trusted6 else [ "10.77.0.0/23" "fd77:1::/64" ]);
     };
-    networking.firewall.interfaces = lib.genAttrs [ "wg0" "wg1" ] (i: {
+    networking.firewall.interfaces = lib.genAttrs [ "wg0" "wg1" ] (_: {
       allowedTCPPorts = lib.mkIf config.services.openssh.enable config.services.openssh.ports;
-      allowedUDPPorts = lib.optional (i == "wg0") config.services.wgautomesh.settings.gossip_port # gossip runs over the mesh
+      allowedUDPPorts = [ config.services.wgautomesh.settings.gossip_port ] # gossip runs over the mesh
         ++ lib.optional rpOn rpPort; # Rosenpass, inside the mesh only; mesh-trust decides who may open an exchange
     });
   }
@@ -487,11 +539,17 @@ in {
     epoch = toString (if pskOn then cfg.presharedKeys else 1); # mesh-psk's default: what this host's config runs
     # init/copy: the seed only on trusted desktops (not the build host or a server: unencrypted /persist, more exposure)
     desktop = config.services.greetd.enable && me.trusted && name != bh;
+    seedCandidates = lib.attrNames (lib.filterAttrs (n: p: p.trusted && !p.mobile && n != bh && n != cfg.hub) cfg.peers);
     seedHolders = lib.attrNames (lib.filterAttrs (n: p: p.trusted && !p.mobile && n != bh && n != cfg.hub && n != name) cfg.peers);
     mobileJson = builtins.toJSON (lib.attrNames (lib.filterAttrs (_: p: p.mobile) cfg.peers));
     namesJson = builtins.toJSON (lib.attrNames cfg.peers);
     staticKeys = pkgs.writeText "mesh-static-keys.json" (builtins.toJSON (lib.mapAttrs (_: p: p.pubkey) (lib.filterAttrs (_: p: p.pubkey != null) cfg.peers)));
     noSeed = "echo 'no preshared key seed on ${name}: run this on a desktop that has it, or mesh-psk init / mesh-psk copy ${name} (apps/mesh.md)' >&2";
+    # host names and WireGuard keys from argv, ssh or the flake: checked before they reach a path, jq or a shell
+    validHost = v: "string match -qr '^[a-z0-9][a-z0-9-]*$' -- ${v}; or begin; echo \"bad host name: ${v}\" >&2; return 1; end";
+    validKey = v: "string match -qr '^[A-Za-z0-9+/]{43}=$' -- ${v}";
+    # true when another host has this key: posing with its public key would get a host that one's preshared keys
+    dupKey = h: k: file: "${jq} -e --arg h ${h} --arg k \"${k}\" 'any(to_entries[]; .key != $h and .value == $k)' ${file} >/dev/null; and echo \"${h}: another host has this public key: refusing\" >&2";
     pushPsk = hosts: lib.optionalString pskOn "mesh-psk push ${hosts}; or echo 'preshared keys missing on the hosts above: those links stay down (fail closed) until mesh-psk push reaches them' >&2";
   in {
     # mesh-psk: the preshared keys (presharedKeys). The seed (${seed}, root 0600) lives only on trusted desktops; each
@@ -502,6 +560,12 @@ in {
     #   mesh-psk write [-e epoch] <host> <root>   the same onto a mounted /persist (mesh-provision: a card, extra-files)
     environment.etc."fish/functions/mesh-psk.fish".text = ''
       function mesh-psk --description 'mesh preshared keys: the seed (desktops only) and each host its own pair keys'
+        set -l tmp (mktemp -d); or return # every temp file in here: removed on any return
+        __mesh-psk $tmp $argv
+        set -l st $status; rm -rf $tmp; return $st
+      end
+      function __mesh-psk
+        set -l tmp $argv[1]; set -e argv[1]
         argparse 'e/epoch=' -- $argv; or return
         set -l epoch ${epoch}; set -q _flag_epoch; and set epoch $_flag_epoch
         string match -qr '^[1-9][0-9]*$' -- $epoch; or begin; echo "mesh-psk: the epoch is a positive number" >&2; return 1; end
@@ -533,21 +597,23 @@ in {
               set hosts $argv[1]; set root $argv[2]
             end
             set -q hosts[1]; or set hosts ${hostNames}
-            set -l kf (mktemp); ${pull}; or return # public keys: the build host's mesh-keys.json, then this config's own
-            set -l pk (mktemp)
+            set -l kf (mktemp -p $tmp); ${pull}; or return # public keys: the build host's mesh-keys.json, then this config's own
+            set -l pk (mktemp -p $tmp)
             ${jq} -s --argjson names '${namesJson}' '(.[0] * .[1]) | with_entries(select(.key as $k | any($names[]; . == $k)))' $kf ${staticKeys} > $pk; or return
             rm -f $kf
             set -l inst (${pkgs.coreutils}/bin/base64 -w0 ${pskInstall})
             set -l failed
             for h in $hosts
+              ${validHost "$h"}
               contains -- $h ${mobileNames}; and continue # a phone's key is in its QR (mesh-phone)
               set -l mine (${jq} -r --arg h $h '.[$h] // empty' $pk)
               test -n "$mine"; or begin; echo "$h: no public key yet (mesh-enroll or mesh-provision it first)" >&2; continue; end
-              set -l b (mktemp)
+              ${dupKey "$h" "$mine" "$pk"}; and begin; set -a failed $h; continue; end
+              set -l b (mktemp -p $tmp)
               # the hub peers with every host and phone; any other host with every host
               ${jq} -r --arg h $h --arg hub ${cfg.hub} --argjson mobile '${mobileJson}' 'to_entries[] | select(.key != $h) | select($h == $hub or (.key as $k | any($mobile[]; . == $k) | not)) | "\(.key) \(.value)"' $pk \
                 | sudo ${pskBundle} ${seed} $epoch $mine > $b
-              or begin; rm -f $b; set -a failed $h; continue; end
+              string match -qv 0 -- $pipestatus; and begin; rm -f $b; set -a failed $h; continue; end # a cut-off bundle would delete keys
               if test $cmd = write
                 sudo sh ${pskInstall} $epoch - $root < $b >/dev/null; or set -a failed $h
                 rm -f $b; continue
@@ -581,20 +647,32 @@ in {
       rpKeys = "${config.borealis.flake}/rosenpass-keys";
     in ''
       function mesh-rp --description 'mesh Rosenpass: collect public keys, show this host'
+        set -l tmp (mktemp -d); or return # every temp file in here: removed on any return
+        __mesh-rp $tmp $argv
+        set -l st $status; rm -rf $tmp; return $st
+      end
+      function __mesh-rp
+        set -l tmp $argv[1]; set -e argv[1]
         set -l cmd $argv[1]; set -e argv[1]
         switch "$cmd"
           case collect
             set -l hosts $argv; set -q hosts[1]; or set hosts ${hostNames}
             set -l changed; set -l missing
-            set -l t (mktemp)
+            set -l t (mktemp -p $tmp)
             for h in $hosts
+              ${validHost "$h"}
               set -l run ssh -o ConnectTimeout=5 ${user}@$h; test $h = ${name}; and set run fish -c
-              $run "cat ${rpDir}/public 2>/dev/null" > $t
+              $run "cat ${rpDir}/public 2>/dev/null" | head -c 524161 > $t # one byte over: a hacked host can't fill /tmp
               if test (${pkgs.coreutils}/bin/stat -c %s $t) -ne 524160
                 set -a missing $h; continue # not deployed with rosenpass on yet, offline, or no key made
               end
               set -l sum (${pkgs.coreutils}/bin/sha256sum < $t | string sub -l 64)
-              test "$sum" = (${if remote then ''${sshBh} "sha256sum < ${rpKeys}/$h.pk 2>/dev/null"'' else "sha256sum < ${rpKeys}/$h.pk 2>/dev/null"} | string sub -l 64); and continue
+              set -l old (${if remote then ''${sshBh} "sha256sum < ${rpKeys}/$h.pk 2>/dev/null"'' else "sha256sum < ${rpKeys}/$h.pk 2>/dev/null"} | string sub -l 64)
+              test "$sum" = "$old"; and continue
+              if test -n "$old" # a changed key: a reinstalled host, or someone posing as it
+                read -P "$h: its Rosenpass public key changed (sha256 $old -> $sum). Replace it? [y/N] " -l ok
+                string match -qi y -- "$ok"; or begin; echo "$h: kept the old key" >&2; continue; end
+              end
               ${if remote then ''${sshBh} "mkdir -p ${rpKeys}; and cat > ${rpKeys}/$h.pk.new; and mv ${rpKeys}/$h.pk.new ${rpKeys}/$h.pk; and git -C ${config.borealis.flake} add -N rosenpass-keys/$h.pk" < $t''
                 else ''mkdir -p ${rpKeys}; and install -m 644 $t ${rpKeys}/$h.pk; and git -C ${config.borealis.flake} add -N rosenpass-keys/$h.pk''}
               or begin; echo "$h: could not write its key on ${toString bh}" >&2; continue; end
@@ -614,13 +692,20 @@ in {
     '';
     environment.etc."fish/functions/mesh-enroll.fish".text = ''
       function mesh-enroll --description 'copy the mesh gossip secret, collect public keys, redeploy'
-        set -l kf (mktemp); ${pull}; or return # the build host's copy: nde builds its checkout
+        set -l tmp (mktemp -d); or return # every temp file in here: removed on any return
+        __mesh-enroll $tmp $argv
+        set -l st $status; rm -rf $tmp; return $st
+      end
+      function __mesh-enroll
+        set -l tmp $argv[1]; set -e argv[1]
+        set -l kf (mktemp -p $tmp); ${pull}; or return # the build host's copy: nde builds its checkout
         set -l hosts $argv; set -q hosts[1]; or set hosts ${hostNames}
         ${lib.optionalString pskOn "sudo test -e ${seed}; or begin; ${noSeed}; return 1; end # preshared keys: every enrolled host needs the new pairs"}
         ${gossip}
         set -l secret (sudo cat ${dir}/gossip); or return
         set -l changed
         for h in $hosts
+          ${validHost "$h"}
           set -l run ssh -t ${config.borealis.user}@$h; test $h = ${name}; and set run fish -c
           if not $run "test -e ${dir}/gossip"
             echo "$h: copying gossip secret" >&2
@@ -632,7 +717,9 @@ in {
             nde -s $h; and set pub ($run "cat ${key}.pub" | string trim)
             test -n "$pub"; or begin; echo "$h: still no key" >&2; continue; end
           end
+          ${validKey "$pub"}; or begin; echo "$h: not a WireGuard public key: $pub" >&2; continue; end
           test "$pub" = (${jq} -r --arg h $h '.[$h] // ""' $kf); and continue
+          ${dupKey "$h" "$pub" "$kf"}; and continue
           ${jq} --arg h $h --arg k $pub '.[$h] = $k' $kf > $kf.new; and mv $kf.new $kf; or return
           set -a changed $h
         end
@@ -649,10 +736,24 @@ in {
     # mesh-provision <host> <root>: key a new host on its mounted /persist before first boot, so it joins as it boots
     environment.etc."fish/functions/mesh-provision.fish".text = ''
       function mesh-provision --description 'make a new host mesh key on its /persist before first boot'
+        set -l tmp (mktemp -d); or return # every temp file in here: removed on any return
+        __mesh-provision $tmp $argv
+        set -l st $status; rm -rf $tmp; return $st
+      end
+      function __mesh-provision
+        set -l tmp $argv[1]; set -e argv[1]
         ${lib.optionalString pskOn "sudo test -e ${seed}; or begin; ${noSeed}; return 1; end"}
-        set -l kf (mktemp); ${pull}; or return # the build host's copy: nde builds its checkout
+        set -l kf (mktemp -p $tmp); ${pull}; or return # the build host's copy: nde builds its checkout
         set -l h $argv[1]; set -l root $argv[2]
         set -q root[1]; or begin; echo "usage: mesh-provision host root (its /persist, mounted)" >&2; return 1; end
+        ${validHost "$h"}
+        # a foreign card: a symlink there would aim root's writes (key, gossip secret, preshared keys) anywhere on this host
+        for c in "" /var /var/lib /var/lib/wireguard
+          sudo test -L $root$c; and begin; echo "mesh-provision: $root$c is a symlink: refusing" >&2; return 1; end
+        end
+        if sudo test -d $root${dir}; and test -n "$(sudo ${pkgs.findutils}/bin/find $root${dir} -type l -print -quit)"
+          echo "mesh-provision: symlinks under $root${dir}: refusing" >&2; return 1
+        end
         contains -- $h ${hostNames}; or echo "$h: not a peer in this host's config (stale?): its key is ignored until borealis.mesh.peers.$h exists" >&2
         set -l d $root${dir}
         if not sudo test -e $d/key
@@ -660,7 +761,8 @@ in {
         end
         ${gossip}
         sudo test -e $d/gossip; or sudo install -m 600 -o 0 -g 0 ${dir}/gossip $d/gossip; or return
-        set -l pub (sudo cat $d/key.pub | string trim); test -n "$pub"; or return
+        set -l pub (sudo cat $d/key.pub | string trim); ${validKey "$pub"}; or begin; echo "$h: bad public key in $d/key.pub" >&2; return 1; end
+        ${dupKey "$h" "$pub" "$kf"}; and return 1
         set -l known (test "$pub" = (${jq} -r --arg h $h '.[$h] // ""' $kf); and echo 1)
         if not set -q known[1]
           ${jq} --arg h $h --arg k $pub '.[$h] = $k' $kf > $kf.new; and mv $kf.new $kf; or return
@@ -681,11 +783,17 @@ in {
       ids = lib.concatStringsSep " " (lib.mapAttrsToList (n: p: "${n}=${toString p.id}") (lib.filterAttrs (_: p: p.mobile) cfg.peers));
     in ''
       function mesh-phone --description 'WireGuard app config for a phone, as a QR code'
+        set -l tmp (mktemp -d); or return # every temp file in here: removed on any return
+        __mesh-phone $tmp $argv
+        set -l st $status; rm -rf $tmp; return $st
+      end
+      function __mesh-phone
+        set -l tmp $argv[1]; set -e argv[1]
         set -l h $argv[1]
         set -l id (string replace -rf -- "^$h=" "" ${ids}); or begin; echo "usage: mesh-phone <mobile peer: ${mobileNames}>" >&2; return 1; end
         ${if hub.pubkey == null || hub.endpoints.hub == null then ''echo "hub ${cfg.hub} has no key or endpoints.hub yet" >&2; return 1''
           else ''
-        set -l kf (mktemp); ${pull}; or return
+        set -l kf (mktemp -p $tmp); ${pull}; or return
         set -l priv (${wgBin}/bin/wg genkey); set -l pub (printf '%s\n' $priv | ${wgBin}/bin/wg pubkey)
         ${lib.optionalString pskOn ''set -l psk (printf '%s %s\n' ${cfg.hub} ${hub.pubkey} | sudo ${pskBundle} ${seed} ${epoch} $pub | string split -f2 ' '); and test -n "$psk"; or begin; ${noSeed}; return 1; end''}
         ${jq} --arg h $h --arg k $pub '.[$h] = $k' $kf > $kf.new; and mv $kf.new $kf; or return
@@ -705,9 +813,16 @@ in {
     # mesh-revoke <host>: drop a lost host's key and redeploy the rest
     environment.etc."fish/functions/mesh-revoke.fish".text = ''
       function mesh-revoke --description 'remove a host key from the mesh, redeploy the rest'
-        set -l kf (mktemp); ${pull}; or return # the build host's copy: nde builds its checkout
+        set -l tmp (mktemp -d); or return # every temp file in here: removed on any return
+        __mesh-revoke $tmp $argv
+        set -l st $status; rm -rf $tmp; return $st
+      end
+      function __mesh-revoke
+        set -l tmp $argv[1]; set -e argv[1]
+        set -l kf (mktemp -p $tmp); ${pull}; or return # the build host's copy: nde builds its checkout
         set -q argv[1]; or begin; echo "usage: mesh-revoke host..." >&2; return 1; end
         for h in $argv
+          ${validHost "$h"}
           ${jq} --arg h $h 'del(.[$h])' $kf > $kf.new; and mv $kf.new $kf; or return
           ${lib.optionalString rpOn (if remote then ''${sshBh} "rm -f ${config.borealis.flake}/rosenpass-keys/$h.pk"'' else ''rm -f ${config.borealis.flake}/rosenpass-keys/$h.pk'')} # its Rosenpass key goes too
         end
@@ -715,8 +830,10 @@ in {
         set -l rest (${jq} -r 'keys[]' $kf); rm -f $kf
         for m in ${mobileNames}; set rest (string match -v -- $m $rest); end
         echo "revoked: $argv. Also remove its peers entry (or a phone's whole config) and rotate the gossip secret if it was a host:" >&2
-        echo "  sudo rm ${dir}/gossip here and on every host (ssh -t <host> sudo rm ${dir}/gossip), then mesh-enroll" >&2
-        ${lib.optionalString (cfg.presharedKeys != null) ''echo "Preshared keys need no rotation: only its own pairs' keys were on it, and they die with its key (apps/mesh.md)" >&2''}
+        echo "  here: sudo sh -c 'umask 077; head -c32 /dev/urandom | base64 > ${dir}/gossip; systemctl restart wgautomesh'" >&2
+        echo "  then ssh -t <host> sudo rm ${dir}/gossip on every other host, then mesh-enroll" >&2
+        ${lib.optionalString pskOn ''for h in $argv; contains -- $h ${toString seedCandidates}; and echo "WARNING: $h is a trusted desktop and may have held the preshared key seed (${seed}). If it did, the seed is compromised: on a desktop that keeps it, sudo rm ${seed}, mesh-psk init, mesh-psk copy to the others, bump borealis.mesh.presharedKeys, mesh-psk push, then boot + reboot every host (apps/mesh.md)" >&2; end''}
+        ${lib.optionalString (cfg.presharedKeys != null) ''echo "Otherwise preshared keys need no rotation: only its own pairs' keys were on it, and they die with its key (apps/mesh.md)" >&2''}
         nde -s $rest; or echo "some hosts still trust the revoked key: redeploy them" >&2
       end
     '';

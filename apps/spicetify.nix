@@ -3,9 +3,10 @@
   spicePkgs = borealis.spicetify-nix.legacyPackages.${pkgs.stdenv.hostPlatform.system};
 in {
   environment.persistence."/persist".users.${user}.directories = [
-    ".config/spotify"
+    { directory = ".config/spotify"; mode = "0700"; } # login
     ".cache/spotify"
   ];
+  systemd.tmpfiles.rules = [ "z /persist${config.users.users.${user}.home}/.config/spotify 0700 - - -" ]; # impermanence mode only applies on creation
 
   home-manager.users.${user} = {
     imports = [ borealis.spicetify-nix.homeManagerModules.default ];

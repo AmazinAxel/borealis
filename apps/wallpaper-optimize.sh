@@ -13,7 +13,7 @@ for f in "$@"; do
     continue
   }
   read -r fmt w h interlace orient <<<"$info"
-  out="${f%.*}.jpg"
+  case ${f##*/} in ?*.*) out="${f%.*}.jpg" ;; *) out="$f.jpg" ;; esac # a dot in a folder name is no extension
   case "$f" in *.jpeg | *.JPG | *.JPEG) [ "$fmt" = JPEG ] && out="$f" ;; esac
   [ "$out" != "$f" ] && [ -e "$out" ] && { echo "[Wallpaper] skipped, $out exists: $f"; continue; }
   tmp="$f.optimizing"
