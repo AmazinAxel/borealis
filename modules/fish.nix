@@ -33,6 +33,9 @@ in {
     Match all
       ServerAliveInterval 5
       ServerAliveCountMax 3
+      # known_hosts is a bind mount or symlink (tmpfs-root.nix): ssh learning a host's other keys renames a new file over it,
+      # which fails with two errors per connection, or swaps the symlink for a tmpfs file lost at reboot
+      UpdateHostKeys no
   '';
   # after a suspend every master's tcp is dead: drop them now, not 15s into the next ssh
   powerManagement.resumeCommands = "${pkgs.procps}/bin/pkill -u ${user} -f '^ssh: /run/user/[0-9]+/ssh-.*\\[mux\\]$' || true";
