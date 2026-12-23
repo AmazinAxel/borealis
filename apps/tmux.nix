@@ -48,10 +48,11 @@
     [ -f ${state} ] || exec tmux set -gu @restoring
     seen=$'\n'
     known="^'(yazi|m|nvim|claude)'( '[^'\\\\]*')*$" # no backslash: fish, unlike bash, reads \' inside single quotes as a quote
+    names='^[A-Za-z0-9_. -]+$' # a space too: a session named after a project dir
     layouts='^[]["0-9A-Za-z,:{}%]+$' # tmux 3.8 writes JSON, older a checksum + cells
     while IFS=$'\t' read -r s w p layout dir cmd; do
       [[ $s =~ ^[0-9]+$ ]] && continue # unnamed sessions are just shells (and "0" may be the new server's own)
-      [[ $s =~ ^[A-Za-z0-9_.-]+$ && $w =~ ^[0-9]+$ && $p =~ ^[0-9]+$ && $layout =~ $layouts ]] || continue # tampered or odd line: skip, never evaluate
+      [[ $s =~ $names && $w =~ ^[0-9]+$ && $p =~ ^[0-9]+$ && $layout =~ $layouts ]] || continue # tampered or odd line: skip, never evaluate
       raw=$dir dir=''${dir//#/##} # -c expands tmux formats
       if [[ $seen == *$'\n'"$s:$w"$'\n'* ]]; then id=$(tmux splitw -dP -F '#D' -t "=$s:$w.$((p - 1))" -c "$dir")
       elif [[ $seen == *$'\n'"$s:"$'\n'* ]]; then id=$(tmux neww -dP -F '#D' -t "=$s:$w" -c "$dir")
