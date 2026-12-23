@@ -110,9 +110,10 @@ in {
               space.x = [ ":sh rm -- '%{buffer_name}'"  ":buffer-close!" ];
               space.o = [ ":sh cp -- '%{buffer_name}' ./"  ":open %sh{basename -- '%{buffer_name}'}" ];
               C-g = [ ":write-all" ":insert-output gitui >/dev/tty" ":redraw" ":reload-all" ]; # gitui
+              # all in one %sh: `:sh` runs in the background, and :vsplit expands no $VAR. reload: the last diff may still be open
               space.D = [
-                ":sh git diff -U99999 HEAD -- '%{buffer_name}' | sed '1,/^@@/d' > $XDG_RUNTIME_DIR/hx-diff-show.diff"
-                ":vsplit $XDG_RUNTIME_DIR/hx-diff-show.diff"
+                ":vsplit %sh{git diff -U99999 HEAD -- '%{buffer_name}' | sed '1,/^@@/d' > $XDG_RUNTIME_DIR/hx-diff-show.diff; echo $XDG_RUNTIME_DIR/hx-diff-show.diff}"
+                ":reload"
               ];
             };
             insert = keybinds // { tab = "insert_tab"; };
