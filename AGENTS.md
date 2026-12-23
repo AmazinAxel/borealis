@@ -12,10 +12,13 @@ mkdir -p ~/Projects/flake; cd ~/Projects/flake
 nix flake init -t github:AmazinAxel/borealis
 nixos-generate-config --show-hardware-config > hardware-configuration.nix
 git init; git add -A   # flakes only see git-tracked files
-sudo nixos-rebuild switch --flake .#nixos   # first time only; afterward: nde
 ```
 
-Then edit `host.nix`: `borealis.user` (required), `networking.hostName`, `time.timeZone`, git name/email. The `nixosConfigurations` name in `flake.nix` should match the hostname. The first login password is `nixos`.
+Then edit `host.nix`: `borealis.user` (required), `networking.hostName`, `time.timeZone`, git name/email. The `nixosConfigurations` name in `flake.nix` should match the hostname. The account starts locked: before the first deploy, the user must put the output of `mkpasswd` in `users.users.<user>.initialHashedPassword` (or set a `hashedPasswordFile`), or no password login works at all (console, greeter, sudo).
+
+```fish
+sudo nixos-rebuild switch --flake .#nixos   # first time only; afterward: nde
+```
 
 ## Structure of the user's flake
 
@@ -28,7 +31,7 @@ Then edit `host.nix`: `borealis.user` (required), `networking.hostName`, `time.t
 
 ## Rules that save time
 
-- Desktops wipe `/` on every boot; only `/persist` survives. App modules already persist their own data. To keep something else: `environment.persistence."/persist".directories = [ "/path" ];` (or `.users.<user>.directories` for home paths). The password hash is persisted automatically.
+- Every host wipes `/` on every boot; only `/persist` survives (`hardware-configuration.nix` must mount it with `neededForBoot = true`). App modules already persist their own data. To keep something else: `environment.persistence."/persist".directories = [ "/path" ];` (or `.users.<user>.directories` for home paths). The password hash is persisted automatically.
 - To override a Borealis default, set the option in the user's flake; use `lib.mkForce` if it conflicts.
 - New files must be `git add`ed (or `git add -N`) before building.
 - Deploy with `nde` (this host), `nde host1 host2`, `nde -s` (switch now). Page: `docs/deploying.md`.

@@ -7,10 +7,10 @@
   # presharedKeys: a per-pair preshared key on top of X25519, so recorded traffic stays sealed against a future quantum
   # computer; free at runtime. Bumping the epoch alone does NOT rotate against a leaked seed (keys derive from seed +
   # epoch): after a seed leak make a new seed (mesh-psk init) and bump the epoch. The seed lives only on the enrolling desktops (/var/lib/wireguard/psk-seed) and
-  # `mesh-psk push` gives each host only its own pairs' keys (/persist, never the store or git). Rollout: ./mesh.md
+  # `mesh-psk push` gives each host only its own pairs' keys (/persist, never the store or git). Rollout: apps/mesh.md in borealis-site
   # rosenpass: on top of those, a Rosenpass exchange per pair every two minutes replaces the pair's key with a fresh
   # post-quantum one (the static key mixed in), so even a stolen seed can't open recorded traffic. It runs inside the
-  # mesh and falls back to the static key when it can't exchange, so it never takes a link down. Rollout: ./mesh.md
+  # mesh and falls back to the static key when it can't exchange, so it never takes a link down (rosenpassStrict: it does)
   cfg = config.borealis.mesh;
   name = config.networking.hostName;
   # keys applied here, not as option definitions: a key without a peers entry is ignored instead of breaking eval

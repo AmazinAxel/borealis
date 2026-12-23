@@ -64,7 +64,7 @@ in {
         nix-store -r --no-gc-warning "''${paths[@]}" >/dev/null # the daemon substitutes: CDN for public paths, then each build host cache path (direct, relay)
         exec nix shell "''${paths[@]}" "''${run[@]}"
       fi
-      # build host out of reach (away, or Claude's sandbox: no ssh): evaluate here, at this system's own nixpkgs
+      # build host out of reach (away): evaluate here, at this system's own nixpkgs
       # (no registry entry here, so by revision: the source is fetched once, then nix's cache has it)
       echo "nsp: build host unreachable, evaluating here" >&2
       ${if nixpkgsRev == null then ''echo "nsp: no nixos revision to evaluate at" >&2; exit 1'' else ''exec nix shell "''${refs[@]/#nixpkgs#/github:NixOS/nixpkgs/${nixpkgsRev}#}" "''${run[@]}"''}
