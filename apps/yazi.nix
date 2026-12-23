@@ -32,8 +32,9 @@
     a=(--ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run/user --tmpfs /persist --tmpfs "''${HOME:-/root}" --bind-try ${cacheDir} ${cacheDir})
     for x in "$@"; do
       case $x in [A-Za-z0-9]*:/*) x=/''${x#*:/} ;; esac
-      x=''${x%\[*\]}
-      case $x in ${cacheDir}/*) ;; /*) [ -e "$x" ] && a+=(--ro-bind "$x" "$x") ;; esac
+      for y in "$x" "''${x%\[*\]}"; do # as given too: a name may end in [n]
+        case $y in ${cacheDir}/*) ;; /*) [ -e "$y" ] && a+=(--ro-bind "$y" "$y") ;; esac
+      done
     done
     exec ${pkgs.bubblewrap}/bin/bwrap "''${a[@]}" --unshare-all --unshare-user --disable-userns --die-with-parent --new-session --cap-drop ALL -- ${real} "$@"
   '';
