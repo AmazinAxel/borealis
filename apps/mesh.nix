@@ -562,9 +562,11 @@ in {
     noSeed = "echo 'no preshared key seed on ${name}: run this on a desktop that has it, or mesh-psk init / mesh-psk copy ${name} (apps/mesh.md)' >&2";
     # host names and WireGuard keys from argv, ssh or the flake: checked before they reach a path, jq or a shell
     validHost = v: "string match -qr '^[a-z0-9][a-z0-9-]*$' -- ${v}; or begin; echo \"bad host name: ${v}\" >&2; return 1; end";
-    validKey = v: "string match -qr '^[A-Za-z0-9+/]{43}=$' -- ${v}";
+    validKey = v: "string match -qr '^${wgKeyRe}$' -- ${v}";
     # true when another host has this key: posing with its public key would get a host that one's preshared keys
-    dupKey = h: k: file: "${jq} -e --arg h ${h} --arg k \"${k}\" 'any(to_entries[]; .key != $h and .value == $k)' ${file} >/dev/null; and echo \"${h}: another host has this public key: refusing\" >&2";
+    dupKey = h: k: file: "${jq} -se --arg h ${h} --arg k \"${k}\" 'any(.[] | to_entries[]; .key != $h and .value == $k)' ${file} ${staticKeys} >/dev/null; and echo \"${h}: another host has this public key: refusing\" >&2";
+    # a recorded key that changed: a reinstalled host, or one claiming a key (another host's retired one) to get its preshared keys
+    confirmKey = h: k: file: "set -l old (${jq} -r --arg h ${h} '.[$h] // \"\"' ${file}); if test -n \"$old\"; read -P \"${h}: its WireGuard public key changed ($old -> ${k}). Only right if you reinstalled it. Replace it? [y/N] \" -l ok; string match -qi y -- \"$ok\"; or begin; echo \"${h}: kept the old key\" >&2; false; end; end";
     pushPsk = hosts: lib.optionalString pskOn "mesh-psk push ${hosts}; or echo 'preshared keys missing on the hosts above: those links stay down (fail closed) until mesh-psk push reaches them' >&2";
   in {
     # mesh-psk: the preshared keys (presharedKeys). The seed (${seed}, root 0600) lives only on trusted desktops; each
@@ -739,6 +741,7 @@ in {
           ${validKey "$pub"}; or begin; echo "$h: not a WireGuard public key: $pub" >&2; continue; end
           test "$pub" = (${jq} -r --arg h $h '.[$h] // ""' $kf); and continue
           ${dupKey "$h" "$pub" "$kf"}; and continue
+          ${confirmKey "$h" "$pub" "$kf"}; or continue
           ${jq} --arg h $h --arg k $pub '.[$h] = $k' $kf > $kf.new; and mv $kf.new $kf; or return
           set -a changed $h
         end
@@ -774,8 +777,9 @@ in {
           echo "mesh-provision: symlinks under $root${dir}: refusing" >&2; return 1
         end
         contains -- $h ${hostNames}; or echo "$h: not a peer in this host's config (stale?): its key is ignored until borealis.mesh.peers.$h exists" >&2
-        set -l d $root${dir}
+        set -l d $root${dir}; set -l made
         if not sudo test -e $d/key
+          set made 1
           sudo sh -c 'set -e; umask 027; install -d -m 0751 -g ${gid} "$1"; ${wgBin}/bin/wg genkey > "$1/key.new"; ${wgBin}/bin/wg pubkey < "$1/key.new" > "$1/key.pub"; chmod 644 "$1/key.pub"; chgrp ${gid} "$1/key.new"; mv "$1/key.new" "$1/key"' sh $d; or return
         end
         ${gossip}
@@ -784,6 +788,9 @@ in {
         ${dupKey "$h" "$pub" "$kf"}; and return 1
         set -l known (test "$pub" = (${jq} -r --arg h $h '.[$h] // ""' $kf); and echo 1)
         if not set -q known[1]
+          if not set -q made[1] # the key came with the card
+            ${confirmKey "$h" "$pub" "$kf"}; or return 1
+          end
           ${jq} --arg h $h --arg k $pub '.[$h] = $k' $kf > $kf.new; and mv $kf.new $kf; or return
           ${push}; or return
         end
