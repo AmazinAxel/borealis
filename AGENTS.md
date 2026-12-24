@@ -2,8 +2,8 @@
 
 You are helping a user set up or customize their own NixOS flake built on Borealis. Read this file first, then fetch only the doc pages you need. Never edit Borealis itself: all changes go in the user's flake.
 
-Docs (raw markdown, fetch one at a time): `https://raw.githubusercontent.com/AmazinAxel/borealis-site/main/content/borealis/<path>`
-Flurry (the desktop shell) docs: `https://raw.githubusercontent.com/AmazinAxel/borealis-site/main/content/flurry/<path>`
+Docs (raw markdown, fetch one at a time): `https://raw.githubusercontent.com/AmazinAxel/polar/main/borealis/content/borealis/<path>`
+Flurry (the desktop shell) docs: `https://raw.githubusercontent.com/AmazinAxel/polar/main/borealis/content/flurry/<path>`
 
 ## New setup
 
@@ -26,7 +26,7 @@ sudo nixos-rebuild switch --flake .#nixos   # first time only; afterward: nde
 - Profiles (pick exactly one): `desktop`, `laptop`, `headless` (servers), `arm`, `pi`, `default`. Page: `docs/profiles.md`.
 - Apps: add `borealis.nixosModules.<name>` to `modules`. List: `docs/apps.md`.
 - Borealis options (`borealis.*`): `docs/options.md`. Mesh options: `apps/mesh.md`.
-- Flurry settings: `home-manager.users.<user>.programs.flurry.settings.*`. Page: flurry `docs/settings.md`.
+- Flurry settings: `home-manager.users.<user>.programs.flurry.settings.*`. Page: flurry `docs/building-with-flurry.md`, under Settings.
 - Any other home-manager config: `home-manager.users.<user>.<option>`. Normal NixOS options work as usual.
 
 ## Rules that save time
@@ -37,10 +37,10 @@ sudo nixos-rebuild switch --flake .#nixos   # first time only; afterward: nde
 - Deploy with `nde` (this host), `nde host1 host2`, `nde -s` (switch now). Page: `docs/deploying.md`.
 - Check a change without building: `nix eval .#nixosConfigurations.<host>.config.<option>`.
 - One-off tools: `nsp <package...> -c <command> <args>`.
-- Desktop-included apps (yazi, tmux, gitui, Helix, Zen, GNOME Text Editor) come with the profile; each has a page in `apps/<name>.md`. Keybinds: `docs/keybinds.md`, shell shortcuts: `docs/shell.md`.
+- Desktop-included apps (yazi, tmux, gitui, Helix, Zen, GNOME Text Editor) come with the profile; each has a page in `apps/<name>.md`. Keybinds: `https://raw.githubusercontent.com/AmazinAxel/polar/main/borealis/src/lib/keybinds.ts` (for people: <https://borealis.amazinaxel.com/keybinds>), shell shortcuts: `docs/shell.md`.
 
 ## Page index
 
-Borealis: `README.md`, `docs/{getting-started,profiles,options,apps,deploying,keybinds,shell}.md`, `apps/{yazi,tmux,gitui,helix,zen,gnome-text-editor,desktop-apps,claude,mesh,pass-sync,wallpaper-optimize,bluetooth-audio,printing,valent,m}.md`
+Borealis: `README.md`, `docs/{profiles,options,apps,deploying,shell}.md`, `apps/{yazi,tmux,gitui,helix,zen,gnome-text-editor,desktop-apps,claude,mesh,pass-sync,wallpaper-optimize,bluetooth-audio,printing,valent,m}.md`
 
-Flurry: `README.md`, `docs/{installation,system-setup,settings,menus,keybinds,sideview}.md`
+Flurry: `README.md`, `docs/{building-with-flurry,menus,sideview}.md` (building-with-flurry: install, commands, settings, system setup)
