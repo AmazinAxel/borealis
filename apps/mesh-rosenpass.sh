@@ -8,13 +8,15 @@
 #                     replaces it, so the link is really down (removing the key would leave plain WireGuard on both ends)
 # Table lines: <peer> <wireguard pubkey> <static key file> <rosenpass public key|-> <endpoint|-> <dev>...
 # <key dir>/<peer>: rosenpass's key out (base64); <key dir>/.state: each peer's state, for `mesh-rp status`;
-# <key dir>/.since: each peer's last exchange, kept over restarts: rosenpass exits on any send error, and a restart
-# loop that began each peer's <stale> seconds again would hold a dead key forever
+# <key dir>/.since: each peer's last exchange and state, kept over restarts: a key still good goes back in place, and
+# rosenpass exits on any send error, so a restart loop that began each peer's <stale> seconds again would hold a dead
+# key forever
 # rosenpass runs as the same user, so it can write all of <key dir>: whatever is read back from there is checked first
 # (bash runs what it finds inside $(( )) and array subscripts)
-# Nothing runs on a fixed tick. It wakes for: a rosenpass key event; a link event (rtnetlink) on one of the peer
-# devices, since a device made again gets networkd's static keys back (networkd never rewrites an existing one); the
-# moment the oldest post-quantum key goes stale; and, only after a key could not be set, a retry 5 s later.
+# Nothing runs on a fixed tick. It wakes for: a rosenpass key event (checks every peer: it's one wg call); a link event
+# (rtnetlink) on one of the peer devices, since a device made again gets networkd's static keys; the moment the oldest
+# post-quantum key goes stale; 5 s after its start and after a key could not be set. networkd puts the static keys back on
+# existing devices too when it starts, with no event: the unit restarts this with it (partOf)
 set -u
 cfg=$1 table=$2 out=$3 stale=${4:-180} strict=${5:-0}
 declare -A pub mgd stf devs state since kern seen
@@ -38,10 +40,11 @@ while read -r n p f pk ep d; do
   [ "$ep" = - ] || toml+=$'\n'"endpoint = \"$ep\""
 done < "$table"
 printf '%s\n' "$toml" > "$out/.toml"
-[ ! -r "$out/.since" ] || while read -r n t; do
-  [[ $n =~ $name && $t =~ $num ]] && [ -n "${state[$n]+x}" ] && [ "$t" -le "$now" ] && since[$n]=$t
+[ ! -r "$out/.since" ] || while read -r n t st; do
+  [[ $n =~ $name && $t =~ $num ]] && [ -n "${state[$n]+x}" ] && [ "$t" -le "$now" ] || continue
+  since[$n]=$t; [ "$st" != pq ] || [ "${mgd[$n]}" = 0 ] || state[$n]=pq
 done < "$out/.since"
-mark() { local n s=; for n in "${!since[@]}"; do s+="$n ${since[$n]}"$'\n'; done; printf '%s' "$s" > "$out/.since"; }
+mark() { local n s=; for n in "${!since[@]}"; do s+="$n ${since[$n]} ${state[$n]}"$'\n'; done; printf '%s' "$s" > "$out/.since"; }
 mark
 
 # what the kernel holds, every device and peer in one call: this runs on every event, on a Pi Zero too
@@ -87,7 +90,7 @@ save() { # rewrites .state only when a peer's state changed
 
 fall() { # peer, reason: a managed pair lost its post-quantum key
   [ "${state[$1]}" = fallback ] || { [ "$strict" = 1 ] && drop "$1"; err "$1: $2, $([ "$strict" = 1 ] && echo "random preshared key, link down (strict)" || echo "falling back to the static key")"; }
-  state[$1]=fallback
+  state[$1]=fallback; mark
 }
 
 retry=
@@ -129,6 +132,7 @@ exec 3< <(
   kill "$m" "$r" 2>/dev/null
 )
 reconcile
+retry=1 # once more in 5 s: networkd may still be setting its devices up
 while :; do
   wait_for
   if [ -n "$to" ] && [ "$to" -le 0 ]; then reconcile; continue; fi
@@ -144,7 +148,7 @@ while :; do
             now; state[$n]=pq since[$n]=$now; mark ;;
           stale) fall "$n" "exchange expired" ;;
         esac
-        load; apply "$n"; save ;;
+        load; for n in "${!state[@]}"; do apply "$n"; done; save ;;
       [0-9]*) # "<index>: <dev>[@<link>]: <flags> ...": a device of ours made or changed, put its peers' keys back
         d=${line#*: } d=${d%%:*} d=${d%%@*}
         [ -n "${ours[$d]+x}" ] || continue
