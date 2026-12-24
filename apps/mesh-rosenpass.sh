@@ -1,4 +1,4 @@
-# mesh-rosenpass <rosenpass config> <peer table> <key dir> <stale seconds> <strict 0|1>   (borealis apps/mesh.nix, apps/mesh.md)
+# mesh-rosenpass <rosenpass config, no peers> <peer table> <key dir> <stale seconds> <strict 0|1>   (borealis apps/mesh.nix)
 # Runs rosenpass (all capabilities dropped) and owns every mesh WireGuard peer's preshared key:
 #   post-quantum key: the pair's last Rosenpass key (which has the static pair key mixed in), for up to <stale> seconds
 #                     after it was made, by the boot clock (counts suspend; Rosenpass's own clock doesn't)
@@ -6,26 +6,40 @@
 #                     so a pair whose Rosenpass is down still has today's key on both ends instead of a dead link.
 #                     strict=1: no fallback: a random key only this end knows (<key dir>/.drop-<peer>, new per fallback)
 #                     replaces it, so the link is really down (removing the key would leave plain WireGuard on both ends)
-# Table lines: <peer> <wireguard pubkey> <managed 0|1> <static key file> <dev>...
+# Table lines: <peer> <wireguard pubkey> <static key file> <rosenpass public key|-> <endpoint|-> <dev>...
 # <key dir>/<peer>: rosenpass's key out (base64); <key dir>/.state: each peer's state, for `mesh-rp status`;
-# <key dir>/.since: each peer's last exchange, kept over restarts: rosenpass exits after ten send errors, and a restart
+# <key dir>/.since: each peer's last exchange, kept over restarts: rosenpass exits on any send error, and a restart
 # loop that began each peer's <stale> seconds again would hold a dead key forever
+# rosenpass runs as the same user, so it can write all of <key dir>: whatever is read back from there is checked first
+# (bash runs what it finds inside $(( )) and array subscripts)
 # Nothing runs on a fixed tick. It wakes for: a rosenpass key event; a link event (rtnetlink) on one of the peer
 # devices, since a device made again gets networkd's static keys back (networkd never rewrites an existing one); the
 # moment the oldest post-quantum key goes stale; and, only after a key could not be set, a retry 5 s later.
 set -u
 cfg=$1 table=$2 out=$3 stale=${4:-180} strict=${5:-0}
-declare -A pub mgd stf devs state since kern
+declare -A pub mgd stf devs state since kern seen
+key='^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$' num='^[1-9][0-9]{0,9}$' name='^[a-z0-9][a-z0-9-]*$'
 now() { read -r now _ < /proc/uptime; now=${now%.*}; } # sets $now: no fork
 err() { echo "<3>mesh-rosenpass: $*" >&2; } # journald priority err
 now
-while read -r n p m f d; do
+toml=$(<"$cfg")
+while read -r n p f pk ep d; do
   [ -n "$n" ] || continue
-  pub[$n]=$p mgd[$n]=$m stf[$n]=$f devs[$n]=$d
+  pub[$n]=$p mgd[$n]=1 stf[$n]=$f devs[$n]=$d
   state[$n]=unknown since[$n]=$now
+  [ "$pk" != - ] || { mgd[$n]=0; continue; }
+  # rosenpass exits on a peer it can't load, for all of them: leave that one out (it falls back like any other)
+  k=; [ ! -r "$f" ] || read -r k < "$f"
+  [[ $k =~ $key ]] || { err "$n: no static key (mesh-psk push), left out"; continue; }
+  h=$(sha256sum < "$pk") sz=$(stat -Lc %s "$pk")
+  [ "$sz" = 524160 ] && [ -z "${seen[$h]+x}" ] || { err "$n: bad or duplicate rosenpass public key, left out"; continue; }
+  seen[$h]=1
+  toml+=$'\n\n[[peers]]\n'"public_key = \"$pk\""$'\n'"pre_shared_key = \"$f\""$'\n'"key_out = \"$out/$n\""
+  [ "$ep" = - ] || toml+=$'\n'"endpoint = \"$ep\""
 done < "$table"
+printf '%s\n' "$toml" > "$out/.toml"
 [ ! -r "$out/.since" ] || while read -r n t; do
-  [ -z "${state[$n]+x}" ] || [ -z "$t" ] || since[$n]=$t
+  [[ $n =~ $name && $t =~ $num ]] && [ -n "${state[$n]+x}" ] && [ "$t" -le "$now" ] && since[$n]=$t
 done < "$out/.since"
 mark() { local n s=; for n in "${!since[@]}"; do s+="$n ${since[$n]}"$'\n'; done; printf '%s' "$s" > "$out/.since"; }
 mark
@@ -46,7 +60,7 @@ apply() { # peer (after load): put the key its state wants on each of its device
     return 0
   fi
   read -r k < "$f" # no newline in rosenpass's: read fails but sets k
-  [ "${#k}" = 44 ] || { retry=1; return 0; } # mid-write: again in 5 s
+  [[ $k =~ $key ]] || { retry=1; return 0; } # mid-write: again in 5 s
   for d in ${devs[$n]}; do
     c=${kern[$d ${pub[$n]}]-}
     [ -n "$c" ] || continue # not a peer there (or the device is down/recreating): wg set would add it; its link event comes back here
@@ -110,7 +124,7 @@ for n in "${!devs[@]}"; do for d in ${devs[$n]}; do ours[$d]=1; done; done
 # rosenpass parses every peer's packets: no capabilities (only this loop's wg set needs CAP_NET_ADMIN)
 exec 3< <(
   ip -o monitor link & m=$!
-  setpriv --inh-caps=-all --ambient-caps=-all -- rosenpass exchange-config "$cfg" & r=$!
+  setpriv --inh-caps=-all --ambient-caps=-all -- rosenpass exchange-config "$out/.toml" & r=$!
   wait -n
   kill "$m" "$r" 2>/dev/null
 )
@@ -123,7 +137,7 @@ while :; do
       output-key\ *) # rosenpass prints "output-key peer <id> key-file "<file>" exchanged|stale"
         read -r _ _ _ _ f why _ <<<"$line"
         f=${f//\"/}; n=${f##*/}
-        [ -n "${state[$n]+x}" ] || continue
+        [[ $n =~ $name ]] && [ -n "${state[$n]+x}" ] || continue
         case $why in
           exchanged)
             [ "${state[$n]}" = pq ] || echo "mesh-rosenpass: $n: post-quantum key in place" >&2
