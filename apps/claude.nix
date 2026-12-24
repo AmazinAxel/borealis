@@ -36,27 +36,37 @@
       [[ $st =~ ([0-9]+)\ ins ]] && add=''${BASH_REMATCH[1]}
       [[ $st =~ ([0-9]+)\ del ]] && del=''${BASH_REMATCH[1]}
 
-      # limits only update on this session's replies; a change here is the freshest, so share it
+      # limits only update on a reply, so numbers no session has shown yet are the newest and replace the shared ones, even
+      # when lower (a usage reset can keep resets_at). Numbers already seen are stale: idle, or carried over /clear, /resume or /login
       # keyed per account: after /login to another account the old one's numbers never merge in
       acct=$(jq -r '.oauthAccount.accountUuid // "-"' "''${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" 2>/dev/null) || acct=-
       f=''${XDG_CACHE_HOME:-$HOME/.cache}/claude-statusline-$acct
       [[ $sid == */* || $sid == *..* ]] && sid=invalid
-      p=''${XDG_RUNTIME_DIR:-/tmp}/claude-statusline-$sid-$acct
+      seen=''${XDG_RUNTIME_DIR:-/tmp}/claude-statusline- p=$seen$sid
       # u: 5h % gained since this session started (includes other sessions running meanwhile)
-      ls=-1 lw=-1 lsr=0 lwr=0 u=0
-      read -r ls lw lsr lwr u 2>/dev/null <"$p" || true
-      if [[ "$s $w $sr $wr" != "$ls $lw $lsr $lwr" ]]; then
-        if (( sr != lsr && ls >= 0 )); then u=$(( u + s )); elif (( ls >= 0 && s > ls )); then (( u += s - ls )); fi
-        echo "$s $w $sr $wr $u" >"$p"
-      fi
-      # merge per window, so an idle session's stale numbers never beat fresher ones:
-      # a later reset (>10m apart, resets_at jitters) is a new window, else usage only grows
+      ls=-1 lw=-1 lsr=0 lwr=0 u=0 la=$acct
+      read -r ls lw lsr lwr u la 2>/dev/null <"$p" || true
       fs=-1 fw=-1 fsr=0 fwr=0
       read -r fs fw fsr fwr 2>/dev/null <"$f" || true
-      o="$fs $fw $fsr $fwr"
-      if (( sr > fsr + 600 )); then fs=$s fsr=$sr; elif (( sr + 600 >= fsr && s > fs )); then fs=$s; fi
-      if (( wr > fwr + 600 )); then fw=$w fwr=$wr; elif (( wr + 600 >= fwr && w > fw )); then fw=$w; fi
-      [[ "$fs $fw $fsr $fwr" != "$o" ]] && echo "$fs $fw $fsr $fwr" >"$f"
+      if [[ "$s $w $sr $wr" != "$ls $lw $lsr $lwr" ]]; then
+        [[ $la == "$acct" ]] || ls=-1 u=0
+        # a later reset (>10m apart, resets_at jitters) is a new window
+        if (( s >= 0 && ls >= 0 )); then
+          if (( sr > lsr + 600 )); then (( u += s )) || true; elif (( s > ls )); then (( u += s - ls )) || true; fi
+        fi
+        new=1
+        for i in "$seen"*; do
+          read -r a b c d _ 2>/dev/null <"$i" || continue
+          # an expired window is left out (-1): compare only what is there
+          if (( (s < 0 || (s == a && sr == c)) && (w < 0 || (w == b && wr == d)) )); then new=0; break; fi
+        done
+        echo "$s $w $sr $wr $u $acct" >"$p"
+        if (( new )); then
+          (( s >= 0 )) && fs=$s fsr=$sr
+          (( w >= 0 )) && fw=$w fwr=$wr
+          echo "$fs $fw $fsr $fwr" >"$f"
+        fi
+      fi
       s=$fs w=$fw sr=$fsr wr=$fwr
       now=$EPOCHSECONDS # no strftime, so no time zone file to load
       # a window that already reset is 0% until the next reply says otherwise
@@ -120,7 +130,7 @@
       fit $(( cols - ''${#l} - 2 )) || { sep=$'\n'; fit "$cols" || k=0; }
       right="" rw=0
       for (( i = 0; i < k; i++ )); do bar "''${pct[i]}" "$bw" "''${rst[i]}" "''${thr[i]}"; done
-      right="''${right% }$r"; (( rw && rw-- )) || :
+      right="''${right% }$r"; (( rw && rw-- )) || true
 
       if [[ $sep == "  " ]]; then
         printf '%s%*s%s' "$left" $(( cols - ''${#l} - rw )) "" "$right"
