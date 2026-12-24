@@ -52,25 +52,25 @@
   rpKey = n: let f = cfg.rosenpassKeys + "/${n}.pk"; in if cfg.rosenpassKeys != null && builtins.pathExists f then f else null;
   rpPeers = lib.optionalAttrs (rpOn && rpKey name != null)
     (lib.filterAttrs (n: p: rpKey n != null && (isHub || n == cfg.hub || me.trusted || p.trusted)) otherHosts);
-  # who opens the exchange: hosts toward the hub, trusted hosts toward everyone. The hub and untrusted hosts only answer
-  rpEndpoint = n: if isHub || !(n == cfg.hub || me.trusted) then null else "${ip4 1 peers.${n}}:${toString rpPort}";
+  # who opens the exchange: hosts toward the hub, trusted hosts toward untrusted ones, the lower id of two trusted hosts.
+  # Exactly one side of a pair: two exchanges at once leave each end with a different key, again at every rekey
+  rpEndpoint = n: let p = peers.${n}; in
+    if !isHub && (n == cfg.hub || (me.trusted && (!p.trusted || me.id < p.id))) then "${ip4 1 p}:${toString rpPort}" else null;
+  wgKeyRe = "[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]="; # 32 bytes, canonical base64
+  shared = vs: lib.attrNames (lib.filterAttrs (n: v: lib.any (m: m != n && vs.${m} == v) (lib.attrNames vs)) vs); # names whose value another has too
   # every WireGuard peer this host has, with its devices: mesh-rosenpass keeps each one's preshared key right
   wgPeers = lib.zipAttrs ([ (lib.mapAttrs (_: _: "wg0") otherHosts) ]
     ++ [ (if isHub then lib.mapAttrs (_: _: "wg1") others else { ${cfg.hub} = "wg1"; }) ]
     ++ [ (if isHub then lib.mapAttrs (_: _: "wgx") (lib.filterAttrs (n: p: p.trusted && !p.mobile) others)
           else lib.optionalAttrs me.trusted { ${cfg.hub} = "wgx"; }) ]);
-  rpTable = pkgs.writeText "mesh-rosenpass-peers" (lib.concatStrings (lib.mapAttrsToList (n: ds:
-    "${n} ${keyed.${n}.pubkey} ${if rpPeers ? ${n} then "1" else "0"} ${rpCred}/psk_${n} ${toString ds}\n") (lib.filterAttrs (n: _: keyed ? ${n}) wgPeers)));
+  rpTable = pkgs.writeText "mesh-rosenpass-peers" (lib.concatStrings (lib.mapAttrsToList (n: ds: let ep = if rpPeers ? ${n} then rpEndpoint n else null; in
+    "${n} ${keyed.${n}.pubkey} ${rpCred}/psk_${n} ${if rpPeers ? ${n} then "${rpKey n}" else "-"} ${if ep == null then "-" else ep} ${toString ds}\n") (lib.filterAttrs (n: _: keyed ? ${n}) wgPeers)));
+  # the script adds the peers from rpTable: rosenpass exits on one it can't load
   rpConfig = (pkgs.formats.toml { }).generate "mesh-rosenpass.toml" {
     public_key = "${rpCred}/public";
     secret_key = "${rpCred}/secret";
     listen = [ "${ip4 1 me}:${toString rpPort}" ];
     verbosity = "Quiet";
-    peers = lib.mapAttrsToList (n: _: {
-      public_key = "${rpKey n}";
-      pre_shared_key = "${rpCred}/psk_${n}"; # mixed into every exchange: the result is never weaker than the static key
-      key_out = "/run/mesh-rosenpass/${n}";
-    } // lib.optionalAttrs (rpEndpoint n != null) { endpoint = rpEndpoint n; }) rpPeers;
   };
   # mesh-psk-bundle <seed file> <epoch> <own pubkey> < "peer pubkey" lines: "peer key" lines, each pair's preshared key
   # (same on both ends: keys sorted, C collation). Runs as root on a desktop: the seed never leaves it
@@ -228,6 +228,12 @@ in {
       { assertion = hub.pubkey != null -> hub.endpoints.hub != null; message = "borealis.mesh.peers.${cfg.hub}: endpoint or endpoints.hub unset"; } # keyless hub: nobody peers with it yet
       { assertion = isHub -> cfg.externalInterface != null; message = "borealis.mesh.externalInterface unset on the hub"; }
       { assertion = cfg.rosenpass -> cfg.presharedKeys != null; message = "borealis.mesh.rosenpass needs presharedKeys: it mixes them in and falls back to them"; }
+      (let bad = lib.attrNames (lib.filterAttrs (_: p: builtins.match wgKeyRe p.pubkey == null) keyed); in
+        { assertion = bad == [ ]; message = "borealis.mesh: not a WireGuard public key: ${toString bad}"; })
+      (let dup = shared (lib.mapAttrs (_: p: p.pubkey) keyed); in
+        { assertion = dup == [ ]; message = "borealis.mesh: same WireGuard public key on ${toString dup}: one of them posed as the other"; })
+      (let dup = shared (lib.mapAttrs (n: _: builtins.hashFile "sha256" (rpKey n)) (lib.filterAttrs (n: _: rpOn && rpKey n != null) hosts)); in
+        { assertion = dup == [ ]; message = "borealis.mesh.rosenpassKeys: same key for ${toString dup}: one of them posed as the other"; })
     ];
 
     systemd.services.wireguard-key = {
@@ -490,6 +496,8 @@ in {
           iifname != { "lo", "wg0", "wg1", "wgx" } ip saddr 10.77.0.0/16 drop # mesh sources only from the tunnels (rogue LAN/DHCP/RA)
           iifname != { "lo", "wg0", "wg1", "wgx" } ip6 saddr fd77::/16 drop
           iifname != { "wg0", "wg1" } accept
+          ${lib.optionalString (isHub && rpPeers != { }) (lib.concatMapStrings (p: ''ip saddr ${ip4 1 p} udp dport ${toString rpPort} limit rate 5/second burst 20 packets accept
+          '') (lib.attrValues rpPeers) + "udp dport ${toString rpPort} drop # each packet costs the Pi ~10 ms: only Rosenpass peers, a handshake is 2 packets every 2 min. Before ct: a replayed flow is established")}
           ct state != new accept
           iifname { "wg0", "wg1" } udp dport ${toString config.services.wgautomesh.settings.gossip_port} accept
           ${lib.optionalString (me.openPorts != [ ]) "tcp dport ${tcpSet me.openPorts} accept"}
@@ -497,7 +505,6 @@ in {
           ${lib.optionalString (trusted != { } && isHub) "iifname \"wg1\" ip6 saddr ${set trusted6} accept"}
           ${lib.optionalString (!isHub) (relayRules trustedPhones null + lib.optionalString (sshPorts != [ ]) (relayRules trustedHosts sshPorts))}
           ${lib.optionalString (cfg.moshServer && !isHub && trustedHosts != { }) ''iifname "wg1" ip saddr ${set (lib.mapAttrsToList (_: ip4 1) trustedHosts)} udp dport ${toString moshPorts.from}-${toString moshPorts.to} accept''}
-          ${lib.optionalString (rpOn && isHub) ''iifname { "wg0", "wg1" } udp dport ${toString rpPort} accept''}
           ${lib.optionalString (rpOn && !isHub && trustedHosts != { }) ''iifname "wg1" ip saddr ${set (lib.mapAttrsToList (_: ip4 1) trustedHosts)} udp dport ${toString rpPort} accept''}
           drop
         }
@@ -675,7 +682,11 @@ in {
                 set -a missing $h; continue # not deployed with rosenpass on yet, offline, or no key made
               end
               set -l sum (${pkgs.coreutils}/bin/sha256sum < $t | string sub -l 64)
-              set -l old (${if remote then ''${sshBh} "sha256sum < ${rpKeys}/$h.pk 2>/dev/null"'' else "sha256sum < ${rpKeys}/$h.pk 2>/dev/null"} | string sub -l 64)
+              # one host's key under another's name would shut both out (peer ids must be unique)
+              if ${if remote then ''${sshBh} "for f in ${rpKeys}/*.pk; sha256sum \$f; end"'' else "begin; for f in ${rpKeys}/*.pk; sha256sum $f; end; end"} | string match -v -- "*/$h.pk" | string match -q -- "$sum *"
+                echo "$h: another host has this Rosenpass public key: refusing" >&2; continue
+              end
+              set -l old (${if remote then ''${sshBh} "test -e ${rpKeys}/$h.pk; and sha256sum < ${rpKeys}/$h.pk"'' else "test -e ${rpKeys}/$h.pk; and sha256sum < ${rpKeys}/$h.pk"} | string sub -l 64)
               test "$sum" = "$old"; and continue
               if test -n "$old" # a changed key: a reinstalled host, or someone posing as it
                 read -P "$h: its Rosenpass public key changed (sha256 $old -> $sum). Replace it? [y/N] " -l ok
