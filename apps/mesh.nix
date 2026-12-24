@@ -295,11 +295,12 @@ in {
     };
     # rosenpass plus apps/mesh-rosenpass.sh, which sets every mesh peer's preshared key: the pair's Rosenpass key while
     # one is fresh (3 min by the boot clock), the static key otherwise. Runs only with someone to exchange with
-    systemd.services.mesh-rosenpass = lib.mkIf (rpPeers != { }) {
+    systemd.services.mesh-rosenpass = lib.mkIf (rpPeers != { }) rec {
       description = "Rosenpass: post-quantum preshared keys for the mesh";
-      wantedBy = [ "multi-user.target" ];
-      wants = [ "mesh-rosenpass-key.service" ];
-      after = [ "mesh-rosenpass-key.service" "systemd-networkd.service" ];
+      wantedBy = [ "multi-user.target" "systemd-networkd.service" ];
+      partOf = [ "systemd-networkd.service" ]; # its start puts the static keys back on every device
+      wants = [ "mesh-rosenpass-key.service" "sys-subsystem-net-devices-wg1.device" ]; # wg1: its address is what rosenpass listens on (a restart every 5 s until then costs a Pi seconds of CPU at boot)
+      after = wants ++ [ "systemd-networkd.service" ];
       unitConfig.RequiresMountsFor = [ dir ];
       unitConfig.ConditionPathExists = "${rpDir}/secret";
       stopIfChanged = false; # a deploy restarts it (stop + start would drop the runtime directory)
@@ -307,7 +308,7 @@ in {
       serviceConfig = {
         ExecStart = "${pkgs.writeShellScript "mesh-rosenpass" (builtins.readFile ./mesh-rosenpass.sh)} ${rpConfig} ${rpTable} /run/mesh-rosenpass 180 ${if cfg.rosenpassStrict then "1" else "0"}";
         Restart = "always";
-        RestartSec = 5; # also covers the boot before wg1 has its address to listen on
+        RestartSec = 5; # also covers wg1 up but without its address yet
         DynamicUser = true;
         RuntimeDirectory = "mesh-rosenpass";
         RuntimeDirectoryMode = "0700";
