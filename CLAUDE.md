@@ -22,6 +22,7 @@ Opinionated NixOS + home-manager base that other flakes import. **Public repo**:
 - **CI**: evaluation only, actions pinned by commit. The weekly flake.lock PR merges once `ci.yml` passes on that commit.
 
 ## Accepted risks (don't re-report)
+- Claude Code on the laptops runs unsandboxed, unprompted and with every folder trusted, on purpose. Whatever steers it (a repo's hooks, text it reads) acts as the user: the managed denies only stop accidents.
 - Input updates reach every host unreviewed and run as root (`nde -u`, weekly lock merge), single-maintainer inputs included.
 - lantian's binary cache is trusted for the CachyOS kernel.
 - On wg1 the hub can forge a trusted host's relay address and so reach sshd; key login is still required.
