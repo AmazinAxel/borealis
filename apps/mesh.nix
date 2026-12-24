@@ -1,4 +1,4 @@
-{ lib, config, pkgs, ... }: let
+{ borealis, lib, config, pkgs, ... }: let
   # Kernel WireGuard mesh, one key per host:
   #   wg0: direct links between NixOS hosts; wgautomesh finds the ones on the same LAN by asking over wg1
   #   wg1: every host and phone through the hub. `<host>` (its wg1 address) goes over wg0 while a direct link is up
@@ -180,9 +180,15 @@
     iifname "wg1" ip6 saddr ${set (lib.mapAttrsToList (_: ip6 1) sel)}${ps} accept
   '';
   tcpSet = ports: set (map toString ports);
+  moshPorts = { from = 60001; to = 60100; }; # mosh-server takes the first free one from 60001
+  # server only: the mosh client is a perl script (banned on headless). Copied on x86_64, no emulation (as xfs-slim)
+  moshServer = let native = if pkgs.stdenv.buildPlatform.system == "x86_64-linux" then pkgs else borealis.nixpkgs.legacyPackages.x86_64-linux; in
+    native.runCommand "mosh-server-${pkgs.mosh.version}" { disallowedReferences = [ pkgs.mosh ]; } "install -Dm555 -t $out/bin ${pkgs.mosh}/bin/mosh-server";
 in {
   options.borealis.mesh = with lib; {
     hub = mkOption { type = types.str; }; # peer reachable from anywhere (public address or UDP tunnel): relay, exit node
+    moshServer = mkOption { type = types.bool; default = false; }; # mosh-server, its UDP ports open to trusted peers
+    phoneDns = mkOption { type = types.listOf types.str; default = [ ]; }; # mesh-phone's DNS line: resolvers, then search domains (all the phone's DNS while the tunnel is up)
     externalInterface = mkOption { type = types.nullOr types.str; default = null; }; # hub's uplink for exit NAT
     keysFile = mkOption { type = types.nullOr types.path; default = null; }; # { host = pubkey; } written by mesh-enroll: set ./mesh-keys.json at the flake root
     # null: off. A number (the epoch) turns them on: `mesh-psk push` the keys first, then every host at once with boot +
@@ -252,7 +258,7 @@ in {
       # wgautomesh's known LAN links, written only when one changes; DynamicUser refuses a /var/lib/private that isn't 0700
       { directory = "/var/lib/private/wgautomesh"; mode = "0700"; defaultPerms = { user = "root"; group = "root"; mode = "0700"; }; }
     ];
-    environment.systemPackages = [ wgBin ]; # `sudo wg show`, the runbooks' `wg set`
+    environment.systemPackages = [ wgBin ] ++ lib.optional cfg.moshServer moshServer; # `sudo wg show`, the runbooks' `wg set`
 
     # preshared keys: ${pskDir}/<peer>, pushed by mesh-psk from a desktop (no unit here makes them: a host never sees
     # the seed). networkd reads them with the private key; this bind mount (impermanence) has to be up first. A peer
@@ -490,6 +496,7 @@ in {
           ${lib.optionalString (trusted != { }) "iifname ${if isHub then "{ \"wg0\", \"wg1\" }" else "\"wg0\""} ip saddr ${set trusted4} accept"}
           ${lib.optionalString (trusted != { } && isHub) "iifname \"wg1\" ip6 saddr ${set trusted6} accept"}
           ${lib.optionalString (!isHub) (relayRules trustedPhones null + lib.optionalString (sshPorts != [ ]) (relayRules trustedHosts sshPorts))}
+          ${lib.optionalString (cfg.moshServer && !isHub && trustedHosts != { }) ''iifname "wg1" ip saddr ${set (lib.mapAttrsToList (_: ip4 1) trustedHosts)} udp dport ${toString moshPorts.from}-${toString moshPorts.to} accept''}
           ${lib.optionalString (rpOn && isHub) ''iifname { "wg0", "wg1" } udp dport ${toString rpPort} accept''}
           ${lib.optionalString (rpOn && !isHub && trustedHosts != { }) ''iifname "wg1" ip saddr ${set (lib.mapAttrsToList (_: ip4 1) trustedHosts)} udp dport ${toString rpPort} accept''}
           drop
@@ -515,6 +522,7 @@ in {
     };
     networking.firewall.interfaces = lib.genAttrs [ "wg0" "wg1" ] (_: {
       allowedTCPPorts = lib.mkIf config.services.openssh.enable config.services.openssh.ports;
+      allowedUDPPortRanges = lib.optional cfg.moshServer moshPorts; # mesh-trust: trusted peers only
       allowedUDPPorts = [ config.services.wgautomesh.settings.gossip_port ] # gossip runs over the mesh
         ++ lib.optional rpOn rpPort; # Rosenpass, inside the mesh only; mesh-trust decides who may open an exchange
     });
@@ -799,7 +807,7 @@ in {
         ${jq} --arg h $h --arg k $pub '.[$h] = $k' $kf > $kf.new; and mv $kf.new $kf; or return
         ${push}; or return
         rm -f $kf
-        printf '%s\n' "[Interface]" "PrivateKey = $priv" "Address = 10.77.1.$id/32, fd77:1::$id/128" ${lib.optionalString tunnelled ''"MTU = 1280"''} \
+        printf '%s\n' "[Interface]" "PrivateKey = $priv" "Address = 10.77.1.$id/32, fd77:1::$id/128" ${lib.optionalString tunnelled ''"MTU = 1280"''} ${lib.optionalString (cfg.phoneDns != [ ]) ''"DNS = ${lib.concatStringsSep ", " cfg.phoneDns}"''} \
           "[Peer]" "PublicKey = ${hub.pubkey}" ${lib.optionalString pskOn ''"PresharedKey = $psk"''} "Endpoint = ${hub.endpoints.hub}" "AllowedIPs = 10.77.1.0/24, fd77:1::/64" "PersistentKeepalive = 25" \
           | ${pkgs.qrencode}/bin/qrencode -t ansiutf8
         set -e priv psk
