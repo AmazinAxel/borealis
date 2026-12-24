@@ -115,6 +115,7 @@ in {
   systemd = {
     tmpfiles.rules = [
       "R! ${home}/*/.Trash-* - - - - -" # wipe trash in each persisted folder on boot
+      "d /run/media/system 0755 ${user} root -" # usb mount points: user-owned so eject and unplug can drop the empty dir systemd leaves
       "z /persist${home}/.gnupg 0700 - - -" # impermanence mode only applies on creation
       "z /persist${home}/.password-store 0700 - - -"
       "z /persist${home}/.local/share/fish 0700 - - -"
@@ -213,6 +214,7 @@ in {
     # hand: sudo systemd-mount /dev/sdX1); noexec: nothing on a stick runs from it
     udev.extraRules = ''
       ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_TYPE}=="vfat|exfat|ntfs", RUN+="${config.systemd.package}/bin/systemd-mount --no-block --automount=yes --timeout-idle-sec=10s --collect --owner=${user} -o nosuid,nodev,noexec $devnode"
+      ACTION=="remove", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_LABEL}=="?*", RUN+="${pkgs.coreutils}/bin/rmdir /run/media/system/$env{ID_FS_LABEL}"
     '';
     logind.settings.Login.HandlePowerKey = "ignore"; # Don't turn off computer on power key press
 

@@ -17,8 +17,11 @@
       case $p in /run/media/system/?*) r=''${p#/run/media/system/}; d=/run/media/system/''${r%%/*}; break ;; esac
     done
     [ -n "''${d:-}" ] || { echo "not on a USB drive"; read -r _; exit; }
-    cd / && ya emit cd "$HOME" # not the drive list yet: previewing the hovered drive remounts it mid-stop ("Job canceled")
-    ${config.systemd.package}/bin/systemd-umount "$d" && ya emit cd /run/media/system || read -r _ # failed: keep the error on screen
+    sd=${config.systemd.package}/bin; u=$($sd/systemd-escape --path "$d")
+    # automount first: yazi listing /run/media/system re-triggers it mid-unmount (the old first-try failure); then the
+    # mount, then the leftover mount point (user-owned parent, desktop.nix) so the drive leaves the list at once
+    cd / && $sd/systemctl stop "$u.automount" && ya emit cd /run/media/system &&
+      $sd/systemctl stop "$u.mount" && rmdir "$d" || read -r _ # failed: keep the error on screen
   '';
   cacheDir = "${config.users.users.${config.borealis.user}.home}/.cache/yazi";
   # decoders yazi runs on whatever file is hovered (a hostile image/video/pdf/archive is one exploit away from running as
