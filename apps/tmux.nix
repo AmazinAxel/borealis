@@ -37,6 +37,7 @@
     [ "$(${config.systemd.package}/bin/systemctl is-system-running)" = stopping ] && exit
     exec 9>"''${XDG_RUNTIME_DIR:?}/tmux-save.lock"; ${pkgs.util-linux}/bin/flock 9 # a slow older snapshot must not land last
     out=$(tmux -u lsp -a -F $'#S\t#I\t#P\t#{window_layout}\t#{pane_current_path}\t#{pane_pid}' | while IFS=$'\t' read -r s w p layout dir pid; do # -u: else tabs print as _
+      [[ $pid =~ ^[0-9]+$ ]] || continue # a tab or newline in a directory's name: the rest of the line is its, not tmux's
       read -ra st < /proc/$pid/stat; fg=''${st[7]} cmd= # foreground process group of the pane's tty
       if [ "$fg" != "$pid" ] && mapfile -d "" -t a < /proc/$fg/cmdline 2>/dev/null; then
         n=''${a[0]##*/}; n=''${n#.}; a[0]=''${n%-wrapped*}; cmd=''${a[*]@Q} # bare name: store paths go stale
