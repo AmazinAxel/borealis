@@ -50,6 +50,8 @@ in {
       while (( $# )); do
         case $1 in
           -c) shift; break ;;
+          # ssh joins the names into one line for the build host's shell
+          *[!A-Za-z0-9._+-]*) echo "nsp: bad package name: $1" >&2; exit 2 ;;
           *) refs+=("nixpkgs#$1"); shift ;;
         esac
       done
