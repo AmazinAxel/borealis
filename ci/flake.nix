@@ -10,7 +10,7 @@
   };
 
   outputs = { nixpkgs, borealis, ... }: let
-    key = c: "${builtins.substring 0 43 (builtins.hashString "sha256" c)}="; # dummy pubkeys: 44 base64-ish chars
+    key = c: "${builtins.substring 0 42 (builtins.hashString "sha256" c)}0="; # dummy pubkeys: 32 bytes of base64
     mesh = { name, ... }: {
       borealis = {
         user = "ci";
