@@ -100,6 +100,7 @@ in {
           { directory = ".local/share/fish"; mode = "0700"; } # shell history
           ".local/share/mpd"
           ".local/share/flurry-sideview"
+          { directory = ".config/flurry-sideview"; mode = "0700"; } # claude-token (claude setup-token): lost, the sideview's chat gets the main Claude login instead
           ".local/state/flurry" # last sync time, bluetooth order
           ".local/state/wireplumber" # per-route volumes (speaker zeroed each start below)
         ];

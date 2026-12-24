@@ -1,5 +1,23 @@
 { borealis, config, lib, pkgs, ... }: let
   inherit (config.borealis) user;
+  mods = [
+    "ad97bb70-0066-4e42-9b5f-173a5e42c6fc" # better pins/essentials
+    "a6335949-4465-4b71-926c-4a52d34bc9c0" # better find bar
+    "81fcd6b3-f014-4796-988f-6c3cb3874db8" # declutter context menu
+    "c6813222-6571-4ba6-8faf-58f3343324f6" # remove rounded corners
+    "d8b79d4a-6cba-4495-9ff6-d6d30b0e94fe" # better active tab highlight
+    "e51b85e6-cef5-45d4-9fff-6986637974e1" # smaller toast
+  ];
+  # their CSS styles the browser's own UI (the URL bar too), and zen-browser-flake downloads it from the store's main
+  # branch, unchecked. Pinned here; a new mod or version: rev + hash
+  modStore = pkgs.fetchFromGitHub {
+    owner = "zen-browser";
+    repo = "theme-store";
+    rev = "7173dba5d060417fd65764b706856ae609496e31";
+    nonConeMode = true;
+    sparseCheckout = map (m: "/themes/${m}/") mods ++ [ "!*.png" ];
+    hash = "sha256-r+wHoWAPOE4xtHZjzkMDTICQ2UArC9q0DoLiYBTgjoI=";
+  };
 in {
   environment.sessionVariables.MOZ_DBUS_REMOTE = "1"; # fix zen screensharing
   environment.persistence."/persist".users.${user}.directories = [ { directory = ".config/zen"; mode = "0700"; } ];
@@ -142,15 +160,27 @@ in {
           };
         };
 
-        mods = [
-          "ad97bb70-0066-4e42-9b5f-173a5e42c6fc" # better pins/essentials
-          "a6335949-4465-4b71-926c-4a52d34bc9c0" # better find bar
-          "81fcd6b3-f014-4796-988f-6c3cb3874db8" # declutter context menu
-          "c6813222-6571-4ba6-8faf-58f3343324f6" # remove rounded corners
-          "d8b79d4a-6cba-4495-9ff6-d6d30b0e94fe" # better active tab highlight
-          "e51b85e6-cef5-45d4-9fff-6986637974e1" # smaller toast
-        ];
+        inherit mods;
       };
+      # before the flake's own fragment (priority 100), which only downloads a mod whose directory is missing. Zen reads
+      # each mod's settings from these files, so they stay in its layout
+      activationFragments.default = [{ priority = 50; text = ''
+        zen="${hm.config.programs.zen-browser.profilesPath}/${hm.config.programs.zen-browser.profiles.default.path}"
+        pinned=; [ "$(cat "$zen/zen-mods-pin" 2>/dev/null)" = ${modStore} ] && pinned=1
+        for m in ${toString mods}; do [ -d "$zen/chrome/zen-themes/$m" ] || pinned=; done
+        if [ -z "$pinned" ]; then
+          mkdir -p "$zen/chrome/zen-themes"
+          for m in ${toString mods}; do
+            rm -rf "$zen/chrome/zen-themes/$m"
+            cp -r --no-preserve=mode ${modStore}/themes/$m "$zen/chrome/zen-themes/$m"
+          done
+          [ -s "$zen/zen-themes.json" ] || echo '{}' > "$zen/zen-themes.json"
+          # a mod switched off in Zen stays off
+          ${lib.getExe pkgs.jq} -s '.[0] as $old | reduce .[1:][] as $m ($old; .[$m.id] = $m + ($old[$m.id] // {} | with_entries(select(.key == "enabled"))))' \
+            "$zen/zen-themes.json" ${modStore}/themes/*/theme.json > "$zen/zen-themes.json.new" \
+            && mv "$zen/zen-themes.json.new" "$zen/zen-themes.json" && echo ${modStore} > "$zen/zen-mods-pin"
+        fi
+      ''; }];
     };
 
     xdg.mimeApps.defaultApplications."application/pdf" = "zen-beta.desktop";
