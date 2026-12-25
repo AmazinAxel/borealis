@@ -88,9 +88,9 @@ in {
       optionalDeps = with pkgs; [ jq fd ripgrep fzf zoxide decoders ];
       extraPackages = with pkgs; [ zip zstd ];
       # patches: no preview flicker while scrolling, a which-key popup that fits the width, synchronized sixel
-      # redraws; every built-in border square
+      # redraws, sftp only to a host whose key is in known_hosts (upstream takes any); every built-in border square
       yazi-unwrapped = pkgs.yazi-unwrapped.overrideAttrs (o: {
-        patches = (o.patches or [ ]) ++ [ ./yazi-keep-preview.patch ./yazi-which-fit.patch ./yazi-sixel-sync.patch ];
+        patches = (o.patches or [ ]) ++ [ ./yazi-keep-preview.patch ./yazi-which-fit.patch ./yazi-sixel-sync.patch ./yazi-hostkey.patch ];
         postPatch = (o.postPatch or "") + ''
           find . -name '*.rs' -exec sed -i s/BorderType::Rounded/BorderType::Plain/g {} +
         '';
