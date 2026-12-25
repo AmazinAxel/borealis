@@ -405,7 +405,8 @@ in {
     };
     security.polkit.extraConfig = lib.mkIf (!isHub && me.trusted && config.security.polkit.enable) ''
       polkit.addRule(function(action, subject) {
-        if (action.id == "org.freedesktop.systemd1.manage-units" && action.lookup("unit") == "wg-exit.service" && subject.user == "${config.borealis.user}") {
+        if (action.id == "org.freedesktop.systemd1.manage-units" && action.lookup("unit") == "wg-exit.service" &&
+            subject.user == "${config.borealis.user}" && subject.local && subject.active) { // over ssh: with the password
           return polkit.Result.YES;
         }
       });
