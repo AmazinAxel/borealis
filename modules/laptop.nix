@@ -16,7 +16,7 @@
     exec ${pkgs.tlp}/bin/tlp $mode
   '';
 in {
-  imports = [ ./desktop.nix ];
+  imports = [ ./desktop.nix ./lock-limits.nix ];
   home-manager.users.${config.borealis.user}.imports = [ ../home-manager/laptop.nix ];
 
   boot.initrd = {
@@ -33,6 +33,7 @@ in {
   # The text consoles (Ctrl+Alt+F2 works at the lock screen too) and greetd: no finger alone and 8 s per wrong password, or
   # they'd sidestep the lock screen's limits on tries
   security.pam.services.login = { fprintAuth = false; failDelay = { enable = true; delay = 8000000; }; };
+  security.sudo-rs.extraConfig = "Defaults timestamp_timeout=1"; # not 15 min of root for whoever takes an open laptop, or a program in that terminal
 
   # flaws nixpkgs doesn't fix yet, in the two daemons that parse radio frames: only the daemons, not the library everything links.
   # Delete each once nixpkgs has bluez 5.88 / an iwd after 3.12
@@ -69,7 +70,8 @@ in {
   };
 
   services = {
-    # only power button & lid can wake from sleep
+    logind.settings.Login.HandleLidSwitchDocked = "lock"; # with an external screen: no sleep, but locked
+    # only power button, lid and the clock (lock-limits.nix) can wake from sleep
     udev.extraRules = ''
       ACTION=="add|change", SUBSYSTEM=="pci", ATTR{class}=="0x0c0330", ATTR{power/wakeup}="disabled"
       ACTION=="add|change", SUBSYSTEM=="pci", ATTR{class}=="0x060400", ATTR{power/wakeup}="disabled"
