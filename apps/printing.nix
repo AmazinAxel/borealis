@@ -3,11 +3,18 @@
 #   lpoptions -d <name>  # make default
 # Test: lp -d <name> <file>; list: lpstat -v; remove: sudo lpadmin -x <name>
 # Or use the web UI at http://localhost:631
-{
+{ lib, ... }: {
   services.printing = {
     enable = true;
     browsed.enable = false; # CUPS uses ipp
   };
+  # nixpkgs lets wheel use cups-pk-helper (a root D-Bus helper for GUI printer settings, unused here) without a password.
+  # The first rule to answer wins: ask for it. lpadmin and the web UI don't go through it
+  security.polkit.extraConfig = lib.mkBefore ''
+    polkit.addRule(function(action, subject) {
+      if (action.id == "org.opensuse.cupspkhelper.mechanism.all-edit") return polkit.Result.AUTH_ADMIN;
+    });
+  '';
   # cupsd runs as root with no sandbox upstream and parses what printers and local clients send. No device limits (USB
   # printers), MemoryDenyWriteExecute or SystemCallArchitectures (third-party filters)
   systemd.services.cups.serviceConfig = {
