@@ -39,6 +39,10 @@
   # while direct, else through the hub), so no new port faces the internet
   rpOn = cfg.rosenpass && cfg.presharedKeys != null;
   rpPort = 51823;
+  # its messages, UDP length . type byte (msgs.rs): EmptyData, InitConf, InitHello, RespHello. Another version may change
+  # them, and dropping good ones would quietly leave every pair on its static key: checked only for this one
+  rpMessages = "{ 72 . 0x84, 184 . 0x83, 1100 . 0x81, 1140 . 0x82 }";
+  rpKnown = pkgs.rosenpass.version == "0.2.3";
   rpDir = "${dir}/rosenpass";
   rpCred = "/run/credentials/mesh-rosenpass.service"; # LoadCredential: secret, public, psk_<peer> (snapshotted at start)
   # oneshots that only write under ${dir}
@@ -235,6 +239,8 @@ in {
       (let dup = shared (lib.mapAttrs (n: _: builtins.hashFile "sha256" (rpKey n)) (lib.filterAttrs (n: _: rpOn && rpKey n != null) hosts)); in
         { assertion = dup == [ ]; message = "borealis.mesh.rosenpassKeys: same key for ${toString dup}: one of them posed as the other"; })
     ];
+
+    warnings = lib.optional (rpOn && !rpKnown) "borealis.mesh: rosenpass ${pkgs.rosenpass.version}: check rpMessages (apps/mesh.nix) against its msgs.rs, the filter for malformed packets is partly off until then";
 
     systemd.services.wireguard-key = {
       wantedBy = [ "multi-user.target" ];
@@ -491,14 +497,19 @@ in {
     networking.nftables.tables.mesh-trust = {
       family = "inet";
       content = ''
+        chain rosenpass { # before any accept, conntrack's too: a replayed flow is established
+          udp sport 0 drop # can't be answered
+          ${lib.optionalString rpKnown "udp length < 72 drop\nudp length . @th,64,8 != ${rpMessages} drop"} # an empty one has no byte to compare: never matches
+          ${lib.optionalString (isHub && rpPeers != { }) (lib.concatMapStrings (p: ''ip saddr ${ip4 1 p} limit rate 5/second burst 20 packets accept
+          '') (lib.attrValues rpPeers) + "drop # each packet costs the Pi ~10 ms: only Rosenpass peers, a handshake is 2 packets every 2 min")}
+        }
         chain input {
           type filter hook input priority filter - 1; policy accept;
           iifname "wgx" ct state new drop # exit clients never reach hub-local services, nor the hub a client's open ports
           iifname != { "lo", "wg0", "wg1", "wgx" } ip saddr 10.77.0.0/16 drop # mesh sources only from the tunnels (rogue LAN/DHCP/RA)
           iifname != { "lo", "wg0", "wg1", "wgx" } ip6 saddr fd77::/16 drop
+          ${lib.optionalString rpOn "udp dport ${toString rpPort} jump rosenpass"}
           iifname != { "wg0", "wg1" } accept
-          ${lib.optionalString (isHub && rpPeers != { }) (lib.concatMapStrings (p: ''ip saddr ${ip4 1 p} udp dport ${toString rpPort} limit rate 5/second burst 20 packets accept
-          '') (lib.attrValues rpPeers) + "udp dport ${toString rpPort} drop # each packet costs the Pi ~10 ms: only Rosenpass peers, a handshake is 2 packets every 2 min. Before ct: a replayed flow is established")}
           ct state != new accept
           iifname { "wg0", "wg1" } udp dport ${toString config.services.wgautomesh.settings.gossip_port} accept
           ${lib.optionalString (me.openPorts != [ ]) "tcp dport ${tcpSet me.openPorts} accept"}
