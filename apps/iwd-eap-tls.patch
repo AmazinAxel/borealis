@@ -1,0 +1,14 @@
+EAP-TLS/TTLS/PEAP: a second fragment with the length bit but under 4 bytes made `len` wrap around, and the copy ran past
+the buffer, before any check of the server (CVE-2026-156847). eap_tls_init_request_assembly checks only the first one.
+--- a/src/eap-tls-common.c
++++ b/src/eap-tls-common.c
+@@ -412,6 +412,9 @@ static int eap_tls_handle_fragmented_request(struct eap_state *eap,
+ 		if (r && r != -EAGAIN)
+ 			return r;
+ 
++		if (len < 4)
++			return -EINVAL;
++
+ 		pkt += 4;
+ 		len -= 4;
+ 	}
