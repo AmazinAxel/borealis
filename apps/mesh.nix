@@ -526,6 +526,12 @@ in {
           oifname != { "lo", "wg0", "wg1", "wgx" } ip daddr 10.77.0.0/16 drop
           oifname != { "lo", "wg0", "wg1", "wgx" } ip6 daddr fd77::/16 drop
         }
+        ${lib.optionalString isHub ''
+          chain forward { # nothing from the hub's LAN or the exit goes into the mesh: the NixOS chain accepts ICMPv6 from anywhere
+            type filter hook forward priority filter - 1; policy accept;
+            oifname { "wg0", "wg1" } iifname != "wg1" drop
+          }
+        ''}
       '';
     };
     # tunnelled hub: playit delivers wg1/wgx on loopback, so those ports stay shut on its LAN
