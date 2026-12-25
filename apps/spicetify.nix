@@ -1,4 +1,4 @@
-{ borealis, config, pkgs, ... }: let
+{ borealis, config, lib, pkgs, ... }: let
   inherit (config.borealis) user;
   spicePkgs = borealis.spicetify-nix.legacyPackages.${pkgs.stdenv.hostPlatform.system};
 in {
@@ -8,8 +8,15 @@ in {
   ];
   systemd.tmpfiles.rules = [ "z /persist${config.users.users.${user}.home}/.config/spotify 0700 - - -" ]; # impermanence mode only applies on creation
 
-  home-manager.users.${user} = {
+  home-manager.users.${user} = hm: {
     imports = [ borealis.spicetify-nix.homeManagerModules.default ];
+
+    home.packages = [ (lib.hiPrio (import ../contain.nix pkgs hm.config.programs.spicetify.spicedSpotify { # over the module's own
+      name = "spotify";
+      keep = [ ".config/spotify" ".cache/spotify" ];
+      see = [ "Music" ]; # local files
+      bus = [ "--own=org.mpris.MediaPlayer2.spotify" ];
+    })) ];
 
     programs.spicetify = {
       enable = true; # wayland: nixpkgs' spotify wrapper unsets DISPLAY under NIXOS_OZONE_WL=1 (desktop.nix)
