@@ -177,7 +177,8 @@
   secretDirs = [ "~/.ssh" "~/.gnupg" "~/.password-store" "~/.local/share/git" "~/.local/share/keyrings" "~/.local/share/fish"
     "~/.config/pi-flash" "~/.config/gh" "~/.config/zen" "~/.thunderbird"
     "~/.mozilla" "~/.config/chromium" "~/.config/Code" "~/.vscode" "~/.vscode-shared" "~/.config/discord" "~/.config/spotify" "~/.cache/spotify"
-    "~/.config/valent" "~/.local/share/pki" "~/.local/share/tmux" "~/.local/share/Steam/config"
+    "~/.config/valent" "~/.local/share/pki" "~/.local/share/tmux" "~/.local/share/Steam/config" "~/.steam" "~/.var/app"
+    "~/.config/flurry-sideview" "~/.local/share/flurry-sideview" "~/.config/OrcaSlicer" "~/.config/ponderosa" "~/.local/state/stockwatch"
     "/persist" "/var/lib/sbctl" "/var/lib/wireguard" ];
   secretFiles = [ "~/.claude/.credentials.json" "~/.local/share/PrismLauncher/accounts.json" "~/.bash_history" ];
   rule = p: if lib.hasPrefix "/" p then "/${p}" else p; # permission rules: //abs, ~/home

@@ -68,6 +68,17 @@ in {
     example = { p = "permabox"; };
     default = { };
   };
+  options.borealis.rootYazi = lib.mkOption { type = lib.types.str; internal = true; readOnly = true; };
+  # no previewers, preloaders or git fetcher, only yazi's own mime one, file(1), which opening by type needs (a crafted
+  # file in /root or another user's dir would be parsed by a decoder running as root; git.yazi would run git on any repo config)
+  config.borealis.rootYazi = with config.programs.yazi; lib.getExe (package.override {
+    inherit initLua plugins flavors;
+    settings = lib.recursiveUpdate settings { yazi.plugin = {
+      prepend_previewers = [{ url = "*"; run = "noop"; }];
+      prepend_preloaders = [{ url = "*"; run = "noop"; }];
+      prepend_fetchers = [ ];
+    }; };
+  });
   config.environment.persistence."/persist".users.${config.borealis.user}.directories = [ ".cache/yazi" ]; # preview cache survives reboots
   config.programs.yazi = {
     enable = true;
