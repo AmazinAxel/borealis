@@ -1,0 +1,24 @@
+--- a/yazi-vfs/src/engine/sftp/conn.rs
++++ b/yazi-vfs/src/engine/sftp/conn.rs
+@@ -21,9 +21,19 @@
+ 
+ 	async fn check_server_key(
+ 		&mut self,
+-		_server_public_key: &PublicKeyOrCertificate,
++		server_public_key: &PublicKeyOrCertificate,
+ 	) -> Result<bool, Self::Error> {
+-		Ok(true)
++		// as ssh: only a key already in known_hosts, never a new or changed one
++		use russh::keys::PublicKeyBase64;
++		let (host, key) = (self.config.host.as_str(), server_public_key.public_key().public_key_base64());
++		let home = std::env::home_dir().unwrap_or_default().join(".ssh/known_hosts");
++		let known = [home, "/etc/ssh/ssh_known_hosts".into()].iter().filter_map(|f| std::fs::read_to_string(f).ok()).any(|s| {
++			s.lines().any(|l| {
++				let mut w = l.split_whitespace();
++				w.next().is_some_and(|h| h.split(',').any(|h| h == host)) && w.nth(1) == Some(key.as_str())
++			})
++		});
++		if known { Ok(true) } else { Err(cfg_err!("host key of {host} is not in known_hosts (ssh {host} once, or it changed)")) }
+ 	}
+ }
+ 

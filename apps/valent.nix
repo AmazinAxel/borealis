@@ -1,7 +1,12 @@
 { config, pkgs, lib, ... }: {
   # programs.kdeconnect minus its global firewall ranges: kde connect ports on the mesh only
-  environment.systemPackages = [ pkgs.valent ];
-  hardware.uinput.enable = lib.mkDefault true; # remote input plugin (any paired device can type into the session: pair only own devices)
+  # patched: a paired device's file name loses its folders (upstream joins it as sent, so a hacked phone could write anywhere in the home)
+  environment.systemPackages = [ (pkgs.valent.overrideAttrs (o: { postPatch = (o.postPatch or "") + ''
+    substituteInPlace src/plugins/share/valent-share-plugin.c --replace-fail 'return valent_get_user_file (download_folder, filename, unique);' \
+      '{ g_autofree char *base = g_path_get_basename (filename); return valent_get_user_file (download_folder, base, unique); }'
+    substituteInPlace src/libvalent/core/valent-context.c --replace-fail 'return g_file_get_child (context->cache, filename);' \
+      '{ g_autofree char *base = g_path_get_basename (filename); return g_file_get_child (context->cache, base); }'
+  ''; })) ];
   networking.firewall.interfaces = lib.genAttrs (lib.intersectLists [ "wg0" ] config.borealis.meshInterfaces) (_: rec { # wg0 only: on wg1 the hub can forge a peer address
     allowedTCPPortRanges = [{ from = 1714; to = 1764; }];
     allowedUDPPortRanges = allowedTCPPortRanges;

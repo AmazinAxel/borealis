@@ -669,7 +669,15 @@
          let propagate = {
              match self.gossip.get_mut(&pubkey) {
                  Some(existing) => {
-@@ -549,11 +932,16 @@ impl State {
+@@ -544,16 +927,24 @@ impl State {
+     fn read_wg_peers(&mut self, daemon: &Daemon) -> Result<()> {
+         let (_, _, wg_peers) = wg_dump(&daemon.config)?;
+ 
++        // one that is gone from the device (revoked, no preshared key) stays gone: wg set would add it without a key
++        self.peers.retain(|pk, _| wg_peers.iter().any(|p| p.0 == *pk));
++
+         // Clear old known endpoints if any
+         for (_, peer) in self.peers.iter_mut() {
              peer.endpoint = None;
          }
  
@@ -687,7 +695,7 @@
                  }
                  None => {
                      let gossip_ip = match daemon.config.peers.iter().find(|x| x.pubkey == pk) {
-@@ -569,6 +957,8 @@ impl State {
+@@ -569,6 +960,8 @@ impl State {
                              gossip_prio,
                              gossip_ip,
                              last_seen,
@@ -696,7 +704,7 @@
                          },
                      );
                  }
-@@ -581,8 +971,8 @@ impl State {
+@@ -581,8 +974,8 @@ impl State {
      fn setup_wg_peers(&mut self, daemon: &Daemon, i: usize) -> Result<()> {
          let now = time();
          for peer_cfg in daemon.config.peers.iter() {
@@ -707,7 +715,7 @@
                  continue;
              }
  
-@@ -601,7 +991,10 @@ impl State {
+@@ -601,7 +994,10 @@ impl State {
  
                  // if peer is connected and endpoint is the correct one,
                  // set higher keepalive and then skip reconfiguring it
@@ -719,7 +727,7 @@
                      Command::new("wg")
                          .args([
                              "set",
-@@ -616,6 +1009,11 @@ impl State {
+@@ -616,6 +1012,11 @@ impl State {
                  }
              }
  
@@ -731,7 +739,7 @@
              // For disconnected peers, cycle through the endpoint addresses that we know of
              let lan_endpoint = self
                  .peers
-@@ -670,7 +1068,7 @@ impl State {
+@@ -670,7 +1071,7 @@ impl State {
                          "persistent-keepalive",
                          "10",
                          "allowed-ips",
@@ -740,7 +748,7 @@
                      ])
                      .output()?;
                  let packet = daemon.make_packet(&Gossip::Ping)?;
-@@ -678,18 +1076,6 @@ impl State {
+@@ -678,18 +1079,6 @@ impl State {
                      &packet,
                      SocketAddr::new(peer_cfg.address, daemon.config.gossip_port),
                  )?;

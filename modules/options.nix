@@ -30,6 +30,7 @@
     # build host serves its store over http (zstd, parallel) for nde/nsp; paths carry the daemon's signatures
     (lib.mkIf (config.borealis.buildHost == config.networking.hostName) {
       services.harmonia.cache.enable = true; # [::]:5000
+      systemd.services.harmonia.serviceConfig.MemoryMax = "3G"; # its worst case (every worker compressing) must not squeeze a build
       # rooted host builds (gcroots/hosts) also keep their build-time deps already here (toolchains, vendored crates,
       # sources): a changed local package rebuilds without refetching them; dropped once no root needs them
       nix.settings.keep-outputs = true;

@@ -179,6 +179,21 @@
   trustedPhones = lib.filterAttrs (_: p: p.mobile) trusted;
   trustedHosts = lib.filterAttrs (_: p: !p.mobile) trusted;
   sshPorts = lib.optionals config.services.openssh.enable config.services.openssh.ports;
+  # trusted peers with a port list get those (and ping, Rosenpass) instead of every port
+  free = lib.filterAttrs (_: p: p.ports == null) trusted;
+  limited = lib.filterAttrs (_: p: p.ports != null) trusted;
+  free4 = lib.concatLists (lib.mapAttrsToList (_: p: [ (ip4 0 p) (ip4 1 p) ]) free);
+  free6 = lib.mapAttrsToList (_: p: ip6 1 p) free;
+  limitedRules = sel: iif: v6: lib.concatStrings (lib.mapAttrsToList (_: p: ''
+    ${iif} ip saddr { ${ip4 0 p}, ${ip4 1 p} } tcp dport ${tcpSet p.ports} accept
+    ${iif} ip saddr { ${ip4 0 p}, ${ip4 1 p} } icmp type echo-request accept
+    ${lib.optionalString (rpOn && !p.mobile) "${iif} ip saddr { ${ip4 0 p}, ${ip4 1 p} } udp dport ${toString rpPort} accept"}
+    ${lib.optionalString v6 "${iif} ip6 saddr ${ip6 1 p} tcp dport ${tcpSet p.ports} accept"}
+  '') sel);
+  gossipPort = toString config.services.wgautomesh.settings.gossip_port;
+  # each gossip message costs a few forks under wgautomesh's one lock. On the hub, which passes on every relayed one (the
+  # handheld's kernel has no nft limit)
+  gossipRate = lib.optionalString isHub ''iifname { "wg0", "wg1" } udp dport ${gossipPort} update @gossip-rate { ip saddr limit rate over 10/second burst 60 packets } drop'';
   relayRules = sel: ports: let ps = lib.optionalString (ports != null) " tcp dport ${tcpSet ports}"; in lib.optionalString (sel != { }) ''
     iifname "wg1" ip saddr ${set (lib.mapAttrsToList (_: ip4 1) sel)}${ps} accept
     iifname "wg1" ip6 saddr ${set (lib.mapAttrsToList (_: ip6 1) sel)}${ps} accept
@@ -213,6 +228,8 @@ in {
           mobile = mkOption { type = types.bool; default = false; }; # phone: stock wireguard app, hub only
           # may open connections to other peers. Untrusted peers (servers, the hub) only answer, gossip, and reach openPorts
           trusted = mkOption { type = types.bool; default = false; };
+          ports = mkOption { type = types.nullOr (types.listOf types.port); default = null; }; # a trusted peer's TCP ports on the others; null: every port they open on the mesh
+          lan = mkOption { type = types.bool; default = true; }; # false: never on a home network (a VPS), so nobody tells it which one they are on
           openPorts = mkOption { type = types.listOf types.port; default = [ ]; }; # TCP any peer may open on this host
           # hub only: "host:port" per interface, default endpoint + listen port. Behind a UDP tunnel set hub and
           # exit to it and leave mesh null (wg0 would gossip the tunnel's local address)
@@ -486,11 +503,12 @@ in {
       ''iifname "wgx" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 } drop''
       ''iifname "wgx" ip6 daddr { ::/127, ::ffff:0:0/96, 100::/64, fc00::/7, fe80::/10, ff00::/8 } drop''
       ''iifname "wgx" oifname "${cfg.externalInterface}" accept'' # exit: out to the internet only, never into the mesh
-      ''iifname "wg1" oifname "wg1" ip daddr 10.77.1.0/24 udp dport ${toString config.services.wgautomesh.settings.gossip_port} accept'' # untrusted hosts too: same network? (encrypted with the gossip secret)
-    ] ++ lib.optionals (trusted != { }) [
-      ''iifname "wg1" oifname "wg1" ip saddr ${set trusted4} accept''
-      ''iifname "wg1" oifname "wg1" ip6 saddr ${set trusted6} accept''
-    ] ++ lib.concatLists (lib.mapAttrsToList (_: p: lib.optionals (p.openPorts != [ ]) [
+      ''iifname "wg1" oifname "wg1" ip daddr ${set (lib.mapAttrsToList (_: ip4 1) trustedHosts)} udp dport ${gossipPort} accept'' # same network? (encrypted with the gossip secret). Untrusted hosts only with trusted ones
+      ''iifname "wg1" oifname "wg1" ip saddr ${set (lib.mapAttrsToList (_: ip4 1) trustedHosts)} udp dport ${gossipPort} accept''
+    ] ++ lib.optionals (free != { }) [
+      ''iifname "wg1" oifname "wg1" ip saddr ${set free4} accept''
+      ''iifname "wg1" oifname "wg1" ip6 saddr ${set free6} accept''
+    ] ++ [ (limitedRules limited "iifname \"wg1\" oifname \"wg1\"" true) ] ++ lib.concatLists (lib.mapAttrsToList (_: p: lib.optionals (p.openPorts != [ ]) [
       ''iifname "wg1" oifname "wg1" ip daddr ${ip4 1 p} tcp dport ${tcpSet p.openPorts} accept''
       ''iifname "wg1" oifname "wg1" ip6 daddr ${ip6 1 p} tcp dport ${tcpSet p.openPorts} accept''
     ]) hosts)));
@@ -505,19 +523,22 @@ in {
           ${lib.optionalString (isHub && rpPeers != { }) (lib.concatMapStrings (p: ''ip saddr ${ip4 1 p} limit rate 5/second burst 20 packets accept
           '') (lib.attrValues rpPeers) + "drop # each packet costs the Pi ~10 ms: only Rosenpass peers, a handshake is 2 packets every 2 min")}
         }
+        ${lib.optionalString isHub "set gossip-rate { type ipv4_addr; flags dynamic; timeout 1m; }"}
         chain input {
           type filter hook input priority filter - 1; policy accept;
+          ${gossipRate}
           iifname "wgx" ct state new drop # exit clients never reach hub-local services, nor the hub a client's open ports
           iifname != { "lo", "wg0", "wg1", "wgx" } ip saddr 10.77.0.0/16 drop # mesh sources only from the tunnels (rogue LAN/DHCP/RA)
           iifname != { "lo", "wg0", "wg1", "wgx" } ip6 saddr fd77::/16 drop
           ${lib.optionalString rpOn "udp dport ${toString rpPort} jump rosenpass"}
           iifname != { "wg0", "wg1" } accept
           ct state != new accept
-          iifname { "wg0", "wg1" } udp dport ${toString config.services.wgautomesh.settings.gossip_port} accept
+          iifname { "wg0", "wg1" } ${lib.optionalString (!isHub && !me.trusted) "ip saddr ${set (trusted4 ++ [ (ip4 0 hub) (ip4 1 hub) ])} "}udp dport ${gossipPort} accept
           ${lib.optionalString (me.openPorts != [ ]) "tcp dport ${tcpSet me.openPorts} accept"}
-          ${lib.optionalString (trusted != { }) "iifname ${if isHub then "{ \"wg0\", \"wg1\" }" else "\"wg0\""} ip saddr ${set trusted4} accept"}
-          ${lib.optionalString (trusted != { } && isHub) "iifname \"wg1\" ip6 saddr ${set trusted6} accept"}
-          ${lib.optionalString (!isHub) (relayRules trustedPhones null + lib.optionalString (sshPorts != [ ]) (relayRules trustedHosts sshPorts))}
+          ${lib.optionalString (free != { }) "iifname ${if isHub then "{ \"wg0\", \"wg1\" }" else "\"wg0\""} ip saddr ${set free4} accept"}
+          ${limitedRules (if isHub then limited else lib.filterAttrs (_: p: !p.mobile) limited) (if isHub then "iifname { \"wg0\", \"wg1\" }" else "iifname \"wg0\"") isHub}
+          ${lib.optionalString (free != { } && isHub) "iifname \"wg1\" ip6 saddr ${set free6} accept"}
+          ${lib.optionalString (!isHub) (relayRules (lib.filterAttrs (_: p: p.ports == null) trustedPhones) null + limitedRules (lib.filterAttrs (_: p: p.mobile) limited) "iifname \"wg1\"" true + lib.optionalString (sshPorts != [ ]) (relayRules trustedHosts sshPorts))}
           ${lib.optionalString (cfg.moshServer && !isHub && trustedHosts != { }) ''iifname "wg1" ip saddr ${set (lib.mapAttrsToList (_: ip4 1) trustedHosts)} udp dport ${toString moshPorts.from}-${toString moshPorts.to} accept''}
           ${lib.optionalString (rpOn && !isHub && trustedHosts != { }) ''iifname "wg1" ip saddr ${set (lib.mapAttrsToList (_: ip4 1) trustedHosts)} udp dport ${toString rpPort} accept''}
           drop
@@ -530,6 +551,10 @@ in {
         ${lib.optionalString isHub ''
           chain forward { # the NixOS chain accepts ICMPv6 from anywhere to anywhere: only mesh relay and exit traffic crosses the hub
             type filter hook forward priority filter - 1; policy accept;
+            ${gossipRate}
+            ${lib.concatMapStrings (p: ''ip daddr ${ip4 1 p} udp dport ${gossipPort} drop
+            ip saddr ${ip4 1 p} udp dport ${gossipPort} drop
+            '') (lib.filter (p: !p.lan) (lib.attrValues hosts))}
             oifname { "wg0", "wg1" } iifname != "wg1" drop
             iifname "wg1" oifname != "wg1" drop
             iifname != { "wg1", "wgx" } ct state new drop
@@ -609,13 +634,17 @@ in {
         set -l epoch ${epoch}; set -q _flag_epoch; and set epoch $_flag_epoch
         string match -qr '^[1-9][0-9]*$' -- $epoch; or begin; echo "mesh-psk: the epoch is a positive number" >&2; return 1; end
         set -l cmd $argv[1]; set -e argv[1]
+        if contains -- "$cmd" push write # a new seed under the running epoch would leave each pair with two different keys
+          set -l min (sudo sed -n 2p ${seed} 2>/dev/null)
+          if test -n "$min"; and test $epoch -lt "$min"; echo "mesh-psk: this seed starts at epoch $min, not $epoch: mesh-psk push -e $min, then presharedKeys = $min (mesh.md)" >&2; return 1; end
+        end
         switch "$cmd"
           case init
             ${if desktop then ''
             if sudo test -e ${seed}
               echo "${seed} exists. A new seed changes every pair's key: sudo rm it, mesh-psk init, then roll out a bumped epoch (apps/mesh.md)" >&2; return 1
             end
-            sudo sh -c 'umask 077; head -c32 /dev/urandom | base64 > "$1.new" && mv "$1.new" "$1"' sh ${seed}; or return
+            sudo sh -c 'umask 077; { head -c32 /dev/urandom | base64; echo "$2"; } > "$1.new" && mv "$1.new" "$1"' sh ${seed} ${toString (if pskOn then cfg.presharedKeys + 1 else 1)}; or return # line 2: the first epoch it may write
             echo "seed made. mesh-psk copy <desktop> to enrol from another desktop too, then mesh-psk push" >&2'' else ''
             echo "mesh-psk: the seed belongs on a trusted desktop only, not ${name}" >&2; return 1''}
           case copy
@@ -742,7 +771,8 @@ in {
       function __mesh-enroll
         set -l tmp $argv[1]; set -e argv[1]
         set -l kf (mktemp -p $tmp); ${pull}; or return # the build host's copy: nde builds its checkout
-        set -l hosts $argv; set -q hosts[1]; or set hosts ${hostNames}
+        set -l hosts $argv # none named: every recorded host. Never one that was revoked but still has a peers entry
+        set -q hosts[1]; or set hosts (${jq} -r --argjson m '${mobileJson}' 'keys - $m | .[]' $kf); set -q hosts[1]; or set hosts ${hostNames}
         ${lib.optionalString pskOn "sudo test -e ${seed}; or begin; ${noSeed}; return 1; end # preshared keys: every enrolled host needs the new pairs"}
         ${gossip}
         set -l secret (sudo cat ${dir}/gossip); or return
@@ -858,31 +888,63 @@ in {
         nde -s ${cfg.hub}''}
       end
     '';
-    # mesh-revoke <host>: drop a lost host's key and redeploy the rest
-    environment.etc."fish/functions/mesh-revoke.fish".text = ''
-      function mesh-revoke --description 'remove a host key from the mesh, redeploy the rest'
+    # mesh-revoke [-l] <host>...: cut a lost host off everywhere at once, then drop its key and redeploy the rest.
+    # -l: only the cut (seconds; needs neither the build host nor GitHub). It drops the host's mesh addresses before
+    # conntrack, open connections too, and holds until that host reboots or `sudo nft delete table inet mesh-cut`
+    environment.etc."fish/functions/mesh-revoke.fish".text = let
+      ids = toString (lib.mapAttrsToList (n: p: "${n}=${toString p.id}") cfg.peers);
+      # the hub first (every way in from outside), then the rest; the build host last: waking it can take 90 s
+      order = toString ([ cfg.hub ] ++ lib.filter (n: n != cfg.hub && n != bh) (lib.attrNames (lib.filterAttrs (_: p: !p.mobile) cfg.peers)) ++ lib.optional (bh != null && bh != cfg.hub) bh);
+    in ''
+      function mesh-revoke --description 'cut a lost host off the mesh, remove its key, redeploy the rest'
         set -l tmp (mktemp -d); or return # every temp file in here: removed on any return
         __mesh-revoke $tmp $argv
         set -l st $status; rm -rf $tmp; return $st
       end
       function __mesh-revoke
         set -l tmp $argv[1]; set -e argv[1]
-        set -l kf (mktemp -p $tmp); ${pull}; or return # the build host's copy: nde builds its checkout
-        set -q argv[1]; or begin; echo "usage: mesh-revoke host..." >&2; return 1; end
+        argparse l/lost -- $argv; and set -q argv[1]; or begin; echo "usage: mesh-revoke [-l] host...  (-l: only cut it off now, no deploy)" >&2; return 1; end
+        set -l cut "add table inet mesh-cut; add chain inet mesh-cut in { type filter hook prerouting priority -300; }"
         for h in $argv
           ${validHost "$h"}
+          set -l id (string replace -rf -- "^$h=" "" ${ids}); or begin; echo "$h: no such peer. Peers: ${toString (lib.attrNames cfg.peers)}" >&2; return 1; end
+          set cut "$cut; add rule inet mesh-cut in ip saddr { 10.77.0.$id, 10.77.1.$id, 10.77.2.$id } drop; add rule inet mesh-cut in ip6 saddr { fd77:1::$id, fd77:2::$id } drop"
+        end
+        contains -- ${name} $argv; and begin; echo "mesh-revoke: that is this host: run it from another one" >&2; return 1; end
+        set -l uncut
+        for t in ${order}
+          contains -- $t $argv; and continue
+          echo "$t: cutting off $argv" >&2
+          if test $t = ${name}; sudo nft $cut; else; ssh -t -o ConnectTimeout=5 ${user}@$t "sudo nft '$cut'"; end; or set -a uncut $t
+        end
+        set -q uncut[1]; and echo "NOT cut off on: $uncut (offline?)" >&2
+        if set -q _flag_lost; echo "then, once there is time: mesh-revoke $argv" >&2; not set -q uncut[1]; return; end
+        contains -- ${cfg.hub} $argv; and begin; echo "${cfg.hub} is the hub: removing its key takes every link away from home down. First a new hub (mesh.md, hub lost)" >&2; return 1; end
+        contains -- "${toString bh}" $argv; and begin; echo "${toString bh} builds the deploys: first make another host the build host (mesh.md, alecpc lost), then this again" >&2; return 1; end
+        set -l kf (mktemp -p $tmp); ${pull}; or return # the build host's copy: nde builds its checkout
+        set -l old
+        for h in $argv
+          set -l k (${jq} -r --arg h $h '.[$h] // empty' $kf); test -n "$k"; and set -a old $k; or echo "$h: no key recorded (already revoked?)" >&2
           ${jq} --arg h $h 'del(.[$h])' $kf > $kf.new; and mv $kf.new $kf; or return
           ${lib.optionalString rpOn (if remote then ''${sshBh} "rm -f ${config.borealis.flake}/rosenpass-keys/$h.pk"'' else ''rm -f ${config.borealis.flake}/rosenpass-keys/$h.pk'')} # its Rosenpass key goes too
         end
         ${push}; or return
         set -l rest (${jq} -r 'keys[]' $kf); rm -f $kf
         for m in ${mobileNames}; set rest (string match -v -- $m $rest); end
-        echo "revoked: $argv. Also remove its peers entry (or a phone's whole config) and rotate the gossip secret if it was a host:" >&2
-        echo "  here: sudo sh -c 'umask 077; head -c32 /dev/urandom | base64 > ${dir}/gossip; systemctl restart wgautomesh'" >&2
-        echo "  then ssh -t <host> sudo rm ${dir}/gossip on every other host, then mesh-enroll" >&2
-        ${lib.optionalString pskOn ''for h in $argv; contains -- $h ${toString seedCandidates}; and echo "WARNING: $h is a trusted desktop and may have held the preshared key seed (${seed}). If it did, the seed is compromised: on a desktop that keeps it, sudo rm ${seed}, mesh-psk init, mesh-psk copy to the others, bump borealis.mesh.presharedKeys, mesh-psk push, then boot + reboot every host (apps/mesh.md)" >&2; end''}
-        ${lib.optionalString (cfg.presharedKeys != null) ''echo "Otherwise preshared keys need no rotation: only its own pairs' keys were on it, and they die with its key (apps/mesh.md)" >&2''}
-        nde -s $rest; or echo "some hosts still trust the revoked key: redeploy them" >&2
+        nde -s $rest
+        set -l st $status
+        # nde skips offline hosts without failing: ask each one whether the key is really gone
+        set -l still
+        for t in $rest
+          set -l run ssh -o BatchMode=yes -o ConnectTimeout=5 ${user}@$t; test $t = ${name}; and set run fish -c
+          for k in $old; $run "grep -qF $k /etc/systemd/network/*.netdev; and echo yes; or echo no" 2>/dev/null | string match -q no; or set -a still $t; end
+        end
+        echo "keys removed: $argv. Its other credentials: the flake's recovery.md. No hurry, on a quiet day: a new gossip secret (mesh.md)" >&2
+        ${lib.optionalString pskOn ''for h in $argv; contains -- $h ${toString seedCandidates}; and echo "  if $h held the preshared key seed (sudo test -e ${seed}): a new seed and epoch (mesh.md). Also no hurry: without its key the seed opens nothing" >&2; end''}
+        set -q still[1]; or return $st
+        set still (path sort -u -- $still)
+        echo "STILL TRUST the revoked key: $still. Deploy them as soon as they are on: nde -s $still" >&2
+        return 1
       end
     '';
   })) ];
