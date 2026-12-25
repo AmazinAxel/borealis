@@ -25,7 +25,7 @@ Opinionated NixOS + home-manager base that other flakes import. **Public repo**:
 - Claude Code on the laptops runs unsandboxed, unprompted and with every folder trusted, on purpose. Whatever steers it (a repo's hooks, text it reads) acts as the user: the managed denies only stop accidents.
 - Input updates reach every host unreviewed and run as root (`nde -u`, weekly lock merge), single-maintainer inputs included.
 - lantian's binary cache is trusted for the CachyOS kernel.
-- On wg1 the hub can forge a trusted host's relay address and so reach sshd; key login is still required.
+- On wg1 the hub can forge any trusted peer's relay address. As a trusted host it reaches only sshd and Rosenpass; as a trusted phone, whose only way in is the hub, every port a trusted host opens on the mesh. sshd's key login and each service's own login still apply; give phones `trusted` only if you accept that.
 
 ## Verify
 From snowflake, only the option you changed: `nix eval --no-write-lock-file --override-input borealis git+file:///home/alec/Projects/borealis .#nixosConfigurations.<host>.config.<option>`. `git add -N` new files first.
