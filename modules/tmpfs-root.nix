@@ -66,6 +66,8 @@ in {
     # fresh tmpfs home has no nix profile dir, so home-manager activation fails at boot ("Could not find suitable profile directory")
     # /root takes the mode impermanence created /persist/root with (0755)
     systemd.tmpfiles.rules = [ "z /persist/root 0700 root root -" "z /root 0700 root root -" ] ++ (let home = config.users.users.${user}.home; in
+      # same for the home's copy: ProtectHome doesn't cover /persist, and a reflash makes it 0755
+      [ "z /persist${home} 0700 ${user} ${config.users.users.${user}.group} -" ] ++
       map (d: "d ${home}/${d} 0755 ${user} ${config.users.users.${user}.group} -") [ ".local" ".local/share" ".local/state" ".local/state/nix" ".local/state/nix/profiles" ]);
 
     environment.persistence."/persist" = {

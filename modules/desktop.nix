@@ -40,7 +40,7 @@ in {
     "intel_iommu=on" "iommu.strict=1"
   ];
   boot.lanzaboote.settings.editor = false; # no editing the kernel command line at the boot menu
-  services.hardware.bolt.enable = true; # thunderbolt devices need authorizing before they get DMA
+  services.hardware.bolt.enable = true; # behind the strict IOMMU above bolt authorizes new thunderbolt devices itself; the IOMMU keeps them out of memory
 
   # NTS-authenticated time (desktops have an RTC, so strict DoT can resolve the NTS names at boot; arm/headless keep
   # timesyncd: no RTC there, and DoT certificate checks need the clock first)
@@ -120,6 +120,7 @@ in {
       "z /persist${home}/.gnupg 0700 - - -" # impermanence mode only applies on creation
       "z /persist${home}/.password-store 0700 - - -"
       "z /persist${home}/.local/share/fish 0700 - - -"
+      "R! /persist${home}/.local/share/fish/[!f]* - - - - -" # fish_history only: fish also runs vendor_conf.d and vendor_functions.d from here
       "z /persist${home}/.local/share/git 0700 - - -"
       "z /persist/var/lib/sbctl 0700 root root -"
     ] # xdg user dirs here, not in HM activation (createDirectories is off in home.nix): ~10 ms less before greetd
@@ -249,20 +250,33 @@ in {
   };
 
   # DNS-over-TLS with the certificate checked: opportunistic lets anyone on a cafe's wifi downgrade it to plain DNS. A
-  # captive portal that blocks port 853 leaves no DNS until you log in: `dns-portal` relaxes it until `dns-portal off`
-  # (or reboot), as a runtime drop-in
+  # captive portal that blocks port 853 leaves no DNS until you log in: `dns-portal` relaxes it for 15 minutes, or until
+  # `dns-portal off`, as a runtime drop-in
   services.resolved.settings.Resolve.DNSOverTLS = "yes";
   environment.etc."fish/functions/dns-portal.fish".text = ''
-    function dns-portal -d "captive portal: opportunistic DNS-over-TLS until `dns-portal off` or reboot"
-      set -l d /run/systemd/resolved.conf.d
+    function dns-portal -d "captive portal: opportunistic DNS-over-TLS for 15 minutes, or until `dns-portal off`"
       if test "$argv[1]" = off
-        sudo rm -f $d/portal.conf; or return
+        sudo systemctl stop dns-portal.service
       else
-        sudo sh -c "mkdir -p $d && printf '[Resolve]\nDNSOverTLS=opportunistic\n' > $d/portal.conf"; or return
+        sudo systemctl restart dns-portal.service
       end
-      sudo systemctl restart systemd-resolved
     end
   '';
+  systemd.services.dns-portal = {
+    description = "Opportunistic DNS-over-TLS for a captive portal";
+    serviceConfig = {
+      ExecStartPre = pkgs.writeShellScript "dns-portal-on" ''
+        mkdir -p /run/systemd/resolved.conf.d
+        printf '[Resolve]\nDNSOverTLS=opportunistic\n' > /run/systemd/resolved.conf.d/portal.conf
+        systemctl restart systemd-resolved
+      '';
+      ExecStart = "${pkgs.coreutils}/bin/sleep 15m";
+      ExecStopPost = pkgs.writeShellScript "dns-portal-off" ''
+        rm -f /run/systemd/resolved.conf.d/portal.conf
+        systemctl restart systemd-resolved
+      '';
+    };
+  };
 
   security = {
     rtkit.enable = true; # better audio latency

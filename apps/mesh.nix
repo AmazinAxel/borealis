@@ -406,6 +406,7 @@ in {
     security.polkit.extraConfig = lib.mkIf (!isHub && me.trusted && config.security.polkit.enable) ''
       polkit.addRule(function(action, subject) {
         if (action.id == "org.freedesktop.systemd1.manage-units" && action.lookup("unit") == "wg-exit.service" &&
+            ["start", "stop"].includes(action.lookup("verb")) &&
             subject.user == "${config.borealis.user}" && subject.local && subject.active) { // over ssh: with the password
           return polkit.Result.YES;
         }
@@ -527,9 +528,11 @@ in {
           oifname != { "lo", "wg0", "wg1", "wgx" } ip6 daddr fd77::/16 drop
         }
         ${lib.optionalString isHub ''
-          chain forward { # nothing from the hub's LAN or the exit goes into the mesh: the NixOS chain accepts ICMPv6 from anywhere
+          chain forward { # the NixOS chain accepts ICMPv6 from anywhere to anywhere: only mesh relay and exit traffic crosses the hub
             type filter hook forward priority filter - 1; policy accept;
             oifname { "wg0", "wg1" } iifname != "wg1" drop
+            iifname "wg1" oifname != "wg1" drop
+            iifname != { "wg1", "wgx" } ct state new drop
           }
         ''}
       '';

@@ -7,6 +7,7 @@
     "l2tp_ip" "l2tp_ip6" # L2TPv3 over bare IP: any user's socket(AF_INET, SOCK_DGRAM, 115) loads it (L2TP VPNs use UDP)
     "cramfs" "freevxfs" "jffs2" "hfs" "hfsplus" "udf"
     "firewire-core" "firewire-ohci" "firewire-sbp2"
+    "tls" # kernel TLS: nothing here uses it, any user's setsockopt() loads it (CVE-2026-145930, local root)
   ];
 in {
   # Every host: hardening that costs nothing and breaks no desktop use. Servers add more in headless.nix.
@@ -51,6 +52,9 @@ in {
     execWheelOnly = true;
     extraConfig = "Defaults !pwfeedback";
   };
+
+  # setuid/caps helpers nothing here runs (server-hardening.nix drops su, mount and umount too)
+  security.wrappers = lib.genAttrs [ "chsh" "newgrp" "sg" "newuidmap" "newgidmap" ] (_: { enable = lib.mkDefault false; });
 
   # crashes leave no dumps (they can hold secrets)
   systemd.coredump.settings.Coredump = {

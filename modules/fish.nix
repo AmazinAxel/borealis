@@ -9,7 +9,8 @@
   bh = lib.optionalString remote "ssh ${ssh} "; # prefix: run on the build host
   rq = lib.optionalString remote "\\'"; # fish \': a literal ', quoting a build-host arg for the sh that ssh runs it in
   job = "sh -c '\"$@\" || : > \"$0\"' $fail/$h"; # nde: one parallel step; a failure leaves $fail/<host>
-  copy = if remote then "ssh ${ssh} env \"NIX_SSHOPTS='-i /home/${user}/.ssh/id_deploy -o IdentitiesOnly=yes'\" nix copy -s --to \"ssh://${user}@$h?compress=true\""
+  # its own master: hosts may allow id_deploy only `nix-store --serve`, which a later plain ssh must not land on
+  copy = if remote then "ssh ${ssh} env \"NIX_SSHOPTS='-i /home/${user}/.ssh/id_deploy -o IdentitiesOnly=yes -o ControlPath=/run/user/%i/ssh-deploy-%C'\" nix copy -s --to \"ssh://${user}@$h?compress=true\""
     else "nix copy -s --to \"ssh://${user}@$h?compress=true\""; # same master as the activation ssh (ssh_config below)
   # nde, as root: set the profile, switch in a transient unit (survives a dropped ssh), gc. Low weights so a busy host's players don't lag.
   # ${pending} exists until all of it worked: a failed or cut-off activation is redone by the next nde, not "unchanged"

@@ -30,6 +30,10 @@ in {
 
   systemd.tmpfiles.rules = [ "z /persist/var/lib/bluetooth 0700 root root -" ]; # impermanence mode only applies on creation
 
+  # The text consoles (Ctrl+Alt+F2 works at the lock screen too) and greetd: no finger alone and 8 s per wrong password, or
+  # they'd sidestep the lock screen's limits on tries
+  security.pam.services.login = { fprintAuth = false; failDelay = { enable = true; delay = 8000000; }; };
+
   hardware.bluetooth = {
     enable = true;
     powerOnBoot = false;
