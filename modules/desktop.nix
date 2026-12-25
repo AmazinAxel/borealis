@@ -196,11 +196,12 @@ in {
     nord6 # bright white
   ];
 
-  # the user may stop the usb automount units (yazi's E: systemd-umount), nothing else under /run/media
+  # the user may stop the usb automount units (yazi's E), nothing else: no other verb, and only what sits right in
+  # /run/media/system ("-" separates path components, one in a label is \x2d)
   security.polkit.extraConfig = ''
     polkit.addRule(function(action, subject) {
       if (action.id == "org.freedesktop.systemd1.manage-units" && subject.user == "${user}" && subject.local && subject.active &&
-          /^run-media-system-[^/]+\.(auto)?mount$/.test(action.lookup("unit") || "")) {
+          action.lookup("verb") == "stop" && /^run-media-system-[^\/-]+\.(auto)?mount$/.test(action.lookup("unit") || "")) {
         return polkit.Result.YES;
       }
     });
