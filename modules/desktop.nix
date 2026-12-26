@@ -216,10 +216,12 @@ in {
     # usb automount, no daemon: mounts on first access at /run/media/system/<label>, unmounts after 10s idle (safe to pull),
     # units go away on unplug; --owner gives the user filesystems without unix owners. Only those three types: a stick
     # plugged into a locked laptop shouldn't reach the kernel's ext4/btrfs/xfs/f2fs parsers by itself (mount those by
-    # hand: sudo systemd-mount /dev/sdX1); noexec: nothing on a stick runs from it
+    # hand: sudo systemd-mount /dev/sdX1); noexec: nothing on a stick runs from it. At most 16 MB of
+    # unwritten data per drive, so a copy ends when it is really written and eject has next to nothing to flush
     udev.extraRules = ''
       ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_TYPE}=="vfat|exfat|ntfs", RUN+="${config.systemd.package}/bin/systemd-mount --no-block --automount=yes --timeout-idle-sec=10s --collect --owner=${user} -o nosuid,nodev,noexec $devnode"
       ACTION=="remove", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_LABEL}=="?*", RUN+="${pkgs.coreutils}/bin/rmdir /run/media/system/$env{ID_FS_LABEL}"
+      ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ENV{ID_BUS}=="usb", ATTR{bdi/strict_limit}="1", ATTR{bdi/max_bytes}="16777216"
     '';
     logind.settings.Login.HandlePowerKey = "ignore"; # Don't turn off computer on power key press
 

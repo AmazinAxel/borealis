@@ -17,6 +17,7 @@ in {
       enable = true;
       mutableExtensionsDir = false; # extensions all nix-pinned: a rogue install has nowhere to land
       profiles.default = {
+        enableExtensionUpdateCheck = false; # pinned by nix: nothing it finds could be installed
         extensions = with pkgs.vscode-extensions; [
           arcticicestudio.nord-visual-studio-code
           jnoortheen.nix-ide
@@ -85,6 +86,7 @@ in {
             };
           };
           update.mode = "none";
+          telemetry.telemetryLevel = "off";
           svelte.enable-ts-plugin = true; # Svelte TS intellisense
           javascript.updateImportsOnFileMove.enabled = "always";
           typescript.updateImportsOnFileMove.enabled = "always";

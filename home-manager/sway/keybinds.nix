@@ -17,7 +17,7 @@
   # flurry toggles fire once when held (sway repeats bindsym by default); steps keep repeating
   stepping = [ "nop flurry volume up" "nop flurry volume down" "nop flurry brightness " "nop flurry workspace " "nop flurry media vol" ];
   # work on the lock screen too: the commands flurry's app.rs `request` lets through while locked
-  whileLocked = map (c: "nop flurry ${c}") [ "volume " "media " "mpris " "brightness " "dim" ];
+  whileLocked = map (c: "nop flurry ${c}") [ "volume " "media " "mpris " "brightness " ];
   bindFlags = lib.mapAttrs' (key: cmd: lib.nameValuePair
     (lib.optionalString (lib.any (p: lib.hasPrefix p cmd) whileLocked) "--locked "
       + lib.optionalString (lib.hasPrefix "nop flurry " cmd && !lib.any (p: lib.hasPrefix p cmd) stepping) "--no-repeat " + key) cmd);
@@ -72,7 +72,6 @@ in {
       "shift+${mod}+M" = "nop flurry invokeOldestNotif 2"; # 3rd action
       "${mod}+S" = "nop flurry toggleStreamingMode";
       "${mod}+B" = "nop flurry theme";
-      "${mod}+O" = "nop flurry dim";
       "${mod}+T" = "nop flurry toggleFocus";
       "${mod}+Escape" = "nop flurry cancelBreak";
       "${mod}+Z" = "nop flurry toggleStatus";
@@ -84,7 +83,7 @@ in {
       "${mod}+shift+R" = "nop flurry record";
       # R = toggle mic, C = clip last 30s, Space = record
 
-      # only mod+u and mod+w left for open keys!
+      # only mod+o, mod+u and mod+w left for open keys!
 
       "XF86PowerOff" = "nop flurry toggle powermenu";
       "${mod}+shift+S" = "nop flurry toggle powermenu";

@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: [main] # other branches run once, as a PR: each run downloads ~60 repos
   pull_request:
   # the flake.lock update tests its PR with these same steps
   workflow_call:

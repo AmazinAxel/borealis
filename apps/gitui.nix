@@ -40,6 +40,7 @@ in {
   };
   programs.fish.shellFunctions = lib.mapAttrs (_: cmd: { body = "${cmd} $argv"; modifiers.wraps = cmd; }) {
     ga = "git add -A";
+    gcl = "git clone --filter=blob:none"; # full history, but old file versions only download when something reads them (needs network then)
     gl = "git pull";
     glr = "git pull --rebase";
     gp = "git push";

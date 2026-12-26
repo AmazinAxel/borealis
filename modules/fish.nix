@@ -11,8 +11,18 @@
   job = "sh -c '\"$@\" || : > \"$0\"' $fail/$h"; # nde: one parallel step; a failure leaves $fail/<host>
   # its own master, and never in the agent (alecpc-style hosts set AddKeysToAgent, and ssh offers an agent's key before a
   # locked file): hosts may allow id_deploy only `nix-store --serve`, which a later plain ssh must not land on
-  copy = if remote then "ssh ${ssh} env \"NIX_SSHOPTS='-i /home/${user}/.ssh/id_deploy -o IdentitiesOnly=yes -o AddKeysToAgent=no -o ControlPath=/run/user/%i/ssh-deploy-%C'\" nix copy -s --to \"ssh://${user}@$h?compress=true\""
-    else "nix copy -s --to \"ssh://${user}@$h?compress=true\""; # same master as the activation ssh (ssh_config below)
+  # both without -s: nde adds it (the target fetches what it can from its own caches, the build host sends the rest)
+  copy = if remote then "ssh ${ssh} env \"NIX_SSHOPTS='-i /home/${user}/.ssh/id_deploy -o IdentitiesOnly=yes -o AddKeysToAgent=no -o ControlPath=/run/user/%i/ssh-deploy-%C'\" nix copy --to \"ssh://${user}@$h?compress=true\""
+    else "nix copy --to \"ssh://${user}@$h?compress=true\""; # same master as the activation ssh (ssh_config below)
+  # LAN first: with a direct mesh link to the build host (apps/mesh.nix routes it in table 77 only while one is up, off the
+  # home LAN rarely) nix asks its cache before the CDN, so what it already downloaded isn't downloaded again. Any other time: CDN first
+  nearCache = "http://${buildHost}:5000?priority=30"; # cache.nixos.org is 40
+  nearArgs = pkgs.writeShellScript "near-cache-args" ''
+    read -r ip _ < <(${pkgs.getent}/bin/getent ahostsv4 ${buildHost})
+    [[ $ip && $(${pkgs.iproute2}/bin/ip route show table 77 "$ip" 2>/dev/null) ]] && printf '%s\n' --option extra-substituters '${nearCache}'
+    exit 0
+  '';
+  wan = lib.attrNames (lib.filterAttrs (_: p: !p.lan) (config.borealis.mesh.peers or { })); # never on the LAN (a VPS), even with a direct link
   # nde, as root: set the profile, switch in a transient unit (survives a dropped ssh), gc. Low weights so a busy host's players don't lag.
   # ${pending} exists until all of it worked: a failed or cut-off activation is redone by the next nde, not "unchanged"
   pending = "/nix/var/nix/nde-pending";
@@ -25,6 +35,8 @@ in {
     programs.fish.shellAliases = lib.mapAttrs (_: _: lib.mkOverride 999 null) aliases;
     environment.etc = lib.mapAttrs' (n: v: lib.nameValuePair "fish/functions/${n}.fish" { text = "alias ${n} ${lib.escapeShellArg v}\n"; }) aliases;
   }) ];
+
+  nix.settings.trusted-substituters = lib.mkIf remote [ nearCache ]; # nsp and nde pass it as the user
 
   # one ssh master per host for 30m (a handshake + login is ~1s); keepalives drop a dead master within 15s
   programs.ssh.extraConfig = lib.mkBefore ''
@@ -65,7 +77,8 @@ in {
       if out=$(ssh "''${batch[@]}" ${ssh} nix build --no-link --print-out-paths "''${refs[@]}"); then
         mapfile -t paths <<<"$out"
         for p in "''${paths[@]}"; do [[ $p == /nix/store/* ]] || { echo "nsp: bad build host output: $p" >&2; exit 1; }; done
-        nix-store -r --no-gc-warning "''${paths[@]}" >/dev/null # the daemon substitutes: CDN for public paths, then each build host cache path (direct, relay)
+        mapfile -t near < <(${nearArgs})
+        nix-store -r --no-gc-warning "''${near[@]}" "''${paths[@]}" >/dev/null # the daemon substitutes: the build host on the LAN, else CDN for public paths, then each build host cache path (direct, relay)
         # what runs here comes from cache.nixos.org, not from the build host's word; its own builds (unfree, changed) ask first
         if ! nix store verify --no-contents --recursive --sigs-needed 1 --option trusted-public-keys ${lib.findFirst (lib.hasPrefix "cache.nixos.org-1:") "" config.nix.settings.trusted-public-keys} "''${paths[@]}" 2>/dev/null; then
           echo "nsp: built on ${buildHost}, not signed by cache.nixos.org: ''${refs[*]}" >&2
@@ -153,10 +166,19 @@ in {
   '';
   programs.fish.shellFunctions = lib.mapAttrs (_: cmd: { body = "${cmd} $argv"; modifiers.wraps = cmd; }) {
     n = "nix";
-    nfu = "nix flake update";
     nb = "nix build";
     nd = "nix develop";
     nfc = "nix flake check";
+  } // {
+    # gh's token for this one command (GitHub API: 60 requests/h without, 5000 with); no gh or no login: without
+    nfu = {
+      body = ''
+        command -q gh; and set -l t (gh auth token 2>/dev/null)
+        set -q t[1]; and set -lx NIX_CONFIG "access-tokens = github.com=$t"
+        nix flake update $argv
+      '';
+      modifiers.wraps = "nix flake update";
+    };
   } // lib.mapAttrs (_: body: { inherit body; }) {
     cdp = "cd ~/Projects/\"$argv[1]\"";
     __cdp_arg = "if set -q argv[1]; cdp $argv[1]; end";
@@ -247,7 +269,7 @@ in {
         # one build-host call: -u pull and update, then one build of every system, rooted until each host's root is repointed; the build holds an idle inhibitor so idle suspend never cuts it (a host without polkit refuses one: built without)
         set -l tmp ${roots}/.new-${host}-$fish_pid
         set -l run "echo Deploying... >&2 && o=\$(\$i nix build --print-out-paths --out-link $tmp "(string join ' ' -- ${flake}#nixosConfigurations.$hosts.config.system.build.toplevel)") && set -- \$o"
-        if set -q _flag_u; echo "Pulling..." >&2; set run "git -C ${flake} pull -q --ff-only && nix flake update --flake ${flake} && $run"; end
+        if set -q _flag_u; echo "Pulling..." >&2; set run "git -C ${flake} pull -q --ff-only && { t=\$(gh auth token 2>/dev/null) || t=; } && NIX_CONFIG=\"\''${t:+access-tokens = github.com=\$t}\" nix flake update --flake ${flake} && $run"; end
         set -l i 0
         for h in $hosts; set i (math $i + 1); set run "$run && ln -sfn \''${$i} ${roots}/$h"; end
         set -l syss (${bh}sh -c ${rq}"i=\"systemd-inhibit --what=idle --who=nde --why=building\"; \$i true 2>/dev/null || i=; $run; s=\$?; rm -f $tmp $tmp-*; [ \$s = 0 ] && echo \"\$o\"; exit \$s"${rq})
@@ -260,6 +282,7 @@ in {
           set -l cps # each target's system profile and running system, all in parallel over the open masters
           for h in $others; ssh -o BatchMode=yes ${user}@$h "readlink -f /nix/var/nix/profiles/system /run/current-system; readlink -e ${pending}" </dev/null >$fail/.cur-$h 2>/dev/null &; set -a cps $last_pid; end
           set -q cps[1]; and wait $cps
+          set -l direct (${bh}ip route show table 77 </dev/null 2>/dev/null | string match -r '^\S+') # hosts the build host reaches directly (nearCache)
           for h in $hosts
             set i (math $i + 1)
             # already its system (profile, and running too unless a boot deploy without reboot; no activation pending): no copy, activation or reboot
@@ -269,10 +292,13 @@ in {
             end
             if test $h = ${host}
     '' + lib.optionalString remote ''
-              ${job} nix-store -r --no-gc-warning $syss[$i] >/dev/null &; set -a pids $last_pid # daemon substitution: CDN, then borealis.buildHostCaches in order
+              ${job} nix-store -r --no-gc-warning (${nearArgs}) $syss[$i] >/dev/null &; set -a pids $last_pid # daemon substitution: the build host on the LAN, else CDN, then borealis.buildHostCaches in order
     '' + ''
             else if test $h != "${toString buildHost}"
-              ${job} ${copy} $syss[$i] >&2 &; set -a pids $last_pid
+              # on the LAN the build host sends everything; if that fails (a path signed by a retired key, which the CDN may have) or away: -s
+              set -l near; set -l ip (getent ahostsv4 $h | string match -r '^\S+')
+              contains -- "$ip[1]" $direct; and not contains -- $h ${toString wan}; and set near '"$@" || '
+              sh -c "$near"'"$@" -s || : > "$0"' $fail/$h ${copy} $syss[$i] >&2 &; set -a pids $last_pid
             end
           end
           set -q pids[1]; and wait $pids

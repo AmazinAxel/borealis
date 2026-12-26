@@ -11,17 +11,26 @@
     f=$(realpath -s "$dir/clip-$(date +%Y%m%d-%H%M%S).$ext")
     wl-paste -n -t "$type" > "$f" && ya emit reveal "$f" && ya emit toggle "$f" --state=on
   '';
-  # the drive under the cwd, else the hovered one; leaves it first so yazi does not keep it busy
+  # the drive under the cwd, else the hovered one. Never prints or fails (by choice): the drive leaving the list means done
   ejectUsb = pkgs.writeShellScript "yazi-eject-usb" ''
+    exec >/dev/null 2>&1
+    PATH=${lib.makeBinPath (with pkgs; [ config.systemd.package coreutils findutils yazi ])}
     for p in "$PWD" "$1"; do
       case $p in /run/media/system/?*) r=''${p#/run/media/system/}; d=/run/media/system/''${r%%/*}; break ;; esac
     done
-    [ -n "''${d:-}" ] || { echo "not on a USB drive"; read -r _; exit; }
-    sd=${config.systemd.package}/bin; u=$($sd/systemd-escape --path "$d")
-    # automount first: yazi listing /run/media/system re-triggers it mid-unmount (the old first-try failure); then the
-    # mount, then the leftover mount point (user-owned parent, desktop.nix) so the drive leaves the list at once
-    cd / && $sd/systemctl stop "$u.automount" && ya emit cd /run/media/system &&
-      $sd/systemctl stop "$u.mount" && rmdir "$d" || read -r _ # failed: keep the error on screen
+    [ -n "''${d:-}" ] || exit 0
+    cd /; u=$(systemd-escape --path "$d")
+    # stopping the automount detaches the mount even when busy, so what could lose data comes first: leave the drive alone
+    # while a file on it is open for writing (a copy), then flush. Not mounted (idle): skip both, they would mount it
+    if systemctl is-active -q "$u.mount"; then
+      [ -z "$(find /proc/[0-9]*/fd -lname "$d/*" -perm -200 -print -quit)" ] && sync -f "$d" || exit 0
+    fi
+    # automount before the cd: yazi listing /run/media/system would trigger it again
+    systemctl stop "$u.automount"
+    ya emit cd /run/media/system
+    systemctl stop "$u.mount"
+    rmdir /run/media/system/* # the mount point, and empty ones left by drives pulled earlier (mounted ones refuse)
+    exit 0
   '';
   cacheDir = "${config.users.users.${config.borealis.user}.home}/.cache/yazi";
   # decoders yazi runs on whatever file is hovered (a hostile image/video/pdf/archive is one exploit away from running as
@@ -149,6 +158,10 @@ in {
       };
       tasks.preload_workers = 4; # pre-render neighbors' previews (default 2)
       opener.extract = [{ run = ''ouch d -y %s''; desc = "Extract here"; }];
+      # the system EDITOR when the environment has none (a service's), not the built-in vi
+      opener.edit = [{ run = ''''${EDITOR:-${config.environment.variables.EDITOR or "vi"}} %s''; desc = "$EDITOR"; block = true; for = "unix"; }];
+      # code that mime-ext files under application/: in place, as text/* (the default is xdg-open, a second window)
+      open.prepend_rules = [{ mime = "application/{xml,sql,kdl,tex,toml,yaml,shellscript}"; use = [ "edit" "reveal" ]; }];
       plugin.prepend_previewers = [{ mime = "application/{*zip,tar,bzip2,7z*,rar,xz,zstd,java-archive}"; run = "ouch"; }];
       # git.yazi: status signs in the file list, only in ~/Projects: git runs programs a repo's own .git/config names
       # (core.fsmonitor, clean filters) on a plain status, so a .git in an extracted archive or on a USB stick ran code
@@ -174,7 +187,7 @@ in {
       { on = [ "c" "a" "l" ]; run = "plugin compress -l"; desc = "Archive selected (level)"; }
       # usb drives (udev automount in desktop.nix, no udisks): M lists them, E unmounts the one hovered or entered
       { on = "M"; run = "cd /run/media/system"; desc = "USB drives"; }
-      { on = "E"; run = ''shell --block -- ${ejectUsb} %h''; desc = "Eject USB drive"; }
+      { on = "E"; run = ''shell -- ${ejectUsb} %h''; desc = "Eject USB drive"; }
       { on = "F"; run = "plugin smart-filter"; desc = "Smart filter"; }
       { on = [ "g" "v" ]; run = "plugin vcs-files"; desc = "Git changed files"; }
       { on = [ "g" "c" ]; run = "noop"; } # drop yazi's g c (~/.config: read-only store config here)
