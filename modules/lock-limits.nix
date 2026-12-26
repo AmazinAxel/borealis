@@ -10,14 +10,14 @@
     exit 1
   '';
   lockWatch = pkgs.writeShellScript "lock-watch" ''
-    locked() { ${systemd}/systemctl start --no-block locked-poweroff.timer; } # already running: keeps its clock
+    locked() { ${systemd}/systemctl "$1" --no-block locked-poweroff.timer; }
     unlocked() { ${systemd}/systemctl stop --no-block locked-poweroff.timer; }
     exec 3< <(exec ${pkgs.glib.bin}/bin/gdbus monitor --system --dest org.freedesktop.login1)
     read -r _ <&3 # listening: the state now, then every change
-    if ${anyLocked}; then locked; else unlocked; fi
+    if ${anyLocked}; then locked start; else unlocked; fi # start: one already running keeps its clock
     while read -r l <&3; do
       case $l in
-        *"'LockedHint': <true>"*) locked ;;
+        *"'LockedHint': <true>"*) locked restart ;; # just locked: a new clock, also where a logind restart lost the unlock before it
         *"'LockedHint': <false>"*) unlocked ;;
       esac
     done
