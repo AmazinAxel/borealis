@@ -16,7 +16,7 @@
     exec ${pkgs.tlp}/bin/tlp $mode
   '';
 in {
-  imports = [ ./desktop.nix ./lock-limits.nix ];
+  imports = [ ./desktop.nix ];
   home-manager.users.${config.borealis.user}.imports = [ ../home-manager/laptop.nix ];
 
   boot.initrd = {
@@ -62,7 +62,7 @@ in {
 
   services = {
     logind.settings.Login.HandleLidSwitchDocked = "lock"; # with an external screen: no sleep, but locked
-    # only power button, lid and the clock (lock-limits.nix) can wake from sleep
+    # only power button & lid can wake from sleep. Nothing turns a locked or sleeping laptop off by itself, however long (the owner's choice)
     udev.extraRules = ''
       ACTION=="add|change", SUBSYSTEM=="pci", ATTR{class}=="0x0c0330", ATTR{power/wakeup}="disabled"
       ACTION=="add|change", SUBSYSTEM=="pci", ATTR{class}=="0x060400", ATTR{power/wakeup}="disabled"
