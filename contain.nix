@@ -9,6 +9,7 @@ pkgs: package: {
   net ? true,
   bus ? null, # xdg-dbus-proxy rules for the session bus; null: no bus. Never systemd's name: it starts programs outside
   dev ? [ ], # device nodes beyond the GPU's render nodes
+  sound ? "full", # "play": it plays but records nothing, no microphone and no other app (modules/contain-sound.nix, in desktop.nix); "full": all of PipeWire
   x11 ? false, # Xwayland, for what can't do without: X clients see each other's keys
   env ? { },
 }: let
@@ -51,7 +52,7 @@ pkgs: package: {
       --proc /proc --dev /dev ${toString (map (d: "--dev-bind-try /dev/${d} /dev/${d}") dev)} \
       --bind "$own/tmp" /tmp ${lib.optionalString x11 "--ro-bind-try /tmp/.X11-unix /tmp/.X11-unix"} \
       --perms 0700 --dir "$run" --ro-bind "$own/wayland" "$run/wayland-0" \
-      --ro-bind-try "$run/pipewire-0" "$run/pipewire-0" --ro-bind-try "$run/pulse/native" "$run/pulse/native" \
+      ${{ full = ''--ro-bind-try "$run/pipewire-0" "$run/pipewire-0" --ro-bind-try "$run/pulse/native" "$run/pulse/native"''; play = ''--ro-bind-try "$run/contain-sound/native" "$run/pulse/native"''; }.${sound}} \
       --perms 0700 --tmpfs "$HOME" --bind "$own/cache" "$HOME/.cache" "''${a[@]}" \
       ${toString (home "--ro-bind-try" ([ ".config/gtk-3.0" ".config/gtk-4.0" ".config/fontconfig" ".config/dconf" ".config/user-dirs.dirs" ".icons" ".local/share/icons" ] ++ see))} \
       ${toString (home "--bind" keep)} \
