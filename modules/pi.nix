@@ -95,6 +95,8 @@ in {
     RebootWatchdogSec = "15s";
   };
   systemd.enableEmergencyMode = false; # a failed unit at boot carries on (ssh still comes up) instead of a dead shell
+  # no login prompts: HDMI and serial are off, a Pi that lost ssh is recovered through its SD card
+  systemd.services = lib.genAttrs [ "getty@tty1" "autovt@" "serial-getty@ttyS1" ] (_: { enable = false; });
   systemd.network.wait-online.timeout = lib.mkForce 30; # brcmfmac probes ~25s into boot: the shared 10s always failed
 
   # a fixed LAN host: its real MAC (DHCP reservations), no per-network random one (base.nix); the handheld keeps it

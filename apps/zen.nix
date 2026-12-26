@@ -20,6 +20,7 @@
   };
 in {
   environment.sessionVariables.MOZ_DBUS_REMOTE = "1"; # fix zen screensharing
+  programs.yazi.settings.yazi.opener.browser = [{ run = "zen-beta %s"; desc = "Zen Browser"; orphan = true; }];
   environment.persistence."/persist".users.${user}.directories = [ { directory = ".config/zen"; mode = "0700"; } ];
 
   home-manager.users.${user} = hm: {

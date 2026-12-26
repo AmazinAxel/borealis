@@ -1,6 +1,7 @@
 { config, pkgs, ... }: let
   inherit (config.borealis) user;
 in {
+  programs.yazi.settings.yazi.opener.code = [{ run = "code %s"; desc = "VS Code"; orphan = true; }];
   environment.persistence."/persist".users.${user}.directories = [
     { directory = ".config/Code"; mode = "0700"; } # extension secrets
     { directory = ".vscode-shared"; mode = "0700"; } # logins and recents

@@ -54,12 +54,35 @@
     (sandbox "magick" (lib.getExe' imagemagick "magick") "true")
     (sandbox "ffmpeg" (lib.getExe' ffmpeg-headless "ffmpeg") "true")
     (sandbox "ffprobe" (lib.getExe' ffmpeg-headless "ffprobe") "true")
+    (sandbox "exiftool" (lib.getExe exiftool) "true") # Show EXIF
+    (sandbox "mediainfo" (lib.getExe mediainfo) "true") # Show media info
     (sandbox "pdftoppm" (lib.getExe' poppler-utils "pdftoppm") "true")
     (sandbox "resvg" (lib.getExe resvg) "true")
     (sandbox "chafa" (lib.getExe chafa) "true")
     (sandbox "7zz" (lib.getExe' _7zz "7zz") ''{ [ "''${1-}" = l ] || [[ " $* " == *" -so "* ]]; }'') # archive previews: l, x -so | l -si
     (sandbox "ouch" (lib.getExe ouch) ''[ "''${1-}" = l ]'') # ouch.yazi previews: ouch l
   ]; };
+  # extensions mime-ext lacks where file(1) can't tell either, or that it gets wrong for us: .mts is TypeScript, .pub a
+  # public key, .bat a script, .gbr a Gerber
+  mimeExts = lib.concatMapAttrs (mime: exts: lib.genAttrs (lib.splitString " " exts) (_: mime)) {
+    "text/plain" = "pub bat cmd sk json5";
+    "text/typescript" = "mts cts";
+    "application/json" = "ipynb geojson webmanifest gltf gbrjob";
+    "application/ndjson" = "ndjson jsonl";
+    "application/aseprite" = "ase aseprite";
+    "application/xcf" = "xcf";
+    "application/camera-raw" = "cr2 cr3 crw nef arw dng raf orf rw2 pef srw";
+    "image/heic" = "heic heif";
+    "model/amf" = "amf";
+    "application/gcode" = "gcode gco bgcode";
+    "application/flashprint" = "gx fpp";
+    "application/kicad-project" = "kicad_pro";
+    "application/kicad-pcb" = "kicad_pcb";
+    "application/kicad-schematic" = "kicad_sch";
+    "application/gerber" = "gbr gtl gbl gts gbs gto gbo gtp gbp gko gm1 drl";
+    "application/modrinth" = "mrpack";
+    "application/apple.iwork" = "pages numbers";
+  };
   # the git and vcs-files plugins' git: nothing at all when the repo config names a program or pulls in another file
   # (filter/diff drivers, core.sshCommand/pager/editor, include) or can't be read; no fetch of a partial clone's missing
   # objects (runs remote.*.uploadpack). Submodules have a config of their own: callers pass --ignore-submodules=dirty
@@ -107,7 +130,7 @@ in {
     };
     plugins = {
       ouch = pkgs.yaziPlugins.ouch;
-      mime-ext = pkgs.yaziPlugins.mime-ext; # mime from the extension, no file(1) per dir: listings + previews without the extra frame
+      mime-ext = pkgs.yaziPlugins.mime-ext; # mime from the extension, file(1) only for unknown ones: listings + previews without the extra frame
       smart-enter = pkgs.yaziPlugins.smart-enter; # l/Enter: open a file or enter a dir
       smart-paste = pkgs.yaziPlugins.smart-paste; # p: into the hovered dir, else the cwd
       toggle-pane = pkgs.yaziPlugins.toggle-pane;
@@ -160,14 +183,56 @@ in {
       opener.extract = [{ run = ''ouch d -y %s''; desc = "Extract here"; }];
       # the system EDITOR when the environment has none (a service's), not the built-in vi
       opener.edit = [{ run = ''''${EDITOR:-${config.environment.variables.EDITOR or "vi"}} %s''; desc = "$EDITOR"; block = true; for = "unix"; }];
-      # code that mime-ext files under application/: in place, as text/* (the default is xdg-open, a second window)
-      open.prepend_rules = [{ mime = "application/{xml,sql,kdl,tex,toml,yaml,shellscript}"; use = [ "edit" "reveal" ]; }];
+      # Open-with menus: an app's module names it (opener.<app>), a host without that app gets the menu without it. First is
+      # what Enter runs. By mime only: a rule on names would also catch sftp files not downloaded yet (vfs/*)
+      open.prepend_rules = let
+        known = [ "edit" "open" "play" "reveal" "extract" ] ++ lib.attrNames config.programs.yazi.settings.yazi.opener;
+        rule = mime: use: { inherit mime; use = lib.filter (u: lib.elem u known) (use ++ [ "reveal" ]); };
+        text = [ "edit" "code" "text-editor" ];
+      in [
+        (rule "{text/html,application/xhtml+xml}" [ "edit" "browser" "code" "text-editor" ])
+        (rule "application/{json,ndjson}" (text ++ [ "browser" ]))
+        (rule "text/{csv,tab-separated-values}" [ "edit" "office" "code" "text-editor" ])
+        (rule "{message/rfc822,text/calendar,text/vcard}" ([ "mail" ] ++ text))
+        (rule "text/*" text)
+        (rule "image/svg+xml" ([ "gthumb" "browser" ] ++ text))
+        (rule "image/{png,jpeg,gif,webp,bmp,icon}" [ "gthumb" "aseprite" "swappy" "browser" ])
+        (rule "image/tga" [ "aseprite" "gthumb" ])
+        (rule "application/aseprite" [ "aseprite" ])
+        (rule "image/{dxf,cgm,cdr,coreldraw}" [ "office" "open" ])
+        (rule "image/avif" [ "gthumb" "browser" ])
+        (rule "{image/{tiff,jxl,heic,adobe.photoshop},application/{xcf,camera-raw}}" [ "gthumb" ])
+        (rule "{audio/mpegurl,application/{apple.mpegurl,xspf+xml}}" ([ "vlc" ] ++ text))
+        (rule "{audio,video}/*" [ "play" "vlc" ])
+        (rule "application/{ogg,mxf}" [ "vlc" "open" ])
+        (rule "application/pdf" [ "browser" "office" ])
+        (rule "model/obj" ([ "orca" "flashprint" ] ++ text))
+        (rule "model/{stl,3mf}" [ "orca" "flashprint" ])
+        (rule "model/{step,amf}" [ "orca" ])
+        (rule "application/gcode" ([ "orca" "flashprint" ] ++ text))
+        (rule "application/flashprint" [ "flashprint" ])
+        (rule "application/kicad-project" ([ "kicad" ] ++ text))
+        (rule "application/kicad-pcb" ([ "pcbnew" ] ++ text))
+        (rule "application/kicad-schematic" ([ "eeschema" ] ++ text))
+        (rule "application/gerber" ([ "gerbview" ] ++ text))
+        (rule "application/modrinth" [ "prism" ])
+        (rule "application/{msword,rtf,ms-word*,ms-excel*,ms-powerpoint*,ms-works,mswrite,mspublisher,msmetafile,visio,openxmlformats*,oasis.opendocument.*,sun.xml.*,stardivision.*,wordperfect,abiword,lotus-1-2-3,apple.iwork}" [ "office" ])
+        (rule "application/{zip,rar,7z*,tar,gzip,xz,zstd,bzip*,java-archive}" [ "extract" ])
+        # code and config that mime-ext files under application/: in place, as text/*
+        (rule "application/{xml,*+xml,xml-dtd,sql,kdl,tex,texinfo,tcl,toml,yaml,shellscript,javascript,ecmascript,subrip,pgp-*,pkix-*,x509-*,pkcs8,mswinurl,mbox}" text)
+        (rule "application/*" [ "open" "edit" ]) # the rest: its xdg default
+      ];
       plugin.prepend_previewers = [{ mime = "application/{*zip,tar,bzip2,7z*,rar,xz,zstd,java-archive}"; run = "ouch"; }];
       # git.yazi: status signs in the file list, only in ~/Projects: git runs programs a repo's own .git/config names
       # (core.fsmonitor, clean filters) on a plain status, so a .git in an extracted archive or on a USB stick ran code
       # as soon as yazi showed it
       plugin.prepend_fetchers = let p = "${config.users.users.${config.borealis.user}.home}/Projects/**"; in
-        [ { url = p; run = "git"; group = "git"; } { url = "${p}/"; run = "git"; group = "git"; } ];
+        [
+          # mime-ext, ahead of the stock mime fetchers: its own setup() looks for them by a field this yazi lacks, and silently did nothing
+          { url = "local://*"; run = "mime-ext.local"; prio = "high"; group = "mime"; }
+          { url = "remote://*"; run = "mime-ext.remote"; prio = "high"; group = "mime"; }
+          { url = p; run = "git"; group = "git"; } { url = "${p}/"; run = "git"; group = "git"; }
+        ];
     };
     # one sftp service per host; g + its key opens its home (keep keys clear of yazi's g h/c/d/g/space and our g r/v)
     settings.vfs = lib.mkIf (hosts != { }) { # none: no vfs.toml at all
@@ -208,7 +273,7 @@ in {
     settings.keymap.input.prepend_keymap = [{ on = "<Esc>"; run = "close"; desc = "Cancel input"; }]; # one Esc, no vi normal mode
     # no status bar (yazi has no option for it): its row gets 0 height
     initLua = pkgs.writeText "init.lua" ''
-      require("mime-ext"):setup()
+      require("mime-ext.local"):setup { fallback_file1 = true, with_exts = ${lib.generators.toLua { multiline = false; } mimeExts} }
       require("full-border"):setup { set = "plain" } -- square, as m.c's boxes
       require("git"):setup { order = 1500 }
       function Root:layout()

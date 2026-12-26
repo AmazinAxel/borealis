@@ -64,6 +64,11 @@ in {
     backupFileExtension = "backup2";
   };
 
+  programs.yazi.settings.yazi.opener = {
+    gthumb = [{ run = "gthumb %s"; desc = "gThumb"; orphan = true; }];
+    swappy = [{ run = "swappy -f %s1"; desc = "Annotate (swappy)"; orphan = true; }];
+  };
+
   environment = {
     systemPackages = with pkgs; [
       # Desktop services

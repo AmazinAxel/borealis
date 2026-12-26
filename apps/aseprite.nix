@@ -8,6 +8,7 @@
   };
 in {
   environment.systemPackages = [ pkgs.aseprite ];
+  programs.yazi.settings.yazi.opener.aseprite = [{ run = "aseprite %s"; desc = "Aseprite"; orphan = true; }];
   environment.persistence."/persist".users.${user}.directories = [ ".config/aseprite" ];
 
   home-manager.users.${user} = { lib, ... }: {
