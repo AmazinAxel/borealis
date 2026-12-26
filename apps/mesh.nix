@@ -502,6 +502,7 @@ in {
       # exit: never into the hub's LAN, loopback, CGNAT, link-local or cloud metadata
       ''iifname "wgx" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 } drop''
       ''iifname "wgx" ip6 daddr { ::/127, ::ffff:0:0/96, 100::/64, fc00::/7, fe80::/10, ff00::/8 } drop''
+      ''iifname "wgx" meta nfproto ipv6 rt ip6 nexthop != fe80::/10 drop'' # nor to a public IPv6 address in that LAN: those are on-link, the internet goes through the router's link-local address
       ''iifname "wgx" oifname "${cfg.externalInterface}" accept'' # exit: out to the internet only, never into the mesh
       ''iifname "wg1" oifname "wg1" ip daddr ${set (lib.mapAttrsToList (_: ip4 1) trustedHosts)} udp dport ${gossipPort} accept'' # same network? (encrypted with the gossip secret). Untrusted hosts only with trusted ones
       ''iifname "wg1" oifname "wg1" ip saddr ${set (lib.mapAttrsToList (_: ip4 1) trustedHosts)} udp dport ${gossipPort} accept''
