@@ -74,7 +74,7 @@ in {
       # Desktop applications
       # its gst-plugins-rs has gtk4paintablesink, which embeds video (else autovideosink opens a separate window). It decodes
       # whatever was downloaded: no network, only the media folders; a file from elsewhere is shown alone and read-only
-      (import ../contain.nix pkgs gthumb { files = true; net = false; keep = [ "Downloads" "Pictures" "Videos" "Wallpapers" ]; see = [ "Music" ]; })
+      (import ../contain.nix pkgs gthumb { files = true; net = false; sound = "play"; keep = [ "Downloads" "Pictures" "Videos" "Wallpapers" ]; see = [ "Music" ]; })
     ];
     persistence."/persist" = {
       directories = [
