@@ -547,6 +547,7 @@ in {
           type filter hook output priority filter - 1; policy accept;
           oifname != { "lo", "wg0", "wg1", "wgx" } ip daddr 10.77.0.0/16 drop
           oifname != { "lo", "wg0", "wg1", "wgx" } ip6 daddr fd77::/16 drop
+          ${lib.optionalString (!isHub) (lib.concatMapStrings (p: "ip daddr ${ip4 1 p} udp dport ${gossipPort} drop # lan = false: nor over a direct link, past the hub's rule below\n") (lib.filter (p: !p.lan) (lib.attrValues otherHosts)))}
         }
         ${lib.optionalString isHub ''
           chain forward { # the NixOS chain accepts ICMPv6 from anywhere to anywhere: only mesh relay and exit traffic crosses the hub
@@ -904,11 +905,13 @@ in {
       function __mesh-revoke
         set -l tmp $argv[1]; set -e argv[1]
         argparse l/lost -- $argv; and set -q argv[1]; or begin; echo "usage: mesh-revoke [-l] host...  (-l: only cut it off now, no deploy)" >&2; return 1; end
+        set -l addrs
         set -l cut "add table inet mesh-cut; add chain inet mesh-cut in { type filter hook prerouting priority -300; }"
         for h in $argv
           ${validHost "$h"}
           set -l id (string replace -rf -- "^$h=" "" ${ids}); or begin; echo "$h: no such peer. Peers: ${toString (lib.attrNames cfg.peers)}" >&2; return 1; end
           set cut "$cut; add rule inet mesh-cut in ip saddr { 10.77.0.$id, 10.77.1.$id, 10.77.2.$id } drop; add rule inet mesh-cut in ip6 saddr { fd77:1::$id, fd77:2::$id } drop"
+          set -a addrs 10.77.1.$id/32
         end
         contains -- ${name} $argv; and begin; echo "mesh-revoke: that is this host: run it from another one" >&2; return 1; end
         set -l uncut
@@ -922,9 +925,8 @@ in {
         contains -- ${cfg.hub} $argv; and begin; echo "${cfg.hub} is the hub: removing its key takes every link away from home down. First a new hub (mesh.md, hub lost)" >&2; return 1; end
         contains -- "${toString bh}" $argv; and begin; echo "${toString bh} builds the deploys: first make another host the build host (mesh.md, alecpc lost), then this again" >&2; return 1; end
         set -l kf (mktemp -p $tmp); ${pull}; or return # the build host's copy: nde builds its checkout
-        set -l old
         for h in $argv
-          set -l k (${jq} -r --arg h $h '.[$h] // empty' $kf); test -n "$k"; and set -a old $k; or echo "$h: no key recorded (already revoked?)" >&2
+          ${jq} -e --arg h $h '.[$h]' $kf >/dev/null; or echo "$h: no key recorded (already revoked?)" >&2
           ${jq} --arg h $h 'del(.[$h])' $kf > $kf.new; and mv $kf.new $kf; or return
           ${lib.optionalString rpOn (if remote then ''${sshBh} "rm -f ${config.borealis.flake}/rosenpass-keys/$h.pk"'' else ''rm -f ${config.borealis.flake}/rosenpass-keys/$h.pk'')} # its Rosenpass key goes too
         end
@@ -933,17 +935,18 @@ in {
         for m in ${mobileNames}; set rest (string match -v -- $m $rest); end
         nde -s $rest
         set -l st $status
-        # nde skips offline hosts without failing: ask each one whether the key is really gone
+        # nde skips offline hosts without failing: ask each one whether the peer is really gone. By its address: a second
+        # run, for the hosts the first one missed, has no key left to look for
         set -l still
         for t in $rest
           set -l run ssh -o BatchMode=yes -o ConnectTimeout=5 ${user}@$t; test $t = ${name}; and set run fish -c
-          for k in $old; $run "grep -qF $k /etc/systemd/network/*.netdev; and echo yes; or echo no" 2>/dev/null | string match -q no; or set -a still $t; end
+          for a in $addrs; $run "grep -qF $a /etc/systemd/network/*.netdev; and echo yes; or echo no" 2>/dev/null | string match -q no; or set -a still $t; end
         end
         echo "keys removed: $argv. Its other credentials: the flake's recovery.md. No hurry, on a quiet day: a new gossip secret (mesh.md)" >&2
         ${lib.optionalString pskOn ''for h in $argv; contains -- $h ${toString seedCandidates}; and echo "  if $h held the preshared key seed (sudo test -e ${seed}): a new seed and epoch (mesh.md). Also no hurry: without its key the seed opens nothing" >&2; end''}
         set -q still[1]; or return $st
         set still (path sort -u -- $still)
-        echo "STILL TRUST the revoked key: $still. Deploy them as soon as they are on: nde -s $still" >&2
+        echo "STILL TRUST $argv: $still. Deploy them as soon as they are on: nde -s $still" >&2
         return 1
       end
     '';
