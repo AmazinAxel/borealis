@@ -217,7 +217,7 @@
 in {
   options.borealis.mesh = with lib; {
     hub = mkOption { type = types.str; }; # peer reachable from anywhere (public address or UDP tunnel): relay, exit node
-    moshServer = mkOption { type = types.bool; default = false; }; # mosh-server, its UDP ports open to trusted peers
+    moshServer = mkOption { type = types.bool; default = false; }; # mosh-server, its UDP ports open to trusted peers without a port list (on wg0 and wgr they reach every port anyway)
     phoneDns = mkOption { type = types.listOf types.str; default = [ ]; }; # mesh-phone's DNS line: resolvers, then search domains (all the phone's DNS while the tunnel is up)
     externalInterface = mkOption { type = types.nullOr types.str; default = null; }; # hub's uplink for exit NAT
     keysFile = mkOption { type = types.nullOr types.path; default = null; }; # { host = pubkey; } written by mesh-enroll: set ./mesh-keys.json at the flake root
@@ -302,6 +302,8 @@ in {
       # wgautomesh's known LAN links, written only when one changes; DynamicUser refuses a /var/lib/private that isn't 0700
       { directory = "/var/lib/private/wgautomesh"; mode = "0700"; defaultPerms = { user = "root"; group = "root"; mode = "0700"; }; }
     ];
+    # a client that is gone for good never tells mosh-server, which then kept its port and shell forever: a week
+    environment.variables = lib.mkIf cfg.moshServer { MOSH_SERVER_NETWORK_TMOUT = "604800"; };
     environment.systemPackages = [ wgBin ] ++ lib.optional cfg.moshServer moshServer; # `sudo wg show`, the runbooks' `wg set`
 
     # preshared keys: ${pskDir}/<peer>, pushed by mesh-psk from a desktop (no unit here makes them: a host never sees
@@ -593,7 +595,7 @@ in {
           ${limitedRules (if isHub then limited else lib.filterAttrs (_: p: !p.mobile) limited) pinned isHub}
           ${lib.optionalString (free != { } && isHub) "iifname \"wg1\" ip6 saddr ${set free6} accept"}
           ${lib.optionalString (!isHub) (lib.optionalString (sshPorts != [ ]) (relayRules (lib.filterAttrs (_: p: p.ports == null) trustedPhones) sshPorts) + limitedRules (lib.filterAttrs (_: p: p.mobile) limited) "iifname \"wg1\"" true + lib.optionalString (sshPorts != [ ] && !sealOn) (relayRules trustedHosts sshPorts))}
-          ${lib.optionalString (cfg.moshServer && !isHub && trustedHosts != { }) ''iifname { "wg1", "wgr" } ip saddr ${set (lib.mapAttrsToList (_: ip4 1) (trustedHosts // trustedPhones))} udp dport ${toString moshPorts.from}-${toString moshPorts.to} accept''}
+          ${lib.optionalString (cfg.moshServer && !isHub && free != { }) ''iifname "wg1" ip saddr ${set (lib.mapAttrsToList (_: ip4 1) free)} udp dport ${toString moshPorts.from}-${toString moshPorts.to} accept''}
           ${lib.optionalString (rpOn && !isHub && trustedHosts != { }) ''iifname "wg1" ip saddr ${set (lib.mapAttrsToList (_: ip4 1) trustedHosts)} udp dport ${toString rpPort} accept''}
           drop
         }
