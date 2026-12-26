@@ -12,7 +12,7 @@ in {
     imports = [ borealis.spicetify-nix.homeManagerModules.default ];
 
     home.packages = [ (lib.hiPrio (import ../contain.nix pkgs hm.config.programs.spicetify.spicedSpotify { # over the module's own
-      name = "spotify";
+      name = "spotify"; sound = "play";
       keep = [ ".config/spotify" ".cache/spotify" ];
       see = [ "Music" ]; # local files
       bus = [ "--own=org.mpris.MediaPlayer2.spotify" ];
