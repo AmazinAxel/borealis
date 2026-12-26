@@ -35,7 +35,13 @@ in {
   in {
     programs.prismlauncher = {
       enable = true;
-      package = pkgs.prismlauncher.override { jdks = [ pkgs.jdk25 ]; }; # current Minecraft only (not 8/17/21 too)
+      # current Minecraft only (not 8/17/21 too); mods are strangers' code: of the home they get this and Downloads
+      package = import ../contain.nix pkgs (pkgs.prismlauncher.override { jdks = [ pkgs.jdk25 ]; }) {
+        keep = [ ".local/share/PrismLauncher" "Downloads" ];
+        bus = [ ];
+        dev = [ "input" ]; # controllers
+        env.SDL_JOYSTICK_DISABLE_UDEV = "1"; # udev's hotplug events don't arrive in a namespace: SDL watches /dev/input instead
+      };
     };
     # HM's own settings activation runs crudini (python) every boot: run it only when a line is missing
     home.activation.prismlauncherConfigActivation = hm.lib.hm.dag.entryAfter [ "linkGeneration" ] ''

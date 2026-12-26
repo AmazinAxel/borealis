@@ -66,6 +66,11 @@ in {
         mapfile -t paths <<<"$out"
         for p in "''${paths[@]}"; do [[ $p == /nix/store/* ]] || { echo "nsp: bad build host output: $p" >&2; exit 1; }; done
         nix-store -r --no-gc-warning "''${paths[@]}" >/dev/null # the daemon substitutes: CDN for public paths, then each build host cache path (direct, relay)
+        # what runs here comes from cache.nixos.org, not from the build host's word; its own builds (unfree, changed) ask first
+        if ! nix store verify --no-contents --recursive --sigs-needed 1 --option trusted-public-keys ${lib.findFirst (lib.hasPrefix "cache.nixos.org-1:") "" config.nix.settings.trusted-public-keys} "''${paths[@]}" 2>/dev/null; then
+          echo "nsp: built on ${buildHost}, not signed by cache.nixos.org: ''${refs[*]}" >&2
+          [[ -t 0 ]] && read -rp "run it anyway? [y/N] " ok && [[ $ok == [yY] ]] || exit 1
+        fi
         exec nix shell "''${paths[@]}" "''${run[@]}"
       fi
       # build host out of reach (away): evaluate here, at this system's own nixpkgs
