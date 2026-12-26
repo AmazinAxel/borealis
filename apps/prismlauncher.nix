@@ -38,6 +38,7 @@ in {
       # current Minecraft only (not 8/17/21 too); mods are strangers' code: of the home they get this and Downloads
       package = import ../contain.nix pkgs (pkgs.prismlauncher.override { jdks = [ pkgs.jdk25 ]; }) {
         keep = [ ".local/share/PrismLauncher" "Downloads" ];
+        sound = "play"; # "full" for a voice chat mod: those need the microphone
         bus = [ ];
         dev = [ "input" ]; # controllers
         env.SDL_JOYSTICK_DISABLE_UDEV = "1"; # udev's hotplug events don't arrive in a namespace: SDL watches /dev/input instead
