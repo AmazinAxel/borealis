@@ -34,16 +34,7 @@ in {
   # they'd sidestep the lock screen's limits on tries
   security.pam.services.login = { fprintAuth = false; failDelay = { enable = true; delay = 8000000; }; };
 
-  # flaws nixpkgs doesn't fix yet, in the two daemons that parse radio frames: only the daemons, not the library everything links.
-  # Delete each once nixpkgs has bluez 5.88 / an iwd after 3.12
-  networking.wireless.iwd.package = pkgs.iwd.overrideAttrs (o: { patches = o.patches ++ [ ../apps/iwd-eap-tls.patch ]; }); # CVE-2026-156847
   hardware.bluetooth = {
-    package = pkgs.bluez.overrideAttrs (o: { # CVE-2026-80186, -85218 and more
-      version = "5.88";
-      src = pkgs.fetchFromGitHub { owner = "bluez"; repo = "bluez"; rev = "5.88"; hash = "sha256-1ED8XgGeUAQf/aiRqIhn3Y6fkm0wggUIDKWwORE2alw="; };
-      patches = [ ]; # readline's link flags (don't apply), a fix 5.88 has
-      postInstall = builtins.replaceStrings [ "install -Dm755 attrib/gatttool $out/bin/gatttool" ] [ "" ] o.postInstall; # gone in 5.88
-    });
     enable = true;
     powerOnBoot = false;
     settings.General = {
