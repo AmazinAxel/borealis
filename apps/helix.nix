@@ -13,6 +13,20 @@
     else borealis.helix.packages.${pkgs.stdenv.hostPlatform.system}.default.override {
       includeGrammarIf = g: builtins.elem g.name grammars;
     };
+  # helix pastes a file's name into a shell command as is and has no way to quote it, so a name could run commands. The
+  # shortcuts below say ":<word> <name>" instead: here the name is one argument, whatever is in it; all else goes to fish
+  shell = pkgs.writeShellScript "helix-shell" ''
+    f=''${1#* }
+    case $1 in
+      ":rm "*) exec rm -- "$f" ;;
+      ":copy-here "*) cp -- "$f" ./; echo "./''${f##*/}" ;;
+      ":diff "*)
+        git --literal-pathspecs diff -U99999 HEAD -- "$f" | sed '1,/^@@/d' > "$XDG_RUNTIME_DIR/hx-diff-show.diff"
+        echo "$XDG_RUNTIME_DIR/hx-diff-show.diff" ;;
+      *) exec fish -c "$1" ;;
+    esac
+  '';
+  file = if pkgs.stdenv.hostPlatform.isAarch64 then "%{buffer_name}" else "%{file_path_absolute}"; # 25.07 has no absolute one; the other says ~/ for the home
 in {
   programs.git.config.core.editor = "hx";
   environment.variables.EDITOR = "hx"; # system level: HM session vars only reach fish through HM fish, which is off
@@ -41,7 +55,7 @@ in {
           editor = {
             middle-click-paste = false;
             scroll-lines = 10; # mouse scroll
-            shell = ["fish" "-c"];
+            shell = [ "${shell}" ];
             trim-final-newlines = true; # only trims extra newlines
             trim-trailing-whitespace = true;
             popup-border = "all";
@@ -105,16 +119,10 @@ in {
               space.b.n = "goto_next_change";
               space.b.N = "goto_prev_change";
               space.b.r = ":reset-diff-change";
-              # helix pastes %{buffer_name} into the shell text as is (it has no quoting expansion): single quotes keep
-              # spaces, ; $ | ` and globs literal; a name that itself holds a ' still breaks out
-              space.x = [ ":sh rm -- '%{buffer_name}'"  ":buffer-close!" ];
-              space.o = [ ":sh cp -- '%{buffer_name}' ./"  ":open %sh{basename -- '%{buffer_name}'}" ];
+              space.x = [ ":sh :rm ${file}" ":buffer-close!" ];
+              space.o = ":open %sh{:copy-here ${file}}";
               C-g = [ ":write-all" ":insert-output gitui >/dev/tty" ":redraw" ":reload-all" ]; # gitui
-              # all in one %sh: `:sh` runs in the background, and :vsplit expands no $VAR. reload: the last diff may still be open
-              space.D = [
-                ":vsplit %sh{git diff -U99999 HEAD -- '%{buffer_name}' | sed '1,/^@@/d' > $XDG_RUNTIME_DIR/hx-diff-show.diff; echo $XDG_RUNTIME_DIR/hx-diff-show.diff}"
-                ":reload"
-              ];
+              space.D = [ ":vsplit %sh{:diff ${file}}" ":reload" ]; # reload: the last diff may still be open
             };
             insert = keybinds // { tab = "insert_tab"; };
             select = keybinds // {
