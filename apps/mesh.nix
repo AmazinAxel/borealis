@@ -2,6 +2,8 @@
   # Kernel WireGuard mesh, one key per host:
   #   wg0: direct links between NixOS hosts; wgautomesh finds the ones on the same LAN by asking over wg1
   #   wg1: every host and phone through the hub. `<host>` (its wg1 address) goes over wg0 while a direct link is up
+  #   wgr: a second tunnel inside wg1 for everything else between two hosts (sealRelay): the hub passes on what only the
+  #        other host can open, and can't pose as it
   #   wgx: exit node (wg-exit.service, flurry's VPN button)
   # New host: add peers.<host>.id, then `mesh-provision` before first boot or `mesh-enroll` once it runs.
   # presharedKeys: a per-pair preshared key on top of X25519, so recorded traffic stays sealed against a future quantum
@@ -63,7 +65,7 @@
   wgKeyRe = "[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]="; # 32 bytes, canonical base64
   shared = vs: lib.attrNames (lib.filterAttrs (n: v: lib.any (m: m != n && vs.${m} == v) (lib.attrNames vs)) vs); # names whose value another has too
   # every WireGuard peer this host has, with its devices: mesh-rosenpass keeps each one's preshared key right
-  wgPeers = lib.zipAttrs ([ (lib.mapAttrs (_: _: "wg0") otherHosts) ]
+  wgPeers = lib.zipAttrs ([ (lib.mapAttrs (_: _: "wg0") otherHosts) (lib.mapAttrs (_: _: "wgr") sealPeers) ]
     ++ [ (if isHub then lib.mapAttrs (_: _: "wg1") others else { ${cfg.hub} = "wg1"; }) ]
     ++ [ (if isHub then lib.mapAttrs (_: _: "wgx") (lib.filterAttrs (n: p: p.trusted && !p.mobile) others)
           else lib.optionalAttrs me.trusted { ${cfg.hub} = "wgx"; }) ]);
@@ -139,7 +141,7 @@
     table inet mesh-exit-killswitch {
       chain output {
         type filter hook output priority filter; policy accept;
-        oifname { "lo", "wgx", "wg0", "wg1" } accept
+        oifname { "lo", "wgx", "wg0", "wg1", "wgr" } accept
         meta mark ${toString mark} accept
         udp sport 68 udp dport 67 accept
         udp sport 546 udp dport 547 accept
@@ -151,7 +153,14 @@
   '';
   mark = 51820; # wireguard's own udp: skips the exit route
   port = { mesh = 51820; hub = 51821; exit = 51822; };
-  netdev = n: extra: { netdevConfig = { Name = n; Kind = "wireguard"; } // lib.optionalAttrs (n != "wg0" && tunnelled) { MTUBytes = "1280"; }; wireguardConfig = { PrivateKeyFile = key; FirewallMark = mark; } // extra; };
+  # sealed relay: a peer's wgr is reached at its relay address, so its packets are ordinary traffic inside wg1. Only pairs
+  # that may talk at all, and none with the hub itself (its wg1 is already the whole way)
+  sealPort = 51824;
+  sealReady = cfg.sealRelay != "off";
+  sealOn = cfg.sealRelay == "on";
+  sealPeers = lib.optionalAttrs (sealReady && !isHub) (lib.filterAttrs (n: p: n != cfg.hub && (me.trusted || p.trusted)) otherHosts);
+  mtu = n: if n == "wgr" then (if tunnelled then "1220" else "1360") else if n != "wg0" && tunnelled then "1280" else null; # wgr: 60 less than the wg1 around it
+  netdev = n: extra: { netdevConfig = { Name = n; Kind = "wireguard"; } // lib.optionalAttrs (mtu n != null) { MTUBytes = mtu n; }; wireguardConfig = { PrivateKeyFile = key; FirewallMark = mark; } // extra; };
   # hub behind a UDP tunnel (playit): 1280 fits inside any tunnel's wrapping, oversized packets stalled transfers
   tunnelled = hub.endpoint == null && hub.endpoints.mesh == null;
   addrs = net: p: subnet: [ "${ip4 net p}/${if subnet then "24" else "32"}" "${ip6 net p}/${if subnet then "64" else "128"}" ];
@@ -174,8 +183,8 @@
   trusted4 = lib.concatLists (lib.mapAttrsToList (_: p: [ (ip4 0 p) (ip4 1 p) ]) trusted);
   trusted6 = lib.mapAttrsToList (_: p: ip6 1 p) trusted;
   # by interface for mesh-trust: on a host's wg1 only the hub's key vouches for a source, so the hub could forge any
-  # trusted relay address there. Phones (wg1 is all they have) keep every port; hosts' relayed sources reach sshd only
-  # (its key login is the second gate). On the hub each wg1 peer is pinned like wg0
+  # trusted relay address there. What a phone (wg1 is all it has) and, until sealRelay is on, a host reach there: sshd,
+  # whose key login is the second gate. On the hub each wg1 peer is pinned like wg0, so a phone keeps every port there
   trustedPhones = lib.filterAttrs (_: p: p.mobile) trusted;
   trustedHosts = lib.filterAttrs (_: p: !p.mobile) trusted;
   sshPorts = lib.optionals config.services.openssh.enable config.services.openssh.ports;
@@ -190,6 +199,8 @@
     ${lib.optionalString (rpOn && !p.mobile) "${iif} ip saddr { ${ip4 0 p}, ${ip4 1 p} } udp dport ${toString rpPort} accept"}
     ${lib.optionalString v6 "${iif} ip6 saddr ${ip6 1 p} tcp dport ${tcpSet p.ports} accept"}
   '') sel);
+  phones = lib.filterAttrs (_: p: p.mobile) keyed;
+  pinned = if isHub then "iifname { \"wg0\", \"wg1\" }" else "iifname { \"wg0\", \"wgr\" }"; # interfaces where WireGuard ties an address to its host's key
   gossipPort = toString config.services.wgautomesh.settings.gossip_port;
   # each gossip message costs a few forks under wgautomesh's one lock. On the hub, which passes on every relayed one (the
   # handheld's kernel has no nft limit)
@@ -219,6 +230,9 @@ in {
     # strict: a pair without a fresh post-quantum key gets a random preshared key only one end knows (link down) instead of the static fallback
     rosenpassStrict = mkOption { type = types.bool; default = false; };
     rosenpassKeys = mkOption { type = types.nullOr types.path; default = null; }; # <host>.pk files written by mesh-rp collect: set ./rosenpass-keys at the flake root
+    # wgr. Two deploys, each on every host: "ready" makes it and accepts it but still sends plainly, so hosts can go in any
+    # order. Then "on", trusted hosts first: sends sealed, and takes nothing else from a host on wg1 (mesh.md)
+    sealRelay = mkOption { type = types.enum [ "off" "ready" "on" ]; default = "off"; };
     peers = mkOption {
       type = types.attrsOf (types.submodule ({ config, ... }: {
         options = {
@@ -229,6 +243,7 @@ in {
           # may open connections to other peers. Untrusted peers (servers, the hub) only answer, gossip, and reach openPorts
           trusted = mkOption { type = types.bool; default = false; };
           ports = mkOption { type = types.nullOr (types.listOf types.port); default = null; }; # a trusted peer's TCP ports on the others; null: every port they open on the mesh
+          roams = mkOption { type = types.bool; default = false; }; # moves between networks: untrusted hosts, the hub too, aren't told which one it is on unless they share it
           lan = mkOption { type = types.bool; default = true; }; # false: never on a home network (a VPS), so nobody tells it which one they are on
           openPorts = mkOption { type = types.listOf types.port; default = [ ]; }; # TCP any peer may open on this host
           # hub only: "host:port" per interface, default endpoint + listen port. Behind a UDP tunnel set hub and
@@ -375,6 +390,9 @@ in {
         "50-wg1" = netdev "wg1" ({ RouteTable = "off"; } // lib.optionalAttrs isHub { ListenPort = port.hub; }) // {
           wireguardPeers = if isHub then fromHub 1 others else toHub hub.endpoints.hub true [ "10.77.1.0/24" "fd77:1::/64" ]; # relayed sources only: the hub cannot pose as a wg0 address
         };
+        "50-wgr" = lib.mkIf (sealPeers != { }) (netdev "wgr" { ListenPort = sealPort; } // {
+          wireguardPeers = lib.mapAttrsToList (n: p: { PublicKey = p.pubkey; Endpoint = "${ip4 1 p}:${toString sealPort}"; AllowedIPs = [ "${ip4 1 p}/32" ]; } // psk n) sealPeers;
+        });
         "50-wgx" = netdev "wgx" (if isHub then { ListenPort = port.exit; } else { RouteTable = mark; }) // {
           wireguardPeers = if isHub then fromHub 2 (lib.filterAttrs (n: _: n != name) (lib.filterAttrs (_: p: !p.mobile) trusted)) else lib.optionals me.trusted (toHub hub.endpoints.exit false [ "0.0.0.0/0" "::/0" ]); # trusted only: a hacked server never egresses as your home IP
         };
@@ -382,6 +400,22 @@ in {
       networks = {
         "50-wg0" = link "wg0" { address = [ "${ip4 0 me}/24" ]; routingPolicyRules = [{ Table = 77; IncomingInterface = "lo"; Priority = 30000; }]; }; # wgautomesh's direct routes, local traffic only
         "50-wg1" = link "wg1" { address = addrs 1 me true; };
+        "50-wgr" = lib.mkIf (sealPeers != { }) (link "wgr" ({
+          address = [ "${ip4 1 me}/32" ]; # the same one as on wg1: open connections survive a move between links
+          networkConfig.LinkLocalAddressing = "no";
+        } // lib.optionalAttrs sealOn {
+          # after table 77 (direct links). The way back to plain wg1 is shut when wgr is gone
+          routes = lib.concatLists (lib.mapAttrsToList (_: p: [
+            { Destination = "${ip4 1 p}/32"; Table = 78; }
+            { Destination = "${ip4 1 p}/32"; Table = 78; Type = "unreachable"; Metric = 4096; }
+          ]) sealPeers);
+          routingPolicyRules = [
+            { FirewallMark = mark; Table = "main"; IncomingInterface = "lo"; Priority = 30001; } # the tunnels' own packets
+            # Rosenpass seals itself, and sets the key this tunnel needs: inside it a pair with two different keys would stay cut
+            { IPProtocol = "udp"; DestinationPort = rpPort; Table = "main"; IncomingInterface = "lo"; Priority = 30001; }
+            { Table = 78; IncomingInterface = "lo"; Priority = 30002; }
+          ];
+        }));
         "50-wgx" = link "wgx" (if isHub then {
           address = addrs 2 me true;
         } else {
@@ -433,7 +467,7 @@ in {
     # exit users only: wireguard's unmarked replies fail a strict check through wgx
     networking.firewall.checkReversePath = lib.mkIf (!isHub && me.trusted) "loose";
     # WireGuard already pins wg0 sources to their keys, and relay addresses arrive there while a direct link is up
-    networking.firewall.extraReversePathFilterRules = ''iifname "wg0" accept'';
+    networking.firewall.extraReversePathFilterRules = ''iifname { "wg0", "wgr" } accept'';
 
     nixpkgs.overlays = [ wgautomeshOverlay ];
     services.wgautomesh = {
@@ -447,6 +481,10 @@ in {
         gossip_secret_file = "/run/credentials/wgautomesh.service/gossip_secret";
         lan_discovery = false; # upstream's broadcasts; the patch asks over the relay
         hub = lib.mkIf (!isHub) (ip4 1 hub); # patched in, like relay_octet
+        # patched in: untrusted hosts are neither believed nor told where other hosts are, and one that roams doesn't tell
+        # them which network it is on
+        untrusted = lib.mapAttrsToList (_: p: p.pubkey) (lib.filterAttrs (_: p: !p.trusted) otherHosts);
+        inherit (me) roams;
         relay_octet = 1; # patched in (above): 10.77.0.N -> relay 10.77.1.N, routed direct while connected
         peers = lib.mapAttrsToList (n: p: {
           inherit (p) pubkey;
@@ -506,6 +544,9 @@ in {
       ''iifname "wgx" oifname "${cfg.externalInterface}" accept'' # exit: out to the internet only, never into the mesh
       ''iifname "wg1" oifname "wg1" ip daddr ${set (lib.mapAttrsToList (_: ip4 1) trustedHosts)} udp dport ${gossipPort} accept'' # same network? (encrypted with the gossip secret). Untrusted hosts only with trusted ones
       ''iifname "wg1" oifname "wg1" ip saddr ${set (lib.mapAttrsToList (_: ip4 1) trustedHosts)} udp dport ${gossipPort} accept''
+    ] ++ lib.optionals (sealReady && trustedHosts != { }) [
+      ''iifname "wg1" oifname "wg1" ip daddr ${set (lib.mapAttrsToList (_: ip4 1) trustedHosts)} udp dport ${toString sealPort} accept''
+      ''iifname "wg1" oifname "wg1" ip saddr ${set (lib.mapAttrsToList (_: ip4 1) trustedHosts)} udp dport ${toString sealPort} accept''
     ] ++ lib.optionals (free != { }) [
       ''iifname "wg1" oifname "wg1" ip saddr ${set free4} accept''
       ''iifname "wg1" oifname "wg1" ip6 saddr ${set free6} accept''
@@ -524,30 +565,42 @@ in {
           ${lib.optionalString (isHub && rpPeers != { }) (lib.concatMapStrings (p: ''ip saddr ${ip4 1 p} limit rate 5/second burst 20 packets accept
           '') (lib.attrValues rpPeers) + "drop # each packet costs the Pi ~10 ms: only Rosenpass peers, a handshake is 2 packets every 2 min")}
         }
+        ${lib.optionalString (sealPeers != { } && sealOn) ''
+          chain relayed { # wg1: the hub could write any of this, so a host's packets come sealed (wgr). Itself and phones: the rules below
+            ip saddr ${set (lib.mapAttrsToList (_: ip4 1) sealPeers)} udp dport ${toString sealPort} accept
+            ip saddr { ${ip4 1 hub}${lib.concatMapStrings (p: ", ${ip4 1 p}") (lib.attrValues phones)} } return
+            ${lib.optionalString (phones != { }) "ip6 saddr ${set (lib.mapAttrsToList (_: ip6 1) phones)} return"}
+            ${lib.optionalString rpOn "udp dport ${toString rpPort} return"}
+            ${lib.optionalString (sshPorts != [ ]) "ct state established tcp dport ${tcpSet sshPorts} accept\nct state established tcp sport ${tcpSet sshPorts} accept"} # a host that isn't "on" yet. ssh seals itself
+            ${lib.optionalString (me.openPorts != [ ]) "tcp dport ${tcpSet me.openPorts} accept"}
+            drop
+          }
+        ''}
         ${lib.optionalString isHub "set gossip-rate { type ipv4_addr; flags dynamic; timeout 1m; }"}
         chain input {
           type filter hook input priority filter - 1; policy accept;
           ${gossipRate}
           iifname "wgx" ct state new drop # exit clients never reach hub-local services, nor the hub a client's open ports
-          iifname != { "lo", "wg0", "wg1", "wgx" } ip saddr 10.77.0.0/16 drop # mesh sources only from the tunnels (rogue LAN/DHCP/RA)
-          iifname != { "lo", "wg0", "wg1", "wgx" } ip6 saddr fd77::/16 drop
+          iifname != { "lo", "wg0", "wg1", "wgr", "wgx" } ip saddr 10.77.0.0/16 drop # mesh sources only from the tunnels (rogue LAN/DHCP/RA)
+          iifname != { "lo", "wg0", "wg1", "wgr", "wgx" } ip6 saddr fd77::/16 drop
           ${lib.optionalString rpOn "udp dport ${toString rpPort} jump rosenpass"}
-          iifname != { "wg0", "wg1" } accept
+          iifname != { "wg0", "wg1", "wgr" } accept
+          ${lib.optionalString (sealPeers != { }) (if sealOn then "iifname \"wg1\" jump relayed" else "iifname \"wg1\" ip saddr ${set (lib.mapAttrsToList (_: ip4 1) sealPeers)} udp dport ${toString sealPort} accept")}
           ct state != new accept
-          iifname { "wg0", "wg1" } ${lib.optionalString (!isHub && !me.trusted) "ip saddr ${set (trusted4 ++ [ (ip4 0 hub) (ip4 1 hub) ])} "}udp dport ${gossipPort} accept
+          iifname { "wg0", "wg1", "wgr" } ${lib.optionalString (!isHub && !me.trusted) "ip saddr ${set (trusted4 ++ [ (ip4 0 hub) (ip4 1 hub) ])} "}udp dport ${gossipPort} accept
           ${lib.optionalString (me.openPorts != [ ]) "tcp dport ${tcpSet me.openPorts} accept"}
-          ${lib.optionalString (free != { }) "iifname ${if isHub then "{ \"wg0\", \"wg1\" }" else "\"wg0\""} ip saddr ${set free4} accept"}
-          ${limitedRules (if isHub then limited else lib.filterAttrs (_: p: !p.mobile) limited) (if isHub then "iifname { \"wg0\", \"wg1\" }" else "iifname \"wg0\"") isHub}
+          ${lib.optionalString (free != { }) "${pinned} ip saddr ${set free4} accept"}
+          ${limitedRules (if isHub then limited else lib.filterAttrs (_: p: !p.mobile) limited) pinned isHub}
           ${lib.optionalString (free != { } && isHub) "iifname \"wg1\" ip6 saddr ${set free6} accept"}
-          ${lib.optionalString (!isHub) (relayRules (lib.filterAttrs (_: p: p.ports == null) trustedPhones) null + limitedRules (lib.filterAttrs (_: p: p.mobile) limited) "iifname \"wg1\"" true + lib.optionalString (sshPorts != [ ]) (relayRules trustedHosts sshPorts))}
-          ${lib.optionalString (cfg.moshServer && !isHub && trustedHosts != { }) ''iifname "wg1" ip saddr ${set (lib.mapAttrsToList (_: ip4 1) trustedHosts)} udp dport ${toString moshPorts.from}-${toString moshPorts.to} accept''}
+          ${lib.optionalString (!isHub) (lib.optionalString (sshPorts != [ ]) (relayRules (lib.filterAttrs (_: p: p.ports == null) trustedPhones) sshPorts) + limitedRules (lib.filterAttrs (_: p: p.mobile) limited) "iifname \"wg1\"" true + lib.optionalString (sshPorts != [ ] && !sealOn) (relayRules trustedHosts sshPorts))}
+          ${lib.optionalString (cfg.moshServer && !isHub && trustedHosts != { }) ''iifname { "wg1", "wgr" } ip saddr ${set (lib.mapAttrsToList (_: ip4 1) (trustedHosts // trustedPhones))} udp dport ${toString moshPorts.from}-${toString moshPorts.to} accept''}
           ${lib.optionalString (rpOn && !isHub && trustedHosts != { }) ''iifname "wg1" ip saddr ${set (lib.mapAttrsToList (_: ip4 1) trustedHosts)} udp dport ${toString rpPort} accept''}
           drop
         }
         chain output { # a rogue DHCP/RA route must not capture mesh destinations onto the LAN
           type filter hook output priority filter - 1; policy accept;
-          oifname != { "lo", "wg0", "wg1", "wgx" } ip daddr 10.77.0.0/16 drop
-          oifname != { "lo", "wg0", "wg1", "wgx" } ip6 daddr fd77::/16 drop
+          oifname != { "lo", "wg0", "wg1", "wgr", "wgx" } ip daddr 10.77.0.0/16 drop
+          oifname != { "lo", "wg0", "wg1", "wgr", "wgx" } ip6 daddr fd77::/16 drop
           ${lib.optionalString (!isHub) (lib.concatMapStrings (p: "ip daddr ${ip4 1 p} udp dport ${gossipPort} drop # lan = false: nor over a direct link, past the hub's rule below\n") (lib.filter (p: !p.lan) (lib.attrValues otherHosts)))}
         }
         ${lib.optionalString isHub ''
@@ -570,16 +623,17 @@ in {
     # <host> = its relay address
     networking.hosts = lib.zipAttrs (lib.mapAttrsToList (n: p: { ${ip4 1 p} = n; }) others);
 
-    borealis.meshInterfaces = [ "wg0" "wg1" ];
+    borealis.meshInterfaces = [ "wg0" "wg1" "wgr" ];
     services.openssh = {
       openFirewall = false;
       # second gate behind the mesh-trust table (whole ranges until any key exists)
       settings.AllowUsers = map (from: "${config.borealis.user}@${from}") (if trusted != { } then trusted4 ++ trusted6 else [ "10.77.0.0/23" "fd77:1::/64" ]);
     };
-    networking.firewall.interfaces = lib.genAttrs [ "wg0" "wg1" ] (_: {
+    networking.firewall.interfaces = lib.genAttrs [ "wg0" "wg1" "wgr" ] (i: {
       allowedTCPPorts = lib.mkIf config.services.openssh.enable config.services.openssh.ports;
       allowedUDPPortRanges = lib.optional cfg.moshServer moshPorts; # mesh-trust: trusted peers only
       allowedUDPPorts = [ config.services.wgautomesh.settings.gossip_port ] # gossip runs over the mesh
+        ++ lib.optional (i == "wg1" && sealPeers != { }) sealPort
         ++ lib.optional rpOn rpPort; # Rosenpass, inside the mesh only; mesh-trust decides who may open an exchange
     });
   }
