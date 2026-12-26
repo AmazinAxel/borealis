@@ -16,7 +16,7 @@
     exec ${pkgs.tlp}/bin/tlp $mode
   '';
 in {
-  imports = [ ./desktop.nix ];
+  imports = [ ./desktop.nix ./usb-guard.nix ];
   home-manager.users.${config.borealis.user}.imports = [ ../home-manager/laptop.nix ];
 
   boot.initrd = {
