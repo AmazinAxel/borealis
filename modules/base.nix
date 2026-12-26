@@ -195,15 +195,31 @@ in {
         ExecStart = "-${pkgs.util-linux}/bin/fstrim -a"; # SD cards without discard
       };
     };
-    # iwd parses frames from anyone in radio range, as root: on top of its unit's own limits, only the sockets it uses
-    # (AF_ALG: WPA crypto, AF_PACKET: EAPOL) and ordinary syscalls. No ProtectKernelTunables: it sets arp/ndisc sysctls
+    # iwd parses frames from anyone in radio range: a user of its own, since uid 0 in any sandbox can still have systemd run
+    # things as root over D-Bus. On top of its unit's own limits, only the sockets it uses (AF_ALG: WPA crypto, AF_PACKET:
+    # EAPOL) and ordinary syscalls. No ProtectKernelTunables: it sets arp/ndisc sysctls
     iwd = lib.mkIf config.networking.wireless.iwd.enable { serviceConfig = {
+      User = "iwd"; Group = "iwd"; # systemd hands /var/lib/iwd over at start (and back to root after a rollback)
+      AmbientCapabilities = [ "CAP_NET_ADMIN" "CAP_NET_RAW" "CAP_NET_BIND_SERVICE" ];
       RestrictAddressFamilies = [ "AF_UNIX" "AF_NETLINK" "AF_PACKET" "AF_ALG" "AF_INET" "AF_INET6" ];
       RestrictNamespaces = true; RestrictRealtime = true; RestrictSUIDSGID = true; LockPersonality = true;
       MemoryDenyWriteExecute = true; ProtectKernelLogs = true; ProtectHostname = true;
       SystemCallArchitectures = "native"; SystemCallFilter = [ "@system-service" ];
     }; };
   };
+  users.users.iwd = lib.mkIf config.networking.wireless.iwd.enable { isSystemUser = true; group = "iwd"; };
+  users.groups.iwd = lib.mkIf config.networking.wireless.iwd.enable { };
+  # iwd as its own user: rfkill's switch, and the D-Bus rights its package gives root only
+  services.udev.extraRules = lib.mkIf config.networking.wireless.iwd.enable ''KERNEL=="rfkill", GROUP="iwd", MODE="0664"'';
+  services.dbus.packages = lib.optional config.networking.wireless.iwd.enable (pkgs.writeTextDir "share/dbus-1/system.d/iwd-user.conf" ''
+    <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+    <busconfig><policy user="iwd">
+      <allow own="net.connman.iwd"/>
+      <allow send_destination="net.connman.iwd"/>
+      <allow send_interface="net.connman.iwd.Agent"/>
+      <allow send_interface="net.connman.iwd.SignalLevelAgent"/>
+      <allow send_interface="net.connman.iwd.SharedCodeAgent"/>
+    </policy></busconfig>'');
   environment.etc.deploy-gc = {
     mode = "0755"; # a real file, not a store symlink: the sudo rule matches this exact path
     text = ''
