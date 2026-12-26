@@ -37,7 +37,7 @@
  type Pubkey = String;
  
  #[derive(Deserialize)]
-@@ -52,6 +59,11 @@ struct Config {
+@@ -52,6 +59,19 @@ struct Config {
      /// The list of peers we try to connect to
      #[serde(default)]
      peers: Vec<Peer>,
@@ -46,10 +46,18 @@
 +    relay_octet: u8,
 +    /// The hub's relay address (unset on the hub)
 +    hub: Option<IpAddr>,
++    /// Peers that aren't trusted: their word on where another peer is counts for nothing (it would make us send a
++    /// handshake, so our own public address, wherever they like), and they aren't told either
++    #[serde(default)]
++    untrusted: Vec<Pubkey>,
++    /// We move between networks: an untrusted peer hears which one we are on only once we have a direct link there, so
++    /// it is on it too. Until then we ask and compare ourselves
++    #[serde(default)]
++    roams: bool,
  }
  
  #[derive(Deserialize)]
-@@ -102,6 +114,59 @@ fn time() -> u64 {
+@@ -102,6 +122,59 @@ fn time() -> u64 {
          .as_secs()
  }
  
@@ -109,7 +117,7 @@
  fn fasthash(data: &[u8]) -> u64 {
      use xxhash_rust::xxh3::Xxh3;
  
-@@ -115,7 +180,7 @@ fn kdf(secret: &str) -> xsalsa20poly1305::Key {
+@@ -115,7 +188,7 @@ fn kdf(secret: &str) -> xsalsa20poly1305::Key {
      hash.as_bytes().clone().into()
  }
  
@@ -118,7 +126,7 @@
      let output = Command::new("wg")
          .args(["show", &config.interface, "dump"])
          .output()?;
-@@ -134,13 +199,14 @@ fn wg_dump(config: &Config) -> Result<(Pubkey, u16, Vec<(Pubkey, Option<SocketAd
+@@ -134,13 +207,14 @@ fn wg_dump(config: &Config) -> Result<(Pubkey, u16, Vec<(Pubkey, Option<SocketAd
      let peers = lines
          .filter_map(|line| {
              let fields = line.split('\t').collect::<Vec<_>>();
@@ -134,7 +142,7 @@
                  ))
              }
          })
-@@ -167,6 +233,10 @@ struct PeerInfo {
+@@ -167,6 +241,10 @@ struct PeerInfo {
      // Info retrieved from wireguard
      endpoint: Option<SocketAddr>,
      last_seen: u64,
@@ -145,7 +153,7 @@
      // Info received by LAN broadcast
      lan_endpoint: Option<(SocketAddr, u64)>,
  }
-@@ -184,6 +254,12 @@ enum Gossip {
+@@ -184,6 +262,12 @@ enum Gossip {
          pubkey: Pubkey,
          listen_port: u16,
      },
@@ -158,7 +166,7 @@
  }
  
  impl Daemon {
-@@ -203,6 +279,12 @@ impl Daemon {
+@@ -203,6 +287,12 @@ impl Daemon {
              state: Mutex::new(State {
                  peers: HashMap::new(),
                  gossip: HashMap::new(),
@@ -171,7 +179,7 @@
              }),
          })
      }
-@@ -212,22 +294,20 @@ impl Daemon {
+@@ -212,22 +302,20 @@ impl Daemon {
              error!("Error while initializing Wireguard configuration: {}", e);
          }
  
@@ -198,7 +206,7 @@
              s.spawn(|| self.lan_broadcast_loop());
              s.spawn(|| self.igd_loop());
          });
-@@ -236,19 +316,17 @@ impl Daemon {
+@@ -236,19 +324,17 @@ impl Daemon {
  
      fn initialize(&self) -> Result<()> {
          let mut state = self.state.lock().unwrap();
@@ -227,7 +235,7 @@
          Ok(())
      }
  
-@@ -256,18 +334,67 @@ impl Daemon {
+@@ -256,18 +342,67 @@ impl Daemon {
          let mut i = 0;
          loop {
              if let Err(e) = self.wg_loop_iter(i) {
@@ -296,7 +304,7 @@
  
          // 2. Send gossip for peers where there is a big update
          let announces = state
-@@ -275,7 +402,8 @@ impl Daemon {
+@@ -275,7 +410,8 @@ impl Daemon {
              .iter()
              .filter_map(|(pk, info)| info.endpoint.map(|ip| (pk, ip, info.last_seen)))
              .filter(|(pk, ip, last_seen)| {
@@ -306,7 +314,7 @@
                      .gossip
                      .get(pk.as_str())
                      .unwrap_or(&vec![])
-@@ -297,9 +425,9 @@ impl Daemon {
+@@ -297,9 +433,9 @@ impl Daemon {
  
      fn recv_loop(&self) -> ! {
          loop {
@@ -318,7 +326,17 @@
              }
          }
      }
-@@ -331,11 +459,17 @@ impl Daemon {
+@@ -308,6 +444,9 @@ impl Daemon {
+         let (from, gossip) = self.recv_gossip()?;
+         let mut state = self.state.lock().unwrap();
+         match gossip {
++            Gossip::Announce { .. } | Gossip::Request if !self.trusts(from.ip()) => {
++                debug!("Announce or request from {} ignored", from);
++            }
+             Gossip::Announce { pubkey, endpoints } => {
+                 state.handle_announce(self, pubkey, endpoints)?;
+             }
+@@ -331,11 +470,17 @@ impl Daemon {
                      }
                  }
              }
@@ -337,7 +355,7 @@
          }
          Ok(())
      }
-@@ -347,7 +481,14 @@ impl Daemon {
+@@ -347,7 +492,14 @@ impl Daemon {
          };
  
          let mut buf = vec![0u8; 1500];
@@ -353,7 +371,7 @@
  
          if amt < NONCE_SIZE {
              bail!("invalid packet");
-@@ -363,23 +504,6 @@ impl Daemon {
+@@ -363,23 +515,6 @@ impl Daemon {
          Ok((src, gossip))
      }
  
@@ -377,10 +395,15 @@
      fn lan_broadcast_loop(&self) {
          if self.config.lan_discovery {
              loop {
-@@ -449,6 +573,24 @@ impl Daemon {
+@@ -449,6 +584,29 @@ impl Daemon {
          Ok(())
      }
  
++    fn trusts(&self, from: IpAddr) -> bool {
++        let peer = self.config.peers.iter().find(|p| p.address == from || self.relay(p.address) == from);
++        peer.is_some_and(|p| !self.config.untrusted.contains(&p.pubkey))
++    }
++
 +    fn relay(&self, address: IpAddr) -> IpAddr {
 +        match address {
 +            IpAddr::V4(v) => {
@@ -402,7 +425,7 @@
      fn make_packet(&self, gossip: &Gossip) -> Result<Vec<u8>> {
          use xsalsa20poly1305::{
              aead::{Aead, KeyInit, OsRng},
-@@ -470,9 +612,240 @@ impl Daemon {
+@@ -470,9 +628,245 @@ impl Daemon {
  struct State {
      peers: HashMap<Pubkey, PeerInfo>,
      gossip: HashMap<Pubkey, Vec<(SocketAddr, u64)>>,
@@ -590,10 +613,14 @@
 +    }
 +
 +    fn send_lan(&self, daemon: &Daemon, to: IpAddr, reply: bool) {
++        let peer = daemon.config.peers.iter().find(|p| daemon.relay(p.address) == to);
++        let tell = peer.map_or(true, |p| {
++            !daemon.config.roams || !daemon.config.untrusted.contains(&p.pubkey) || matches!(self.lan.get(&p.pubkey), Some((net, _)) if *net == self.net)
++        });
 +        let sent = daemon
 +            .make_packet(&Gossip::Lan {
-+                net: self.net,
-+                endpoint: self.addr.map(|a| SocketAddr::new(a, daemon.listen_port)),
++                net: if tell { self.net } else { 0 },
++                endpoint: self.addr.filter(|_| tell).map(|a| SocketAddr::new(a, daemon.listen_port)),
 +                reply,
 +            })
 +            .and_then(|p| Ok(daemon.socket.send_to(&p, (to, daemon.config.gossip_port))?));
@@ -622,6 +649,7 @@
 +        self.refresh_net(daemon, false)?;
 +        self.read_wg_peers(daemon)?;
 +        self.tries.remove(&pk);
++        debug!("{} is on network {:x}, reply {}", from, net, reply);
 +        if net != 0 && net == self.net {
 +            if let Some(e) = endpoint {
 +                self.try_lan(daemon, &pk, e)?;
@@ -643,19 +671,20 @@
      fn send_gossip(&self, daemon: &Daemon, gossip: Gossip) -> Result<()> {
          let packet = daemon.make_packet(&gossip)?;
  
-@@ -481,7 +854,10 @@ impl State {
+@@ -481,7 +875,11 @@ impl State {
          let mut peer_vec = self
              .peers
              .iter()
 -            .filter(|(_, info)| now < info.last_seen + TIMEOUT.as_secs() && info.endpoint.is_some())
-+            .filter(|(_, info)| {
-+                now < info.last_seen + TIMEOUT.as_secs()
++            .filter(|(pk, info)| {
++                !daemon.config.untrusted.contains(pk)
++                    && now < info.last_seen + TIMEOUT.as_secs()
 +                    && matches!(info.endpoint, Some(e) if e != PARKED)
 +            })
              .map(|(_, info)| (info.gossip_ip, info.gossip_prio))
              .collect::<Vec<_>>();
          peer_vec.sort_by_key(|(_, prio)| *prio);
-@@ -501,6 +877,13 @@ impl State {
+@@ -501,6 +899,13 @@ impl State {
          pubkey: Pubkey,
          mut endpoints: Vec<(SocketAddr, u64)>,
      ) -> Result<()> {
@@ -669,7 +698,7 @@
          let propagate = {
              match self.gossip.get_mut(&pubkey) {
                  Some(existing) => {
-@@ -544,16 +927,24 @@ impl State {
+@@ -544,16 +949,24 @@ impl State {
      fn read_wg_peers(&mut self, daemon: &Daemon) -> Result<()> {
          let (_, _, wg_peers) = wg_dump(&daemon.config)?;
  
@@ -695,7 +724,7 @@
                  }
                  None => {
                      let gossip_ip = match daemon.config.peers.iter().find(|x| x.pubkey == pk) {
-@@ -569,6 +960,8 @@ impl State {
+@@ -569,6 +982,8 @@ impl State {
                              gossip_prio,
                              gossip_ip,
                              last_seen,
@@ -704,7 +733,7 @@
                          },
                      );
                  }
-@@ -581,8 +974,8 @@ impl State {
+@@ -581,8 +996,8 @@ impl State {
      fn setup_wg_peers(&mut self, daemon: &Daemon, i: usize) -> Result<()> {
          let now = time();
          for peer_cfg in daemon.config.peers.iter() {
@@ -715,7 +744,7 @@
                  continue;
              }
  
-@@ -601,7 +994,10 @@ impl State {
+@@ -601,7 +1016,10 @@ impl State {
  
                  // if peer is connected and endpoint is the correct one,
                  // set higher keepalive and then skip reconfiguring it
@@ -727,7 +756,7 @@
                      Command::new("wg")
                          .args([
                              "set",
-@@ -616,6 +1012,11 @@ impl State {
+@@ -616,6 +1034,11 @@ impl State {
                  }
              }
  
@@ -739,7 +768,7 @@
              // For disconnected peers, cycle through the endpoint addresses that we know of
              let lan_endpoint = self
                  .peers
-@@ -670,7 +1071,7 @@ impl State {
+@@ -670,7 +1093,7 @@ impl State {
                          "persistent-keepalive",
                          "10",
                          "allowed-ips",
@@ -748,7 +777,7 @@
                      ])
                      .output()?;
                  let packet = daemon.make_packet(&Gossip::Ping)?;
-@@ -678,18 +1079,6 @@ impl State {
+@@ -678,18 +1101,6 @@ impl State {
                      &packet,
                      SocketAddr::new(peer_cfg.address, daemon.config.gossip_port),
                  )?;
