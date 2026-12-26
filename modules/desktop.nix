@@ -6,7 +6,7 @@
   # greetd parses its config itself and rejects the """ strings nix emits for commands containing ", so no nested quotes
   sway = pkgs.writeShellScript "sway-session" "exec fish -lc 'exec sway'";
 in {
-  imports = [ ../apps/yazi.nix ../apps/tmux.nix ../apps/gitui.nix ../apps/helix.nix ../apps/zen.nix ../apps/gnome-text-editor.nix ]; # every desktop: yazi, tmux (Win+N types `f ` in it), gitui, helix, browser, GUI editor
+  imports = [ ../apps/yazi.nix ../apps/tmux.nix ../apps/gitui.nix ../apps/helix.nix ../apps/zen.nix ../apps/gnome-text-editor.nix ./contain-sound.nix ]; # every desktop: yazi, tmux (Win+N types `f ` in it), gitui, helix, browser, GUI editor
 
   # Cachy kernel
   nixpkgs.overlays = [ borealis.nix-cachyos-kernel.overlays.pinned (final: prev: {
@@ -74,7 +74,7 @@ in {
       # Desktop applications
       # its gst-plugins-rs has gtk4paintablesink, which embeds video (else autovideosink opens a separate window). It decodes
       # whatever was downloaded: no network, only the media folders; a file from elsewhere is shown alone and read-only
-      (import ../contain.nix pkgs gthumb { files = true; net = false; keep = [ "Downloads" "Pictures" "Videos" "Wallpapers" ]; see = [ "Music" ]; })
+      (import ../contain.nix pkgs gthumb { files = true; net = false; sound = "play"; keep = [ "Downloads" "Pictures" "Videos" "Wallpapers" ]; see = [ "Music" ]; })
     ];
     persistence."/persist" = {
       directories = [
