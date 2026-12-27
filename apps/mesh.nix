@@ -231,10 +231,10 @@ in {
     # relay goes down) instead of the static fallback, so traffic crossing the internet and the hub never runs on the
     # static key alone. wg0, wg1 and wgx keep the static fallback: the exchange that brings the key back crosses them, and
     # cutting them could leave a host unreachable (mesh-rosenpass.sh, apply). Needs sealRelay = "on".
-    # Still not safe where losing access isn't an option: when exchanges fail past the stale time, the two ends fall back at
-    # different moments, wg0 can't handshake meanwhile, wgautomesh moves the peer onto wgr after ~160 s, and on strict wgr
-    # is the cut link, so the pair stays down even on a LAN until Rosenpass works again (tested Dec 26: a laptop was off
-    # the mesh for minutes with its exchanges blocked; without strict it comes back once both ends are on the static key)
+    # What it costs: a pair reached only over the relay (away from home, a VPS) is down while Rosenpass can't exchange,
+    # a broken Rosenpass included; on a LAN wg0 carries on. Tested Dec 26 with a laptop's exchanges blocked for 6 min:
+    # reachable over wg0 the whole time, the relay sealed again within seconds after. (The first try lost the laptop:
+    # wgautomesh had announced port 0, so it had no direct link and everything ran over the cut wgr; fixed in the patch)
     rosenpassStrict = mkOption { type = types.bool; default = false; };
     rosenpassKeys = mkOption { type = types.nullOr types.path; default = null; }; # <host>.pk files written by mesh-rp collect: set ./rosenpass-keys at the flake root
     # wgr. Two deploys, each on every host: "ready" makes it and accepts it but still sends plainly, so hosts can go in any
