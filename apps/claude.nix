@@ -196,10 +196,11 @@ in {
   environment.etc."claude-code/managed-settings.json" = { text = builtins.toJSON managed; mode = "0644"; }; # a root-owned copy, not a store symlink
   programs.fish.shellFunctions = lib.mapAttrs (_: flags: { body = "__cdp_arg $argv[1]; or return; claude --dangerously-skip-permissions ${flags}$argv[2..]"; }) launchers;
   environment.systemPackages = [ (pkgs.runCommandLocal "claude-completions" { } (lib.concatMapStrings (n: "install -Dm444 /dev/stdin $out/share/fish/vendor_completions.d/${n}.fish <<< 'complete -c ${n} -f -a \"(__proj_dirs)\"'\n") (lib.attrNames launchers))) ]; # loaded on first tab, not every shell start
+  borealis.persistKeep = [ "${lib.removePrefix "/" config.users.users.${user}.home}/.claude.json" ]; # a symlink (below), not bind-mounted
   environment.persistence."/persist".users.${user} = {
     directories = [ ".claude/projects" ]; # transcripts, memory
     files = [
-      ".claude.json" # claude login
+      { file = ".claude.json"; method = "symlink"; } # claude login; a bind mount can't be renamed over, so claude writes it in place and a kill mid-write truncates it
       ".claude/.credentials.json"
       ".claude/history.jsonl"
     ];
