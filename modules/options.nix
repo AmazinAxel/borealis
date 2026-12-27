@@ -25,6 +25,10 @@
       type = lib.types.nullOr lib.types.str;
       default = null;
     };
+    appFolders = lib.mkOption { # contained apps (contain.nix): more of the home they may write, e.g. kicad = [ "Projects/board" ]
+      type = lib.types.attrsOf (lib.types.listOf lib.types.str);
+      default = { };
+    };
   };
   config = lib.mkIf (config.borealis.buildHost != null) (lib.mkMerge [
     # build host serves its store over http (zstd, parallel) for nde/nsp; paths carry the daemon's signatures
