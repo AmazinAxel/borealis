@@ -331,11 +331,13 @@ in {
       echo "Deploy finished" >&2
     '';
   };
-  # fetch on every non-tmux shell start. GNU stat by store path: ~0.5ms faster than the uutils multicall on PATH
+  # fetch on every shell start; in tmux only in a new session's first pane (pane_pid: not in shells nested in it). GNU stat by store path: ~0.5ms faster than the uutils multicall on PATH
   environment.etc."fish/functions/fetch.fish".text = "function fetch\n${builtins.replaceStrings [ "stat -f " ] [ "${pkgs.coreutils}/bin/stat -f " ]
     (builtins.readFile ../scripts/fetch.fish)}\nend\n";
   services.openssh.settings.PrintLastLog = false;
-  programs.fish.interactiveShellInit = lib.mkMerge [ (lib.mkAfter "set -q TMUX; or fetch") (lib.mkBefore ''
+  programs.fish.interactiveShellInit = lib.mkMerge [ (lib.mkAfter ''
+    if not set -q TMUX; or test "$(tmux display -p -t "$TMUX_PANE" '#{session_windows} #{window_panes} #{pane_pid}' 2>/dev/null)" = "1 1 $fish_pid"; fetch; end
+  '') (lib.mkBefore ''
     set fish_greeting
     set fish_color_command cyan
     set fish_color_quote green
