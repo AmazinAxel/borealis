@@ -5,7 +5,8 @@
 #   static pair key:  peers without Rosenpass, and the fallback for a managed pair with no fresh key (logged at err),
 #                     so a pair whose Rosenpass is down still has today's key on both ends instead of a dead link.
 #                     strict=1: no fallback: a random key only this end knows (<key dir>/.drop-<peer>, new per fallback)
-#                     replaces it, so the link is really down (removing the key would leave plain WireGuard on both ends)
+#                     replaces it on wgr only, so the sealed relay to that peer is really down (removing the key would
+#                     leave plain WireGuard on both ends). wg0, wg1 and wgx keep the static fallback: see apply
 # Table lines: <peer> <wireguard pubkey> <static key file> <rosenpass public key|-> <endpoint|-> <dev>...
 # <key dir>/<peer>: rosenpass's key out (base64); <key dir>/.state: each peer's state, for `mesh-rp status`;
 # <key dir>/.since: each peer's last exchange and state, kept over restarts: a key still good goes back in place, and
@@ -51,24 +52,33 @@ mark
 load() { local d p k; kern=(); while read -r d p k; do kern[$d $p]=$k; done < <(wg show all preshared-keys 2>/dev/null); }
 
 apply() { # peer (after load): put the key its state wants on each of its devices
-  local n=$1 f k= d c
+  local n=$1 f k= g= kg= d c df dk
   case ${state[$n]} in
     pq) f=$out/$n ;;
     static) f=${stf[$n]} ;;
-    fallback) if [ "$strict" = 1 ]; then f=$out/.drop-$n; [ -s "$f" ] || drop "$n"; else f=${stf[$n]}; fi ;;
+    # strict: a random key only this end knows (g) on wgr, the sealed relay: what crosses the internet and the hub between
+    # two hosts never goes on the static key alone. Every other link keeps the static key (f), because the exchange that
+    # brings the post-quantum key back travels over them: to the peer's relay address through wg0 while a direct link is
+    # up, else through wg1 (the hub; Rosenpass skips wgr's table). A random key on wg1/wgx would cut every exchange for
+    # good; on wg0 a hub outage plus a reboot or a suspend would cut a LAN pair until both ends restart networkd. Either
+    # would leave a host unreachable
+    fallback) f=${stf[$n]}; if [ "$strict" = 1 ]; then g=$out/.drop-$n; [ -s "$g" ] || drop "$n"; fi ;;
     *) return 0 ;; # unknown: leave the kernel's key until an exchange or the stale timeout settles it
   esac
-  if [ ! -r "$f" ]; then # static key not pushed yet: networkd left the peer out too. A random key that couldn't be made: again in 5 s
-    [ "$f" != "$out/.drop-$n" ] || retry=1
-    return 0
-  fi
+  [ -r "$f" ] || return 0 # static key not pushed yet: networkd left the peer out too
   read -r k < "$f" # no newline in rosenpass's: read fails but sets k
   [[ $k =~ $key ]] || { retry=1; return 0; } # mid-write: again in 5 s
+  if [ -n "$g" ]; then
+    [ ! -r "$g" ] || read -r kg < "$g"
+    [[ $kg =~ $key ]] || { kg=; retry=1; } # a random key that couldn't be made: again in 5 s (the other links still get theirs)
+  fi
   for d in ${devs[$n]}; do
     c=${kern[$d ${pub[$n]}]-}
     [ -n "$c" ] || continue # not a peer there (or the device is down/recreating): wg set would add it; its link event comes back here
-    [ "$c" = "$k" ] && continue
-    wg set "$d" peer "${pub[$n]}" preshared-key "$f" || { err "$n on $d: wg set failed"; retry=1; }
+    df=$f dk=$k
+    if [ -n "$g" ] && [ "$d" = wgr ]; then [ -n "$kg" ] || continue; df=$g dk=$kg; fi
+    [ "$c" = "$dk" ] && continue
+    wg set "$d" peer "${pub[$n]}" preshared-key "$df" || { err "$n on $d: wg set failed"; retry=1; }
   done
 }
 
@@ -81,7 +91,7 @@ save() { # rewrites .state only when a peer's state changed
   local n s= v
   for n in "${!state[@]}"; do
     v=${state[$n]}
-    [ "$v" = fallback ] && { if [ "$strict" = 1 ]; then v="random (strict: no post-quantum key, link down)"; else v="static (fallback)"; fi; }
+    [ "$v" = fallback ] && { if [ "$strict" = 1 ]; then v="static (fallback; strict: sealed relay down)"; else v="static (fallback)"; fi; }
     s+="$n $v"$'\n'
   done
   [ "$s" = "$saved" ] && return 0
@@ -89,7 +99,7 @@ save() { # rewrites .state only when a peer's state changed
 }
 
 fall() { # peer, reason: a managed pair lost its post-quantum key
-  [ "${state[$1]}" = fallback ] || { [ "$strict" = 1 ] && drop "$1"; err "$1: $2, $([ "$strict" = 1 ] && echo "random preshared key, link down (strict)" || echo "falling back to the static key")"; }
+  [ "${state[$1]}" = fallback ] || { [ "$strict" = 1 ] && drop "$1"; err "$1: $2, $([ "$strict" = 1 ] && echo "static key on wg0 and the hub links, sealed relay (wgr) down (strict)" || echo "falling back to the static key")"; }
   state[$1]=fallback; mark
 }
 
