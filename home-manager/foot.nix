@@ -36,7 +36,7 @@ in {
       desktop-notifications.command = "${pkgs.libnotify}/bin/notify-send --wait --app-name \${app-id} --icon \${app-id} --category \${category} --urgency \${urgency} --expire-time \${expire-time} --hint STRING:image-path:\${icon} --hint BOOLEAN:suppress-sound:\${muted} --hint STRING:sound-name:\${sound-name} --replace-id \${replace-id} \${action-argument} --print-id -- \${title} \${body}";
       main = {
         title = "Terminal";
-        pad = "5x5";
+        pad = "5x0 center"; # whole rows at scale 1 and 1.5 on 1080p; leftover split evenly
         font = "Iosevka Nerd Font Mono:size=12.5";
       };
       cursor = {
