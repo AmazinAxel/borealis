@@ -110,7 +110,7 @@ in {
       "${mod}+F" = "floating toggle";
       "F11" = "fullscreen toggle";
       "${mod}+Q" = "kill";
-      "${mod}+tab" = "workspace back_and_forth";
+      "${mod}+tab" = workspace "back";
     });
     # scroll through workspaces
     extraConfig = ''
