@@ -115,6 +115,7 @@ in {
       bind -n M-WheelDownPane ${step."+"}
       bind -n M-Enter if -F '#{e|>:#{pane_width},#{e|*:#{pane_height},2}}' 'splitw -h ${cwd}' 'splitw -v ${cwd}'
       bind -n M-q killp
+      bind -n M-d detach
       bind -n M-Tab last
       bind -n M-f resizep -Z
       bind -n M-r switchc -T resize
