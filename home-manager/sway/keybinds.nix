@@ -66,11 +66,11 @@ in {
       "control+${mod}+Tab" = "nop flurry toggleSideview"; # hides, or reopens the last page
       "${mod}+G" = "nop flurry toggleSideviewSize";
 
-      "${mod}+C" = "nop flurry hideNotif"; # close the last notification
+      "${mod}+C" = "nop flurry hideNotif"; # close the oldest notification
       "${mod}+M" = "nop flurry invokeOldestNotif"; # first action of the oldest notification
       "control+${mod}+M" = "nop flurry invokeOldestNotif 1"; # 2nd action
       "shift+${mod}+M" = "nop flurry invokeOldestNotif 2"; # 3rd action
-      "${mod}+S" = "nop flurry toggleStreamingMode";
+      "${mod}+S" = "nop flurry toggleSilentMode";
       "${mod}+B" = "nop flurry theme";
       "${mod}+T" = "nop flurry toggleFocus";
       "${mod}+Escape" = "nop flurry cancelBreak";
