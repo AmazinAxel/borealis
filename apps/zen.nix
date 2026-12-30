@@ -82,6 +82,9 @@ in {
           "middlemouse.contentLoadURL" = false;
           "toolkit.tabbox.switchByScrolling" = true;
 
+          # pages get shortcuts first (ctrl+s, ctrl+shift+z in web VS Code), Zen only what they ignore; ctrl+t/n/w/q and ctrl+shift+p stay Zen's
+          "zen.keyboard.shortcuts.override-page-shortcuts" = false;
+
           "zen.view.window.scheme" = 2; # follow system theme
           "zen.view.compact.hide-toolbar" = true;
           "zen.view.compact.toolbar-hide-after-hover.duration" = 500;
