@@ -10,6 +10,7 @@ pkgs: package: {
   net ? true,
   bus ? null, # xdg-dbus-proxy rules for the session bus; null: no bus. Never systemd's name: it starts programs outside
   dev ? [ ], # device nodes beyond the GPU's render nodes
+  sound ? "play", # it plays but records nothing, no microphone and no other app (modules/contain-sound.nix, in desktop.nix); "full": all of PipeWire
   x11 ? false, # Xwayland, for what can't do without: X clients see each other's keys
   env ? { },
 }: let
@@ -18,6 +19,12 @@ pkgs: package: {
     xml=${pkgs.wayland-protocols}/share/wayland-protocols/staging/security-context/security-context-v1.xml
     wayland-scanner client-header $xml security-context-v1.h; wayland-scanner private-code $xml security-context-v1.c
     mkdir -p $out/bin; $CC -O2 -Wall -I. ${./contain.c} security-context-v1.c -lwayland-client -o $out/bin/contain
+  '';
+  # ALSA's own way to PipeWire needs the full socket (Rustify's Java plays through ALSA): this one plays through the other
+  alsa = pkgs.runCommand "contain-alsa.conf" { } ''
+    sed '/^@hooks \[/,/^\]/d' ${lib.getLib pkgs.alsa-lib}/share/alsa/alsa.conf > $out # not /etc/alsa/conf.d: it names PipeWire
+    for t in pcm ctl; do echo "''${t}_type.pulse.lib \"${pkgs.alsa-plugins}/lib/alsa-lib/libasound_module_''${t}_pulse.so\"
+    $t.!default { type pulse }"; done >> $out
   '';
   home = flag: map (d: ''${flag} "$HOME/${d}" "$HOME/${d}"'');
   portal = "org.freedesktop.portal.Desktop";
@@ -61,12 +68,13 @@ pkgs: package: {
       --proc /proc --dev /dev ${toString (map (d: "--dev-bind-try /dev/${d} /dev/${d}") dev)} \
       --bind "$own/tmp" /tmp ${lib.optionalString x11 "--ro-bind-try /tmp/.X11-unix /tmp/.X11-unix"} \
       --perms 0700 --dir "$run" --ro-bind "$own/wayland" "$run/wayland-0" \
-      --ro-bind-try "$run/pipewire-0" "$run/pipewire-0" --ro-bind-try "$run/pulse/native" "$run/pulse/native" \
+      ${{ full = ''--ro-bind-try "$run/pipewire-0" "$run/pipewire-0" --ro-bind-try "$run/pulse/native" "$run/pulse/native"''; play = ''--ro-bind-try "$run/contain-sound/native" "$run/pulse/native"''; }.${sound}} \
       --perms 0700 --tmpfs "$HOME" --bind "$own/cache" "$HOME/.cache" "''${a[@]}" \
       ${toString (home "--ro-bind-try" ([ ".config/gtk-3.0" ".config/gtk-4.0" ".config/fontconfig" ".config/dconf" ".config/user-dirs.dirs" ".icons" ".local/share/icons" ] ++ see))} \
       ${toString (home "--bind" keep)} "''${b[@]}" \
       --setenv WAYLAND_DISPLAY wayland-0 --setenv DBUS_SESSION_BUS_ADDRESS "unix:path=$run/bus" --setenv NIXOS_XDG_OPEN_USE_PORTAL 1 \
       ${toString (map (v: "--unsetenv ${v}") ([ "SSH_AUTH_SOCK" "SWAYSOCK" "I3SOCK" "TMPDIR" ] ++ lib.optionals (!x11) [ "DISPLAY" "XAUTHORITY" ]))} \
+      ${lib.optionalString (sound == "play") "--setenv ALSA_CONFIG_PATH ${alsa}"} \
       ${toString (lib.mapAttrsToList (k: v: "--setenv ${k} ${lib.escapeShellArg v}") env)} \
       --chdir "$HOME" -- ${package}/bin/"''${0##*/}" "$@"
   '';
