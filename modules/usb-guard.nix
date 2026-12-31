@@ -15,16 +15,21 @@
       done
       return 0
     }
-    state() {
+    prop() { ${systemd}/loginctl show-session "$1" -P "$2"; }
+    state() { # $1: a state whose sessions don't count
       for s in $(${systemd}/loginctl list-sessions --no-legend | ${pkgs.gawk}/bin/awk '{ print $1 }'); do
-        [ "$(${systemd}/loginctl show-session "$s" -P LockedHint)" = yes ] && { locked; return; }
+        [ "$(prop "$s" LockedHint)" = yes ] && [ "$(prop "$s" State)" != "''${1-}" ] && { locked; return; }
       done
       unlocked
+    }
+    login() { # a locked desktop that crashed never says it unlocked: the password typed for the next one does (not greetd's prompt, not ssh)
+      [ "$(prop "$1" Class)" = user ] && [ "$(prop "$1" Seat)" = seat0 ] && state closing
     }
     while read -r l; do
       case $l in
         *"'LockedHint': <true>"*) locked ;;
         *"'LockedHint': <false>"*) unlocked ;;
+        *".Manager.SessionNew ('"*) l=''${l#*"('"}; login "''${l%%"'"*}" ;;
         *" is owned by "*) state ;; # listening now, or logind restarted and forgot the lock
       esac
     done < <(exec ${pkgs.glib.bin}/bin/gdbus monitor --system --dest org.freedesktop.login1)
