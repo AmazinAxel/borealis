@@ -25,6 +25,10 @@
       type = lib.types.nullOr lib.types.str;
       default = null;
     };
+    appHide = lib.mkOption { # folders under Documents the contained document apps (KiCad, LibreOffice, Thunderbird) don't see
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+    };
     appFolders = lib.mkOption { # contained apps (contain.nix): more of the home they may write, e.g. kicad = [ "Projects/board" ]
       type = lib.types.attrsOf (lib.types.listOf lib.types.str);
       default = { };

@@ -5,6 +5,7 @@ pkgs: package: {
   name ? package.pname,
   keep ? [ ], # its own folders in ~, writable
   see ? [ ], # folders in ~, read-only
+  hide ? [ ], # folders in those that stay out of its sight
   files ? false, # arguments that name files are shown to it (read-only)
   net ? true,
   bus ? null, # xdg-dbus-proxy rules for the session bus; null: no bus. Never systemd's name: it starts programs outside
@@ -28,9 +29,18 @@ pkgs: package: {
     run=''${XDG_RUNTIME_DIR:?}; own=$HOME/.cache/contain/${name} # its /tmp and ~/.cache: shared by its instances (single-instance sockets), until reboot
     [ -d "$own/cache" ] || ${pkgs.coreutils}/bin/mkdir -p -m 700 "$HOME/.cache/contain" "$own" "$own/tmp" "$own/cache"
     a=() # before the folders below: a file in a writable one stays writable
+    b=() # after them
     ${lib.optionalString (keep != [ ]) ''
-      for d in ${lib.escapeShellArgs keep}; do [ -d "$HOME/$d" ] || ${pkgs.coreutils}/bin/mkdir -p "$HOME/$d"; done
+      for d in ${lib.escapeShellArgs keep}; do
+        [ -d "$HOME/$d" ] || ${pkgs.coreutils}/bin/mkdir -p "$HOME/$d"
+        # a repo in there, or one level down: its .git read-only (git outside runs the hooks and programs it names), the
+        # repo a mount of its own, or the app could move it away and put another in its place
+        for r in "$HOME/$d" "$HOME/$d"/*; do
+          [ -e "$r/.git" ] && [ ! -L "$r" ] && [ ! -L "$r/.git" ] && b+=(--bind "$r" "$r" --ro-bind "$r/.git" "$r/.git")
+        done
+      done
     ''}
+    for d in ${lib.escapeShellArgs hide}; do [ -d "$HOME/$d" ] && b+=(--tmpfs "$HOME/$d"); done
     for d in /dev/dri/renderD*; do a+=(--dev-bind-try "$d" "$d"); done
     ${lib.optionalString files ''
       for x; do # as given or as a file:// link
@@ -54,7 +64,7 @@ pkgs: package: {
       --ro-bind-try "$run/pipewire-0" "$run/pipewire-0" --ro-bind-try "$run/pulse/native" "$run/pulse/native" \
       --perms 0700 --tmpfs "$HOME" --bind "$own/cache" "$HOME/.cache" "''${a[@]}" \
       ${toString (home "--ro-bind-try" ([ ".config/gtk-3.0" ".config/gtk-4.0" ".config/fontconfig" ".config/dconf" ".config/user-dirs.dirs" ".icons" ".local/share/icons" ] ++ see))} \
-      ${toString (home "--bind" keep)} \
+      ${toString (home "--bind" keep)} "''${b[@]}" \
       --setenv WAYLAND_DISPLAY wayland-0 --setenv DBUS_SESSION_BUS_ADDRESS "unix:path=$run/bus" --setenv NIXOS_XDG_OPEN_USE_PORTAL 1 \
       ${toString (map (v: "--unsetenv ${v}") ([ "SSH_AUTH_SOCK" "SWAYSOCK" "I3SOCK" "TMPDIR" ] ++ lib.optionals (!x11) [ "DISPLAY" "XAUTHORITY" ]))} \
       ${toString (lib.mapAttrsToList (k: v: "--setenv ${k} ${lib.escapeShellArg v}") env)} \

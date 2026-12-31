@@ -5,6 +5,7 @@
     name = "thunderbird";
     keep = [ ".thunderbird" "Downloads" ] ++ config.borealis.appFolders.thunderbird or [ ];
     see = [ "Documents" "Pictures" "Videos" ];
+    hide = config.borealis.appHide;
     files = true; # .eml opened from yazi
     bus = [ "--own=org.mozilla.thunderbird" "--own=org.mozilla.thunderbird.*" ]; # its single-instance remote, notifications
   }) ];
