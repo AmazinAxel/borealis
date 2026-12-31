@@ -1,6 +1,7 @@
 { config, pkgs, ... }: let
   inherit (config.borealis) user;
 in {
+  programs.yazi.settings.yazi.opener.code = [{ run = "code %s"; desc = "VS Code"; orphan = true; }];
   environment.persistence."/persist".users.${user}.directories = [
     { directory = ".config/Code"; mode = "0700"; } # extension secrets
     { directory = ".vscode-shared"; mode = "0700"; } # logins and recents
@@ -17,6 +18,7 @@ in {
       enable = true;
       mutableExtensionsDir = false; # extensions all nix-pinned: a rogue install has nowhere to land
       profiles.default = {
+        enableExtensionUpdateCheck = false; # pinned by nix: nothing it finds could be installed
         extensions = with pkgs.vscode-extensions; [
           arcticicestudio.nord-visual-studio-code
           jnoortheen.nix-ide
@@ -85,6 +87,7 @@ in {
             };
           };
           update.mode = "none";
+          telemetry.telemetryLevel = "off";
           svelte.enable-ts-plugin = true; # Svelte TS intellisense
           javascript.updateImportsOnFileMove.enabled = "always";
           typescript.updateImportsOnFileMove.enabled = "always";

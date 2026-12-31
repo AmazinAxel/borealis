@@ -25,6 +25,10 @@
       type = lib.types.nullOr lib.types.str;
       default = null;
     };
+    appFolders = lib.mkOption { # contained apps (contain.nix): more of the home they may write, e.g. kicad = [ "Projects/board" ]
+      type = lib.types.attrsOf (lib.types.listOf lib.types.str);
+      default = { };
+    };
   };
   config = lib.mkIf (config.borealis.buildHost != null) (lib.mkMerge [
     # build host serves its store over http (zstd, parallel) for nde/nsp; paths carry the daemon's signatures
@@ -39,7 +43,7 @@
     (lib.mkIf (config.borealis.buildHost != config.networking.hostName) {
       borealis.buildHostCaches = lib.mkBefore [ "http://${config.borealis.buildHost}:5000" ];
       nix.settings = {
-        extra-substituters = config.borealis.buildHostCaches; # harmonia, priority 50: after cache.nixos.org (40), so CDN for public paths, build host only for its own builds
+        extra-substituters = config.borealis.buildHostCaches; # harmonia, priority 50: after cache.nixos.org (40), so CDN for public paths, build host only for its own builds (nde and nsp on the LAN: build host first, fish.nix)
         connect-timeout = 5; # build host asleep/away: give up fast instead of curl's 300s
       };
       # nde and nsp evaluate on the build host: no nixpkgs source (~210M), registry entry or nixos-rebuild here

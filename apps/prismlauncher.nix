@@ -7,6 +7,7 @@
     hash = "sha256-V6mkItSVA/TSC0yWKvcps/ewAC0nSd1KSBr8Pvdv8z8=";
   };
 in {
+  programs.yazi.settings.yazi.opener.prism = [{ run = "prismlauncher %s1"; desc = "Prism Launcher"; orphan = true; }];
   environment.persistence."/persist".users.${user}.directories = [
     { directory = ".local/share/PrismLauncher"; mode = "0700"; } # Microsoft account tokens
   ];

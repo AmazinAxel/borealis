@@ -7,7 +7,15 @@
     hash = "sha256-OXeOBBEXHDQF9qMtuOta3jjd0KpcGXQ45XanfPgxQc0=";
   };
 in {
-  environment.systemPackages = [ pkgs.aseprite ];
+  # downloaded sprites and scripts (Lua extensions): contained (contain.nix), no network. Xlib only: Xwayland
+  environment.systemPackages = [ (import ../contain.nix pkgs pkgs.aseprite {
+    name = "aseprite";
+    keep = [ ".config/aseprite" "Pictures" "Downloads" ] ++ config.borealis.appFolders.aseprite or [ ];
+    files = true;
+    net = false;
+    x11 = true;
+  }) ];
+  programs.yazi.settings.yazi.opener.aseprite = [{ run = "aseprite %s"; desc = "Aseprite"; orphan = true; }];
   environment.persistence."/persist".users.${user}.directories = [ ".config/aseprite" ];
 
   home-manager.users.${user} = { lib, ... }: {

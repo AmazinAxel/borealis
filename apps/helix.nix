@@ -15,10 +15,11 @@
     };
 in {
   programs.git.config.core.editor = "hx";
-  environment.variables.EDITOR = "hx"; # system level: HM session vars only reach fish through HM fish, which is off
+  environment.sessionVariables.EDITOR = "hx"; # session, not only shells: foot's server and the file chooser portal are user services, and yazi in them fell back to vi
   environment.persistence."/persist".users.${user}.directories = [ ".local/share/helix/workspace_trust" ]; # trust grants survive reboots
   programs.fish.shellFunctions.h.body = "__cdp_arg $argv[1]; or return; hx .";
-  environment.systemPackages = [ (pkgs.writeTextDir "share/fish/vendor_completions.d/h.fish" ''complete -c h -f -a "(__proj_dirs)"'') ]; # loaded on first tab, not every shell start
+  environment.systemPackages = [ helixPkg # root too (root yazi, sudo -i): HM's is only on the user's PATH
+    (pkgs.writeTextDir "share/fish/vendor_completions.d/h.fish" ''complete -c h -f -a "(__proj_dirs)"'') ]; # loaded on first tab, not every shell start
 
   home-manager.users.${user} = {
     programs = {
@@ -171,6 +172,16 @@ in {
       "text/x-go"
       "text/x-lua"
       "text/x-log"
+      "text/css"
+      "text/x-scss"
+      "text/x-java"
+      "text/x-kotlin"
+      "text/x-groovy"
+      "text/x-patch"
+      "text/x-makefile"
+      "application/xml"
+      "application/sql"
+      "application/x-zerosize" # empty file
       "application/octet-stream" # unknown fallback
     ] (_: "Helix.desktop");
   };

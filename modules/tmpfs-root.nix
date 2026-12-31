@@ -87,6 +87,8 @@ in {
       ];
 
       users.${user} = {
+        # nix's fetch cache: flake inputs and helix's ~60 grammar repos aren't downloaded from GitHub again after every reboot (not on SD cards: Pis don't evaluate)
+        directories = lib.optional pkgs.stdenv.hostPlatform.isx86_64 ".cache/nix";
         # ssh: only the keys and known_hosts, not a writable ~/.ssh (rc, config, authorized_keys dropped there stay on tmpfs).
         # Which keys: borealis.sshKeys (options.nix). known_hosts is a bind mount: `ssh-keygen -R` fails on it (it renames a
         # new file over it), so remove a stale host key by hand, writing in place (sed -i renames too): ssh-keygen -f copy, then cat it back

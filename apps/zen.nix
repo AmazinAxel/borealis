@@ -20,6 +20,7 @@
   };
 in {
   environment.sessionVariables.MOZ_DBUS_REMOTE = "1"; # fix zen screensharing
+  programs.yazi.settings.yazi.opener.browser = [{ run = "zen-beta %s"; desc = "Zen Browser"; orphan = true; }];
   environment.persistence."/persist".users.${user}.directories = [ { directory = ".config/zen"; mode = "0700"; } ];
 
   home-manager.users.${user} = hm: {
@@ -80,6 +81,9 @@ in {
           "middlemouse.paste" = false;
           "middlemouse.contentLoadURL" = false;
           "toolkit.tabbox.switchByScrolling" = true;
+
+          # pages get shortcuts first (ctrl+s, ctrl+shift+z in web VS Code), Zen only what they ignore; ctrl+t/n/w/q and ctrl+shift+p stay Zen's
+          "zen.keyboard.shortcuts.override-page-shortcuts" = false;
 
           "zen.view.window.scheme" = 2; # follow system theme
           "zen.view.compact.hide-toolbar" = true;

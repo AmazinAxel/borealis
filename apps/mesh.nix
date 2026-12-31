@@ -12,7 +12,7 @@
   # `mesh-psk push` gives each host only its own pairs' keys (/persist, never the store or git). Rollout: apps/mesh.md in borealis-site
   # rosenpass: on top of those, a Rosenpass exchange per pair every two minutes replaces the pair's key with a fresh
   # post-quantum one (the static key mixed in), so even a stolen seed can't open recorded traffic. It runs inside the
-  # mesh and falls back to the static key when it can't exchange, so it never takes a link down (rosenpassStrict: it does)
+  # mesh and falls back to the static key when it can't exchange, so it never takes a link down (rosenpassStrict: the sealed relay, wgr, goes down; the other links keep it)
   cfg = config.borealis.mesh;
   name = config.networking.hostName;
   # keys applied here, not as option definitions: a key without a peers entry is ignored instead of breaking eval
@@ -227,7 +227,14 @@ in {
     # Rosenpass on top of the preshared keys (needs them): a fresh post-quantum key per pair every two minutes, the
     # static key as the fallback (mesh.md). Hosts make their own key pair on the first deploy with this on
     rosenpass = mkOption { type = types.bool; default = false; };
-    # strict: a pair without a fresh post-quantum key gets a random preshared key only one end knows (link down) instead of the static fallback
+    # strict: a pair without a fresh post-quantum key gets a random preshared key only one end knows on wgr (the sealed
+    # relay goes down) instead of the static fallback, so traffic crossing the internet and the hub never runs on the
+    # static key alone. wg0, wg1 and wgx keep the static fallback: the exchange that brings the key back crosses them, and
+    # cutting them could leave a host unreachable (mesh-rosenpass.sh, apply). Needs sealRelay = "on".
+    # What it costs: a pair reached only over the relay (away from home, a VPS) is down while Rosenpass can't exchange,
+    # a broken Rosenpass included; on a LAN wg0 carries on. Tested Dec 26 with a laptop's exchanges blocked for 6 min:
+    # reachable over wg0 the whole time, the relay sealed again within seconds after. (The first try lost the laptop:
+    # wgautomesh had announced port 0, so it had no direct link and everything ran over the cut wgr; fixed in the patch)
     rosenpassStrict = mkOption { type = types.bool; default = false; };
     rosenpassKeys = mkOption { type = types.nullOr types.path; default = null; }; # <host>.pk files written by mesh-rp collect: set ./rosenpass-keys at the flake root
     # wgr. Two deploys, each on every host: "ready" makes it and accepts it but still sends plainly, so hosts can go in any
@@ -264,6 +271,7 @@ in {
       { assertion = hub.pubkey != null -> hub.endpoints.hub != null; message = "borealis.mesh.peers.${cfg.hub}: endpoint or endpoints.hub unset"; } # keyless hub: nobody peers with it yet
       { assertion = isHub -> cfg.externalInterface != null; message = "borealis.mesh.externalInterface unset on the hub"; }
       { assertion = cfg.rosenpass -> cfg.presharedKeys != null; message = "borealis.mesh.rosenpass needs presharedKeys: it mixes them in and falls back to them"; }
+      { assertion = cfg.rosenpassStrict -> (cfg.rosenpass && cfg.sealRelay == "on"); message = "borealis.mesh.rosenpassStrict needs rosenpass and sealRelay = \"on\": it cuts only the sealed relay (wgr)"; }
       (let bad = lib.attrNames (lib.filterAttrs (_: p: builtins.match wgKeyRe p.pubkey == null) keyed); in
         { assertion = bad == [ ]; message = "borealis.mesh: not a WireGuard public key: ${toString bad}"; })
       (let dup = shared (lib.mapAttrs (_: p: p.pubkey) keyed); in

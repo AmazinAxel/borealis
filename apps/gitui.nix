@@ -40,6 +40,7 @@ in {
   };
   programs.fish.shellFunctions = lib.mapAttrs (_: cmd: { body = "${cmd} $argv"; modifiers.wraps = cmd; }) {
     ga = "git add -A";
+    gcl = "git clone --filter=blob:none"; # full history, but old file versions only download when something reads them (needs network then)
     gl = "git pull";
     glr = "git pull --rebase";
     gp = "git push";
@@ -55,6 +56,7 @@ in {
     gcm = ''git commit -m "$argv"'';
     gacm = ''git add -A && git commit -m "$argv"'';
     gsy = "git pull --rebase -q; or return; test (git rev-list --count '@{u}..HEAD' 2>/dev/null; or echo 1) -gt 0; and git push -q"; # sync: pull, then push only if ahead (skips a no-op push round trip)
+    gacms = "gacm $argv && gsy"; # commit everything, then sync
     g = "__cdp_arg $argv[1]; or return; gitui"; # g [project]: gitui there
   };
   environment.persistence."/persist".users.${config.borealis.user}.directories = [ { directory = ".local/share/git"; mode = "0700"; } ]; # the plaintext file above; not on servers without this module
