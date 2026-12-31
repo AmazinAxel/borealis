@@ -389,6 +389,10 @@ in {
       };
     };
 
+    # Rosenpass's own clock stands still in a suspend: after one the next exchange came up to 2 min later, and until then every
+    # sealed relay link was down with rosenpassStrict. Started again it exchanges at once
+    powerManagement.resumeCommands = lib.mkIf (rpPeers != { }) "${config.systemd.package}/bin/systemctl --no-block try-restart mesh-rosenpass.service || true";
+
     systemd.network = {
       netdevs = {
         "50-wg0" = netdev "wg0" { ListenPort = port.mesh; } // {
