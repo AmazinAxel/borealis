@@ -99,7 +99,7 @@ in {
     mkdir -p $out/share/fish/vendor_completions.d; cd $_
     echo 'complete -c cdp -f -a "(__proj_dirs)"' > cdp.fish
     printf '%s\n' 'complete -c nde -f -a "(__fish_print_hostnames)"' 'complete -c nde -s s -d "switch live"' \
-      'complete -c nde -s a -d "all hosts"' 'complete -c nde -s r -d "reboot after"' 'complete -c nde -s n -d "no reboot"' 'complete -c nde -s u -d "pull, update flake.lock first"' > nde.fish
+      'complete -c nde -s a -d "all hosts"' 'complete -c nde -s b -d "boot entry, no switch"' 'complete -c nde -s r -d "reboot after"' 'complete -c nde -s n -d "no reboot"' 'complete -c nde -s u -d "pull, update flake.lock first"' > nde.fish
   '') ];
 
   # nord powerline prompt for every fish host, HM or not
@@ -183,15 +183,15 @@ in {
     cdp = "cd ~/Projects/\"$argv[1]\"";
     __cdp_arg = "if set -q argv[1]; cdp $argv[1]; end";
     __proj_dirs = "set -l d ~/Projects/(commandline -ct)*/; set -q d[1]; and string replace -- ~/Projects/ '' $d"; # one call, not one per dir; no match: no stdin read
-    # nde [-a] [-s] [-r] [-u] [-n] [host...]: deploy hosts in parallel (default: this one; -a: every borealis.deploy host).
-    # Each gets its borealis.deploy action (boot when unset); -s switch, -r reboot after, -n never reboot, -u pull and update first.
+    # nde [-a] [-s] [-b] [-r] [-u] [-n] [host...]: deploy hosts in parallel (default: this one; -a: every borealis.deploy host).
+    # Each gets its borealis.deploy action (boot when unset); -s switch, -b boot entry where it would switch, -r reboot after, -n never reboot, -u pull and update first.
     # 1. every prompt up front (ssh masters, sudo passwords fed over stdin later)
     # 2. one nix build of all hosts, on the build host when remote, rooted at ${roots}/<host>
     # 3. all copies in parallel, finished before any activation
     # 4. activations in parallel in transient units, this host last. Its root shell starts before the build: a re-auth
     #    after a long build would stop at pam_fprintd
     nde = ''
-      argparse a s r u n -- $argv; or return 1
+      argparse a s b r u n -- $argv; or return 1
       for h in $argv; string match -qr -- '^[A-Za-z0-9._-]+$' $h; or begin; echo "nde: bad host: $h" >&2; return 1; end; end
       set -l hosts $argv; set -q _flag_a; and set -a hosts ${toString (lib.attrNames deploy)}
       set hosts (path sort -u -- $hosts); set -q hosts[1]; or set hosts ${host}
@@ -255,6 +255,7 @@ in {
           set d boot; set -q _flag_s; and set d switch; set -q _flag_r; and set -a d reboot
         end
         set -q _flag_n; and set d (string match -v -- reboot $d) # -n: switch or boot, the reboot left to the caller
+        set -q _flag_b; and set d (string match -v -- switch $d) # -b: live at the next boot; reboot hosts still reboot
         set -l act boot; contains switch $d; and set act switch; set -a acts $act
         if contains reboot $d; set -a rbs " && systemd-run --on-active=1 --quiet /run/current-system/sw/bin/systemctl reboot"; else; set -a rbs ""; end
       end
