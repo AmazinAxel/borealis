@@ -9,7 +9,7 @@ pkgs: package: {
   net ? true,
   bus ? null, # xdg-dbus-proxy rules for the session bus; null: no bus. Never systemd's name: it starts programs outside
   dev ? [ ], # device nodes beyond the GPU's render nodes
-  sound ? "full", # "play": it plays but records nothing, no microphone and no other app (modules/contain-sound.nix, in desktop.nix); "full": all of PipeWire
+  sound ? "play", # it plays but records nothing, no microphone and no other app (modules/contain-sound.nix, in desktop.nix); "full": all of PipeWire
   x11 ? false, # Xwayland, for what can't do without: X clients see each other's keys
   env ? { },
 }: let

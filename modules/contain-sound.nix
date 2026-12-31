@@ -1,4 +1,4 @@
-# The sound server for apps in contain.nix that only play (`sound = "play"`): a pipewire-pulse of its own, which refuses every
+# The sound server for apps in contain.nix (all but those with `sound = "full"`): a pipewire-pulse of its own, which refuses every
 # recording stream, so no microphone and no other app's sound through a sink's monitor. The ordinary one can't tell them
 # apart: its rules match what a client says about itself. Started with the first such app
 { config, lib, pkgs, ... }: let
