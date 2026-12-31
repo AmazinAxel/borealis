@@ -5,6 +5,7 @@
     name = "libreoffice";
     keep = [ ".config/libreoffice" "Documents" "Downloads" ] ++ config.borealis.appFolders.libreoffice or [ ];
     see = [ "Pictures" ]; # images to insert
+    hide = config.borealis.appHide;
     files = true; # a document opened from anywhere else: read-only, Save As into Documents
     bus = [ ];
   }) ];

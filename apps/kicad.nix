@@ -10,6 +10,7 @@ in {
   environment.systemPackages = [ (import ../contain.nix pkgs kicad {
     name = "kicad";
     keep = [ ".config/kicad" ".local/share/kicad" "Documents" "Downloads" ] ++ config.borealis.appFolders.kicad or [ ];
+    hide = config.borealis.appHide;
     files = true;
     bus = [ ]; # help and datasheet links open in the browser
   }) ];
