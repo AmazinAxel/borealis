@@ -80,10 +80,10 @@ in {
       # Enter = select entry; Ctrl+: C = copy 2nd entry, E = edit image with swappy, G = open in image viewer, M = compress video, N = show in the file manager (yazi); Ctrl+Shift+W = wipe clipboard
 
       "${mod}+r" = "mode resize";
-      "${mod}+shift+R" = "nop flurry record";
+      "${mod}+O" = "nop flurry record";
       # R = toggle mic, C = clip last 30s, Space = record
 
-      # only mod+o, mod+u and mod+w left for open keys!
+      # only mod+u and mod+w left for open keys!
 
       "XF86PowerOff" = "nop flurry toggle powermenu";
       "${mod}+shift+S" = "nop flurry toggle powermenu";
