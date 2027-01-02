@@ -3,7 +3,6 @@
   imports = [ ./slim.nix ../apps/dns-strict.nix ];
   system.forbiddenDependenciesRegexes = [ "perl" ]; # fail the build if perl sneaks back in (desktop apps need it)
   systemd.suppressedSystemUnits = [ "systemd-backlight@.service" ]; # no screen: no brightness to restore
-  systemd.coredump.enable = false; # nobody debugs crash dumps on a server (and / is tmpfs)
   security.pam.services = lib.genAttrs [ "su" "su-l" ] (_: { forwardXAuth = lib.mkForce false; }); # no xauth/X11 libs
   services.lvm.enable = false;
   fonts.fontconfig.enable = false;
@@ -28,9 +27,6 @@
   ] ++ lib.optional pkgs.stdenv.hostPlatform.isx86_64 "vsyscall=none";
   boot.kernel.sysctl = lib.mapAttrs (_: lib.mkOverride 900) {
     "kernel.io_uring_disabled" = 2; # large attack surface, nothing here uses it
-    # coredump is off above, which leaves the pattern at "core": PID 1 gives services no size limit, so a crash wrote its
-    # memory to its working directory. systemd's own value for "no dumps"
-    "kernel.core_pattern" = "|/bin/false";
   } // lib.optionalAttrs config.zramSwap.enable {
     # base.nix's desktop 125 kept 54 MB of a 2 GB host free under pressure; the kernel's 10 keeps 9 MB
     # (kswapd wakes later, so bursts reclaim in the allocating process)
