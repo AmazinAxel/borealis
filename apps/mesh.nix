@@ -523,6 +523,11 @@ in {
       path = lib.mkForce [ wgBin pkgs.iproute2 ];
       # parses gossip from every peer with CAP_NET_ADMIN
       serviceConfig = {
+        # at boot it starts as wg0 appears, before networkd gave it its key, and exits (wgautomesh.patch). Upstream's fixed
+        # 30 s left every boot that long without direct links: 1 s, growing to 30 if it keeps failing
+        RestartSec = lib.mkForce 1;
+        RestartSteps = 5;
+        RestartMaxDelaySec = 30;
         LoadCredential = [ "gossip_secret:${dir}/gossip" ];
         NoNewPrivileges = true;
         ProtectSystem = "strict";
@@ -548,7 +553,7 @@ in {
         SystemCallErrorNumber = "EPERM"; # a call outside the filter fails instead of killing it into a restart loop
         UMask = "0077";
       };
-      unitConfig.ConditionPathExists = "${dir}/gossip"; # no secret yet (bootstrap): skip instead of a restart loop every 30s; restart wgautomesh once it exists
+      unitConfig.ConditionPathExists = "${dir}/gossip"; # no secret yet (bootstrap): skip instead of a restart loop; restart wgautomesh once it exists
     };
 
     networking.nat = lib.mkIf isHub {
