@@ -1,5 +1,6 @@
 { pkgs, lib, config, ... }: let
   inherit (config.borealis) user;
+  persisted = config.environment.persistence."/persist";
 in {
   # / is tmpfs, state lives on /persist (impermanence)
   options.borealis.persistKeep = lib.mkOption {
@@ -68,7 +69,10 @@ in {
     systemd.tmpfiles.rules = [ "z /persist/root 0700 root root -" "z /root 0700 root root -" ] ++ (let home = config.users.users.${user}.home; in
       # same for the home's copy: ProtectHome doesn't cover /persist, and a reflash makes it 0755
       [ "z /persist${home} 0700 ${user} ${config.users.users.${user}.group} -" ] ++
-      map (d: "d ${home}/${d} 0755 ${user} ${config.users.users.${user}.group} -") [ ".local" ".local/share" ".local/state" ".local/state/nix" ".local/state/nix/profiles" ]);
+      map (d: "d ${home}/${d} 0755 ${user} ${config.users.users.${user}.group} -") [ ".local" ".local/share" ".local/state" ".local/state/nix" ".local/state/nix/profiles" ])
+      # impermanence applies a directory's mode only when it creates it: every private one (mode = "0700") is put right at boot
+      ++ map (d: "z ${d.persistentStoragePath}${d.dirPath} 0700 - - -")
+        (lib.filter (d: d.mode == "0700") (persisted.directories ++ lib.concatMap (u: u.directories) (lib.attrValues persisted.users)));
 
     environment.persistence."/persist" = {
       enable = true;

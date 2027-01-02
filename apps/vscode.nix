@@ -7,7 +7,6 @@ in {
     { directory = ".vscode-shared"; mode = "0700"; } # logins and recents
     { directory = ".vscode"; mode = "0700"; } # password store
   ];
-  systemd.tmpfiles.rules = map (d: "z /persist${config.users.users.${user}.home}/${d} 0700 - - -") [ ".config/Code" ".vscode-shared" ".vscode" ]; # impermanence mode only applies on creation
 
   home-manager.users.${user} = { config, lib, ... }: {
     # HM's profile bookkeeping (bash + jq, every boot) only registers non-default profiles: skip it while there are none

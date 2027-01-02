@@ -5,7 +5,6 @@ in {
   environment.systemPackages = [ pkgs.gnome-text-editor ];
   programs.yazi.settings.yazi.opener.text-editor = [{ run = "gnome-text-editor %s"; desc = "Text Editor"; orphan = true; }];
   environment.persistence."/persist".users.${user}.directories = [ { directory = ".local/share/org.gnome.TextEditor"; mode = "0700"; } ]; # session + unsaved drafts
-  systemd.tmpfiles.rules = [ "z /persist${config.users.users.${user}.home}/.local/share/org.gnome.TextEditor 0700 - - -" ]; # impermanence mode only applies on creation
 
   home-manager.users.${user} = hm: {
     dconf.settings."org/gnome/TextEditor" = {

@@ -124,12 +124,7 @@ in {
     tmpfiles.rules = [
       "R! ${home}/*/.Trash-* - - - - -" # wipe trash in each persisted folder on boot
       "d /run/media/system 0755 ${user} root -" # usb mount points: user-owned so eject and unplug can drop the empty dir systemd leaves
-      "z /persist${home}/.gnupg 0700 - - -" # impermanence mode only applies on creation
-      "z /persist${home}/.password-store 0700 - - -"
-      "z /persist${home}/.local/share/fish 0700 - - -"
       "R! /persist${home}/.local/share/fish/[!f]* - - - - -" # fish_history only: fish also runs vendor_conf.d and vendor_functions.d from here
-      "z /persist${home}/.local/share/git 0700 - - -"
-      "z /persist/var/lib/sbctl 0700 root root -"
     ] # xdg user dirs here, not in HM activation (createDirectories is off in home.nix): ~10 ms less before greetd
       ++ map (d: "d ${d} 0755 ${user} ${config.users.users.${user}.group} -") (with config.home-manager.users.${user}.xdg.userDirs;
         lib.filter (d: d != null && d != home) ([ documents download music pictures videos ] ++ lib.attrValues extraConfig));

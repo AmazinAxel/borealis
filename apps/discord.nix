@@ -7,5 +7,4 @@
     dev = map (n: "video${toString n}") [ 0 1 2 3 ]; # cameras
   }) ];
   environment.persistence."/persist".users.${config.borealis.user}.directories = [ { directory = ".config/discord"; mode = "0700"; } ]; # login token
-  systemd.tmpfiles.rules = [ "z /persist${config.users.users.${config.borealis.user}.home}/.config/discord 0700 - - -" ]; # impermanence mode only applies on creation
 }

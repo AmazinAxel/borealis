@@ -9,7 +9,7 @@ Opinionated NixOS + home-manager base that other flakes import. **Public repo**:
 - `home-manager/`: one file per program, imported in `home.nix`. `nord.nix`: palette. `contain.nix`: runs a desktop app in bwrap with only its own folders (keys, agents, sway IPC and systemd out of reach); use it for every app that runs strangers' code or files. `ci/`: stub hosts the CI evaluates.
 
 ## Rules
-- `/` is tmpfs on every host, only `/persist` survives: anything with state needs a persistence entry. Its `mode` applies only on creation; add a tmpfiles `z` rule for directories that already exist. Of `~/.ssh` only `borealis.sshKeys` and `known_hosts` persist.
+- `/` is tmpfs on every host, only `/persist` survives: anything with state needs a persistence entry. Impermanence applies its `mode` only on creation; `tmpfs-root.nix` puts every `0700` one right at boot, any other mode or owner needs its own tmpfiles `z` rule. Of `~/.ssh` only `borealis.sshKeys` and `known_hosts` persist.
 - Any host may be remote or headless. Before sandboxing a service, run its binary under the exact restrictions (`ProcSubset=pid`, for one, also hides `/proc/self/net`).
 - No NIX_PATH, no nixpkgs registry on hosts with a remote `buildHost`, no nixos-rebuild: deploys are `nde`.
 - Trims are mirrored between system and HM (`modules/home-manager.nix`): change both.

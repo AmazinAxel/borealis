@@ -80,7 +80,6 @@ in {
   environment.systemPackages = [ pkgs.foot.terminfo ] # tmux refuses to start over ssh from foot without it
     ++ map (c: pkgs.writeTextDir "share/fish/vendor_completions.d/${c}.fish" "complete -c ${c} -f -a \"(tmux ls -F '#S' 2>/dev/null)\"\n") [ "t" "tk" ]; # completions loaded on first tab, not every shell start
   environment.persistence."/persist".users.${config.borealis.user}.directories = [ { directory = ".local/share/tmux"; mode = "0700"; } ]; # saved pane command lines
-  systemd.tmpfiles.rules = [ "z /persist${config.users.users.${config.borealis.user}.home}/.local/share/tmux 0700 - - -" ]; # impermanence mode only applies on creation
   programs.fish.shellFunctions = {
     t.body = "if set -q argv[1]; tmux new -A -s $argv[1]; else; tmux new; end"; # attach or create
     tk.body = "for s in $argv; tmux kill-session -t $s; end";
