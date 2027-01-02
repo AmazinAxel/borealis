@@ -23,6 +23,9 @@ in {
       "kernel.sysrq" = 0;
       "dev.tty.ldisc_autoload" = 0;
       "fs.suid_dumpable" = 0;
+      # no core dumps (systemd's own value for that). NixOS's "core" would leave them in the working directory: PID 1 gives
+      # services no size limit
+      "kernel.core_pattern" = "|/bin/false";
       "fs.protected_fifos" = 2;
       "fs.protected_regular" = 2;
 
@@ -56,11 +59,9 @@ in {
   # setuid/caps helpers nothing here runs (server-hardening.nix drops su, mount and umount too)
   security.wrappers = lib.genAttrs [ "chsh" "newgrp" "sg" "newuidmap" "newgidmap" ] (_: { enable = lib.mkDefault false; });
 
-  # crashes leave no dumps (they can hold secrets)
-  systemd.coredump.settings.Coredump = {
-    Storage = "none";
-    ProcessSizeMax = 0;
-  };
+  # crashes leave no dumps (they can hold secrets): core_pattern above. systemd-coredump only logged that one happened, and
+  # every boot waited for its daemon
+  systemd.coredump.enable = false;
   security.pam.loginLimits = [{ domain = "*"; item = "core"; type = "hard"; value = "0"; }];
 
   nix.settings = { allowed-users = lib.mkDefault [ "@wheel" ]; trusted-users = [ "root" ]; require-sigs = true; sandbox = true; };

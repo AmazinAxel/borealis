@@ -133,6 +133,13 @@ wait_for() { # to = seconds until the next thing due (a key going stale, a retry
 declare -A ours # devices with a peer here: their link events are ours
 for n in "${!devs[@]}"; do for d in ${devs[$n]}; do ours[$d]=1; done; done
 
+# at boot wg1 shows up moments before networkd gives it the address rosenpass listens on, and a failed bind costs a restart
+# (5 s, and on a Pi the seconds rosenpass takes to load). Up to 5 s: then it fails as it would have
+[[ $toml =~ listen\ =\ \[\"([0-9.]+): ]] && for ((i = 0; i < 25; i++)); do
+  [ -z "$(ip -o -4 address show to "${BASH_REMATCH[1]}")" ] || break
+  sleep 0.2
+done
+
 # one stream: rosenpass's key events and every link event; either side exiting closes it (systemd restarts us).
 # rosenpass parses every peer's packets: no capabilities (only this loop's wg set needs CAP_NET_ADMIN)
 exec 3< <(
