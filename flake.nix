@@ -84,6 +84,7 @@
   in {
     nixosModules = {
       default = base;
+      pc = { imports = [ base lanzaboote ./modules/pc.nix ]; }; # x86 with Secure Boot, no desktop; part of desktop
       desktop = profile [ lanzaboote ./modules/desktop.nix ];
       laptop = profile [ lanzaboote ./modules/laptop.nix ];
       arm = profile [ ./modules/arm.nix ];

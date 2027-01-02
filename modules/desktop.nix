@@ -6,58 +6,15 @@
   # greetd parses its config itself and rejects the """ strings nix emits for commands containing ", so no nested quotes
   sway = pkgs.writeShellScript "sway-session" "exec fish -lc 'exec sway'";
 in {
-  imports = [ ../apps/yazi.nix ../apps/tmux.nix ../apps/gitui.nix ../apps/helix.nix ../apps/zen.nix ../apps/gnome-text-editor.nix ./contain-sound.nix ]; # every desktop: yazi, tmux (Win+N types `f ` in it), gitui, helix, browser, GUI editor
+  imports = [ ../apps/yazi.nix ../apps/tmux.nix ../apps/gitui.nix ../apps/helix.nix ../apps/zen.nix ../apps/gnome-text-editor.nix ../apps/nts.nix ../apps/dns-portal.nix ./contain-sound.nix ./pc.nix ]; # every desktop: yazi, tmux (Win+N types `f ` in it), gitui, helix, browser, GUI editor
 
-  # Cachy kernel
-  nixpkgs.overlays = [ borealis.nix-cachyos-kernel.overlays.pinned (final: prev: {
-    # full git: +78M perl modules, docs. GnuPG 2.5 (gnupg.package below): decrypts the store's ML-KEM subkey
+  # full git: +78M perl modules, docs. GnuPG 2.5 (gnupg.package below): decrypts the store's ML-KEM subkey
+  nixpkgs.overlays = [ (final: prev: {
     pass = prev.pass.override { git = final.gitMinimal; x11Support = false; gnupg = final.gnupg_25_experimental; };
   }) ];
-  # cachyos kernel cache, desktops only. Accepted risk: lantian (one person's cache) signs the kernel, the alternative is
-  # building it on every bump
-  nix.settings = {
-    extra-substituters = [ "https://cache.lantian.pub/lantian" ];
-    extra-trusted-public-keys = [ "lantian:WVGO7vsRMSEN+h7Lp7kv6SAmrkEXgUGbbXm7jMDjBuQ=" ];
-  };
 
-  boot = {
-    kernelPackages = pkgs.cachyosKernels.linuxPackages-cachyos-latest;
-
-    initrd.systemd.tpm2.enable = false; # no TPM unlock! dont need
-
-    loader.efi.canTouchEfiVariables = true;
-    lanzaboote = {
-      enable = true;
-      pkiBundle = "/var/lib/sbctl";
-      configurationLimit = 2;
-    };
-  };
-
-  # kernel self-protection: no slab merging, zeroed allocations, randomized kernel stack and page allocator, no debugfs
-  # (a host that needs debugfs appends debugfs=on: the last one wins). IOMMU on Intel too, strict (synchronous) TLB flushes
-  boot.kernelParams = [
-    "slab_nomerge" "init_on_alloc=1" "randomize_kstack_offset=on" "page_alloc.shuffle=1" "debugfs=off"
-    "intel_iommu=on" "iommu.strict=1"
-  ];
-  boot.lanzaboote.settings.editor = false; # no editing the kernel command line at the boot menu
-  services.hardware.bolt.enable = true; # behind the strict IOMMU above bolt authorizes new thunderbolt devices itself; the IOMMU keeps them out of memory
-
-  # NTS-authenticated time (desktops have an RTC, so strict DoT can resolve the NTS names at boot; arm/headless keep
-  # timesyncd: no RTC there, and DoT certificate checks need the clock first)
-  services.chrony = {
-    enable = true;
-    enableNTS = true;
-    servers = [ "time.cloudflare.com" "nts.netnod.se" "ptbtime1.ptb.de" ];
-    makestep = { threshold = 1; limit = 3; }; # step a large boot offset instead of slewing for hours
-    # a dead RTC: skip the NTS certificates' validity check until the first clock update (else no NTS source ever syncs);
-    # the pinned address below still resolves while the wrong date breaks strict DoT. No plain NTP server as a last
-    # resort: authselectmode mix never selects one while no NTS source answers
-    extraConfig = "nocerttimecheck 1";
-  };
-  networking.hosts = lib.genAttrs [ "162.159.200.123" "162.159.200.1" ] (_: [ "time.cloudflare.com" ]);
-
-  # git (system gitconfig): no fsmonitor hooks, and no implicit bare repos (embedded bare repos can carry a hostile config)
-  programs.git.config = { core.fsmonitor = false; safe.bareRepository = "explicit"; };
+  boot.kernelParams = [ "intel_iommu=on" ]; # pc.nix has the strict IOMMU flushes and the rest of the kernel hardening
+  services.hardware.bolt.enable = true; # behind a strict IOMMU (pc.nix) bolt authorizes new thunderbolt devices itself; the IOMMU keeps them out of memory
 
   home-manager = {
     users.${user}.imports = [ ../home-manager/home.nix ];
@@ -82,13 +39,7 @@ in {
       (import ../contain.nix pkgs gthumb { files = true; net = false; keep = [ "Downloads" "Pictures" "Videos" "Wallpapers" ]; see = [ "Music" ]; })
     ];
     persistence."/persist" = {
-      directories = [
-        { directory = "/var/lib/chrony"; user = toString config.ids.uids.chrony; group = toString config.ids.gids.chrony; mode = "0750"; } # drift, NTS cookies; by number: activation creates it before userborn adds the user
-        "/var/lib/systemd/backlight"
-        "/var/lib/systemd/rfkill" # wifi/bt soft block
-        "/var/lib/systemd/timers" # persistent timer stamps
-        { directory = "/var/lib/sbctl"; mode = "0700"; } # secure boot keys
-      ];
+      directories = [ "/var/lib/systemd/backlight" ];
       users.${user} = {
         directories = [
           "Documents"
@@ -129,9 +80,6 @@ in {
       ++ map (d: "d ${d} 0755 ${user} ${config.users.users.${user}.group} -") (with config.home-manager.users.${user}.xdg.userDirs;
         lib.filter (d: d != null && d != home) ([ documents download music pictures videos ] ++ lib.attrValues extraConfig));
     sleep.settings.Sleep.HibernateMode = "platform"; # ONLY POWER BUTTON FOR UNHIBERNATION
-    oomd.enable = false; # earlyoom already handles OOM
-    tpm2.enable = false; # no TPM unlock, faster boot!
-    services.systemd-boot-random-seed.enable = false; # faster boot
     services.greetd.serviceConfig.Type = lib.mkForce "simple"; # faster boot
 
     user.services = {
@@ -150,9 +98,6 @@ in {
       noto-fonts-color-emoji
     ];
   };
-  # nde trims after its gc (/etc/deploy-gc): nothing on a timer
-  services.fstrim.enable = false;
-
   programs = {
     dconf = {
       enable = true;
@@ -225,15 +170,7 @@ in {
     '';
     logind.settings.Login.HandlePowerKey = "ignore"; # Don't turn off computer on power key press
 
-    # Prevent crashes
-    earlyoom.enable = true;
-    earlyoom.package = pkgs.earlyoom.override { withManpage = false; }; # its man page is pandoc (~480 drvs at eval, docs are off)
     speechd.enable = false; # unused TTS daemon, browsers spawn it
-    scx-loader = { # sched_ext scheduler that favors interactive tasks
-      enable = true;
-      config.default_sched = "scx_lavd";
-    };
-
     greetd = { # Autologin; enables graphical-desktop: pipewire (alsa, pulse), graphics, default fonts
       enable = true;
       settings = {
@@ -250,35 +187,6 @@ in {
           user = "greeter";
         };
       };
-    };
-  };
-
-  # DNS-over-TLS with the certificate checked: opportunistic lets anyone on a cafe's wifi downgrade it to plain DNS. A
-  # captive portal that blocks port 853 leaves no DNS until you log in: `dns-portal` relaxes it for 15 minutes, or until
-  # `dns-portal off`, as a runtime drop-in
-  services.resolved.settings.Resolve.DNSOverTLS = "yes";
-  environment.etc."fish/functions/dns-portal.fish".text = ''
-    function dns-portal -d "captive portal: opportunistic DNS-over-TLS for 15 minutes, or until `dns-portal off`"
-      if test "$argv[1]" = off
-        sudo systemctl stop dns-portal.service
-      else
-        sudo systemctl restart dns-portal.service
-      end
-    end
-  '';
-  systemd.services.dns-portal = {
-    description = "Opportunistic DNS-over-TLS for a captive portal";
-    serviceConfig = {
-      ExecStartPre = pkgs.writeShellScript "dns-portal-on" ''
-        mkdir -p /run/systemd/resolved.conf.d
-        printf '[Resolve]\nDNSOverTLS=opportunistic\n' > /run/systemd/resolved.conf.d/portal.conf
-        systemctl restart systemd-resolved
-      '';
-      ExecStart = "${pkgs.coreutils}/bin/sleep 15m";
-      ExecStopPost = pkgs.writeShellScript "dns-portal-off" ''
-        rm -f /run/systemd/resolved.conf.d/portal.conf
-        systemctl restart systemd-resolved
-      '';
     };
   };
 
