@@ -273,6 +273,9 @@ in {
         if set -q _flag_u; echo "Pulling..." >&2; set run "git -C ${flake} pull -q --ff-only && { t=\$(gh auth token 2>/dev/null) || t=; } && NIX_CONFIG=\"\''${t:+access-tokens = github.com=\$t}\" nix flake update --flake ${flake} && $run"; end
         set -l i 0
         for h in $hosts; set i (math $i + 1); set run "$run && ln -sfn \''${$i} ${roots}/$h"; end
+        # built: commit and push the new flake.lock (only that file, and no push along with other unpushed commits). Left
+        # uncommitted it would block the next pull once main has another. Never fails the deploy
+        if set -q _flag_u; set run "$run && { cd ${flake} && { git diff --quiet HEAD -- flake.lock || { git commit -qm \"chore: flake lock update\" -- flake.lock && [ \$(git rev-list --count @{u}..) = 1 ] && GIT_TERMINAL_PROMPT=0 git push -q; }; } || echo nde: flake.lock not pushed, see git status in ${flake}; } >&2"; end
         set -l syss (${bh}sh -c ${rq}"i=\"systemd-inhibit --what=idle --who=nde --why=building\"; \$i true 2>/dev/null || i=; $run; s=\$?; rm -f $tmp $tmp-*; [ \$s = 0 ] && echo \"\$o\"; exit \$s"${rq})
         for s in $syss; string match -qr -- '^/nix/store/[0-9a-z]{32}-[A-Za-z0-9._+?=-]+$' $s; or begin; echo "nde: bad store path from build host" >&2; set syss; break; end; end
         if test (count $syss) != (count $hosts) # eval or build failed: nothing deploys
