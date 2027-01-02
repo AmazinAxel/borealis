@@ -61,7 +61,7 @@ pkgs: package: {
       read -rN1 -u5
       a+=(--ro-bind "$own/bus" "$run/bus")
     ''}
-    exec ${helper}/bin/contain "$own/wayland" ${name} ${pkgs.bubblewrap}/bin/bwrap \
+    exec ${helper}/bin/contain "$own/wayland" ${name} ${if x11 then "1" else "0"} ${pkgs.bubblewrap}/bin/bwrap \
       --unshare-user --unshare-pid ${lib.optionalString (!net) "--unshare-net"} ${lib.optionalString (!x11) "--unshare-ipc"} --new-session \
       --ro-bind /nix/store /nix/store --ro-bind /etc /etc --ro-bind /sys /sys --ro-bind-try /bin /bin --ro-bind-try /usr /usr --ro-bind-try /lib64 /lib64 \
       ${toString (map (d: "--ro-bind-try /run/${d} /run/${d}") [ "current-system" "opengl-driver" "opengl-driver-32" "systemd/resolve" "nscd" "udev" ])} \
