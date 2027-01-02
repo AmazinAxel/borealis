@@ -25,7 +25,7 @@
         # and not at all when the repo config names a program or pulls in another file (filter/diff drivers, core.sshCommand/
         # pager/editor, include) or can't be read; submodules (a config of their own) are not entered, and a partial clone's
         # missing objects not fetched (runs remote.*.uploadpack)
-        risky='^(filter|diff)\.|^core\.(fsmonitor|sshcommand|pager|editor|hookspath|askpass|gitproxy)$|^include(if)?\.'
+        risky='${import ../git-risky.nix}'
         if [[ $g || ''${GIT_DIR:-} ]]; then
           rc=0; r=$(exec git -C "$dir" config --show-scope --get-regexp "$risky" 2>/dev/null) || rc=$? # 1: no match
           if (( rc <= 1 )) && [[ $'\n'$r != *$'\n'@(local|worktree)$'\t'* ]]; then

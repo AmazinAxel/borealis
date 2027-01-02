@@ -88,7 +88,7 @@
   # objects (runs remote.*.uploadpack). Submodules have a config of their own: callers pass --ignore-submodules=dirty
   gitGuard = pkgs.writeShellScript "yazi-git" ''
     PATH=${lib.makeBinPath [ pkgs.gitMinimal ]}
-    risky='^(filter|diff)\.|^core\.(fsmonitor|sshcommand|pager|editor|hookspath|askpass|gitproxy)$|^include(if)?\.'
+    risky='${import ../git-risky.nix}'
     r=$(git config --show-scope --get-regexp "$risky" 2>/dev/null); (( $? <= 1 )) || exit 1 # 1: no match
     [[ $'\n'$r == *$'\n'@(local|worktree)$'\t'* ]] && { echo "repo config names a program" >&2; exit 1; }
     GIT_NO_LAZY_FETCH=1 exec git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"
