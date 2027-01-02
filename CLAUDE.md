@@ -3,13 +3,13 @@
 Opinionated NixOS + home-manager base that other flakes import. **Public repo**: no private info, no hardcoded user or paths (`config.borealis.user`, `config.home.homeDirectory`). The shell is `~/Projects/flurry`; Alec's hosts are `~/Projects/snowflake`. `AGENTS.md` is for agents of people *using* borealis, not for work on it.
 
 ## Layout
-- `flake.nix`: profiles `nixosModules.{default,desktop,laptop,headless,arm,pi}`, plus every `apps/<name>.nix` as `nixosModules.<name>`. Upstream modules (HM, impermanence, lanzaboote) are imported here, keyed: `imports` can't use module args; other files get the inputs as `borealis`. HM comes with desktop, laptop and arm, and with app files that set `home-manager.users`; servers have none.
-- `modules/options.nix`: all `borealis.*` options, documented there. `base.nix` (+ `hardening.nix`, `tmpfs-root.nix`, `fish.nix`): every host. `desktop.nix` > `laptop.nix`. `headless.nix`: servers (closure trims, no perl). `arm.nix` > `pi.nix`. `slim.nix`: trims for arm + headless.
-- `apps/`: one opt-in app per file: package, HM config, persistence. Always on desktops: yazi, tmux, gitui (also git itself), helix, zen, gnome-text-editor.
+- `flake.nix`: profiles `nixosModules.{default,pc,desktop,laptop,headless,arm,pi}`, plus every `apps/<name>.nix` as `nixosModules.<name>`. Upstream modules (HM, impermanence, lanzaboote) are imported here, keyed: `imports` can't use module args; other files get the inputs as `borealis`. HM comes with desktop, laptop and arm, and with app files that set `home-manager.users`; servers have none.
+- `modules/options.nix`: all `borealis.*` options, documented there. `base.nix` (+ `hardening.nix`, `tmpfs-root.nix`, `fish.nix`): every host. `pc.nix` (x86 with Secure Boot: kernel, lanzaboote, zero-cost hardening; also a headless PC) > `desktop.nix` > `laptop.nix`. `headless.nix`: servers (closure trims, no perl). `arm.nix` > `pi.nix`. `slim.nix`: trims for arm + headless.
+- `apps/`: one opt-in app per file: package, HM config, persistence. Always on desktops: yazi, tmux, gitui (also git itself), helix, zen, gnome-text-editor, nts (time), dns-portal (strict DNS-over-TLS).
 - `home-manager/`: one file per program, imported in `home.nix`. `nord.nix`: palette. `contain.nix`: runs a desktop app in bwrap with only its own folders (keys, agents, sway IPC and systemd out of reach); use it for every app that runs strangers' code or files. `ci/`: stub hosts the CI evaluates.
 
 ## Rules
-- `/` is tmpfs on every host, only `/persist` survives: anything with state needs a persistence entry. Its `mode` applies only on creation; add a tmpfiles `z` rule for directories that already exist. Of `~/.ssh` only `borealis.sshKeys` and `known_hosts` persist.
+- `/` is tmpfs on every host, only `/persist` survives: anything with state needs a persistence entry. Impermanence applies its `mode` only on creation; `tmpfs-root.nix` puts every `0700` one right at boot, any other mode or owner needs its own tmpfiles `z` rule. Of `~/.ssh` only `borealis.sshKeys` and `known_hosts` persist.
 - Any host may be remote or headless. Before sandboxing a service, run its binary under the exact restrictions (`ProcSubset=pid`, for one, also hides `/proc/self/net`).
 - No NIX_PATH, no nixpkgs registry on hosts with a remote `buildHost`, no nixos-rebuild: deploys are `nde`.
 - Trims are mirrored between system and HM (`modules/home-manager.nix`): change both.

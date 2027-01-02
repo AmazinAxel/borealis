@@ -6,7 +6,6 @@ in {
     { directory = ".config/spotify"; mode = "0700"; } # login
     ".cache/spotify"
   ];
-  systemd.tmpfiles.rules = [ "z /persist${config.users.users.${user}.home}/.config/spotify 0700 - - -" ]; # impermanence mode only applies on creation
 
   home-manager.users.${user} = hm: {
     imports = [ borealis.spicetify-nix.homeManagerModules.default ];

@@ -214,6 +214,15 @@
   # server only: the mosh client is a perl script (banned on headless). Copied on x86_64, no emulation (as xfs-slim)
   moshServer = let native = if pkgs.stdenv.buildPlatform.system == "x86_64-linux" then pkgs else borealis.nixpkgs.legacyPackages.x86_64-linux; in
     native.runCommand "mosh-server-${pkgs.mosh.version}" { disallowedReferences = [ pkgs.mosh ]; } "install -Dm555 -t $out/bin ${pkgs.mosh}/bin/mosh-server";
+  # a fish command whose temp files all go in $tmp; its body follows, as __<name>
+  withTmp = name: description: ''
+    function ${name} --description '${description}'
+      set -l tmp (mktemp -d); or return # every temp file in here: removed on any return
+      __${name} $tmp $argv
+      set -l st $status; rm -rf $tmp; return $st
+    end
+    function __${name}
+      set -l tmp $argv[1]; set -e argv[1]'';
 in {
   options.borealis.mesh = with lib; {
     hub = mkOption { type = types.str; }; # peer reachable from anywhere (public address or UDP tunnel): relay, exit node
@@ -693,13 +702,7 @@ in {
     #   mesh-psk push [-e epoch] [host...]    write each host's pair keys (default: every keyed host; phones: mesh-phone)
     #   mesh-psk write [-e epoch] <host> <root>   the same onto a mounted /persist (mesh-provision: a card, extra-files)
     environment.etc."fish/functions/mesh-psk.fish".text = ''
-      function mesh-psk --description 'mesh preshared keys: the seed (desktops only) and each host its own pair keys'
-        set -l tmp (mktemp -d); or return # every temp file in here: removed on any return
-        __mesh-psk $tmp $argv
-        set -l st $status; rm -rf $tmp; return $st
-      end
-      function __mesh-psk
-        set -l tmp $argv[1]; set -e argv[1]
+      ${withTmp "mesh-psk" "mesh preshared keys: the seed (desktops only) and each host its own pair keys"}
         argparse 'e/epoch=' -- $argv; or return
         set -l epoch ${epoch}; set -q _flag_epoch; and set epoch $_flag_epoch
         string match -qr '^[1-9][0-9]*$' -- $epoch; or begin; echo "mesh-psk: the epoch is a positive number" >&2; return 1; end
@@ -784,13 +787,7 @@ in {
     environment.etc."fish/functions/mesh-rp.fish".text = let
       rpKeys = "${config.borealis.flake}/rosenpass-keys";
     in ''
-      function mesh-rp --description 'mesh Rosenpass: collect public keys, show this host'
-        set -l tmp (mktemp -d); or return # every temp file in here: removed on any return
-        __mesh-rp $tmp $argv
-        set -l st $status; rm -rf $tmp; return $st
-      end
-      function __mesh-rp
-        set -l tmp $argv[1]; set -e argv[1]
+      ${withTmp "mesh-rp" "mesh Rosenpass: collect public keys, show this host"}
         set -l cmd $argv[1]; set -e argv[1]
         switch "$cmd"
           case collect
@@ -833,13 +830,7 @@ in {
       end
     '';
     environment.etc."fish/functions/mesh-enroll.fish".text = ''
-      function mesh-enroll --description 'copy the mesh gossip secret, collect public keys, redeploy'
-        set -l tmp (mktemp -d); or return # every temp file in here: removed on any return
-        __mesh-enroll $tmp $argv
-        set -l st $status; rm -rf $tmp; return $st
-      end
-      function __mesh-enroll
-        set -l tmp $argv[1]; set -e argv[1]
+      ${withTmp "mesh-enroll" "copy the mesh gossip secret, collect public keys, redeploy"}
         set -l kf (mktemp -p $tmp); ${pull}; or return # the build host's copy: nde builds its checkout
         set -l hosts $argv # none named: every recorded host. Never one that was revoked but still has a peers entry
         set -q hosts[1]; or set hosts (${jq} -r --argjson m '${mobileJson}' 'keys - $m | .[]' $kf); set -q hosts[1]; or set hosts ${hostNames}
@@ -879,13 +870,7 @@ in {
     '';
     # mesh-provision <host> <root>: key a new host on its mounted /persist before first boot, so it joins as it boots
     environment.etc."fish/functions/mesh-provision.fish".text = ''
-      function mesh-provision --description 'make a new host mesh key on its /persist before first boot'
-        set -l tmp (mktemp -d); or return # every temp file in here: removed on any return
-        __mesh-provision $tmp $argv
-        set -l st $status; rm -rf $tmp; return $st
-      end
-      function __mesh-provision
-        set -l tmp $argv[1]; set -e argv[1]
+      ${withTmp "mesh-provision" "make a new host mesh key on its /persist before first boot"}
         ${lib.optionalString pskOn "sudo test -e ${seed}; or begin; ${noSeed}; return 1; end"}
         set -l kf (mktemp -p $tmp); ${pull}; or return # the build host's copy: nde builds its checkout
         set -l h $argv[1]; set -l root $argv[2]
@@ -930,13 +915,7 @@ in {
     environment.etc."fish/functions/mesh-phone.fish".text = let
       ids = lib.concatStringsSep " " (lib.mapAttrsToList (n: p: "${n}=${toString p.id}") (lib.filterAttrs (_: p: p.mobile) cfg.peers));
     in ''
-      function mesh-phone --description 'WireGuard app config for a phone, as a QR code'
-        set -l tmp (mktemp -d); or return # every temp file in here: removed on any return
-        __mesh-phone $tmp $argv
-        set -l st $status; rm -rf $tmp; return $st
-      end
-      function __mesh-phone
-        set -l tmp $argv[1]; set -e argv[1]
+      ${withTmp "mesh-phone" "WireGuard app config for a phone, as a QR code"}
         set -l h $argv[1]
         set -l id (string replace -rf -- "^$h=" "" ${ids}); or begin; echo "usage: mesh-phone <mobile peer: ${mobileNames}>" >&2; return 1; end
         ${if hub.pubkey == null || hub.endpoints.hub == null then ''echo "hub ${cfg.hub} has no key or endpoints.hub yet" >&2; return 1''
@@ -966,13 +945,7 @@ in {
       # the hub first (every way in from outside), then the rest; the build host last: waking it can take 90 s
       order = toString ([ cfg.hub ] ++ lib.filter (n: n != cfg.hub && n != bh) (lib.attrNames (lib.filterAttrs (_: p: !p.mobile) cfg.peers)) ++ lib.optional (bh != null && bh != cfg.hub) bh);
     in ''
-      function mesh-revoke --description 'cut a lost host off the mesh, remove its key, redeploy the rest'
-        set -l tmp (mktemp -d); or return # every temp file in here: removed on any return
-        __mesh-revoke $tmp $argv
-        set -l st $status; rm -rf $tmp; return $st
-      end
-      function __mesh-revoke
-        set -l tmp $argv[1]; set -e argv[1]
+      ${withTmp "mesh-revoke" "cut a lost host off the mesh, remove its key, redeploy the rest"}
         argparse l/lost -- $argv; and set -q argv[1]; or begin; echo "usage: mesh-revoke [-l] host...  (-l: only cut it off now, no deploy)" >&2; return 1; end
         set -l addrs
         set -l cut "add table inet mesh-cut; add chain inet mesh-cut in { type filter hook prerouting priority -300; }"

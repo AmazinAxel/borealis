@@ -28,7 +28,6 @@ in {
     { directory = "/var/lib/bluetooth"; mode = "0700"; } # bt paired devices
   ];
 
-  systemd.tmpfiles.rules = [ "z /persist/var/lib/bluetooth 0700 root root -" ]; # impermanence mode only applies on creation
 
   # The text consoles (Ctrl+Alt+F2 works at the lock screen too) and greetd: no finger alone and 8 s per wrong password, or
   # they'd sidestep the lock screen's limits on tries
