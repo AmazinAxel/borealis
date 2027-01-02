@@ -23,6 +23,7 @@
     exit 0
   '';
   localInputs = toString (lib.mapAttrsToList (n: d: "${n}=${d}") config.borealis.localInputs); # nde -l
+  ownCheckout = config.borealis.localInputs.borealis or ""; # nde -U
   wan = lib.attrNames (lib.filterAttrs (_: p: !p.lan) (config.borealis.mesh.peers or { })); # never on the LAN (a VPS), even with a direct link
   # nde, as root: set the profile, switch in a transient unit (survives a dropped ssh), gc. Low weights so a busy host's players don't lag.
   # ${pending} exists until all of it worked: a failed or cut-off activation is redone by the next nde, not "unchanged"
@@ -100,7 +101,7 @@ in {
     mkdir -p $out/share/fish/vendor_completions.d; cd $_
     echo 'complete -c cdp -f -a "(__proj_dirs)"' > cdp.fish
     printf '%s\n' 'complete -c nde -f -a "(__fish_print_hostnames)"' 'complete -c nde -s s -d "switch live"' \
-      'complete -c nde -s a -d "all hosts"' 'complete -c nde -s b -d "boot entry, no switch"' 'complete -c nde -s r -d "reboot after"' 'complete -c nde -s n -d "no reboot"' 'complete -c nde -s u -d "pull, update flake.lock first"' 'complete -c nde -s l -d "try local borealis, flurry"' > nde.fish
+      'complete -c nde -s a -d "all hosts"' 'complete -c nde -s b -d "boot entry, no switch"' 'complete -c nde -s r -d "reboot after"' 'complete -c nde -s n -d "no reboot"' 'complete -c nde -s u -d "pull, update flake.lock first"' 'complete -c nde -s U -d "the same, and nixpkgs, kernel, browser... through borealis"' 'complete -c nde -s l -d "try local borealis, flurry"' > nde.fish
   '') ];
 
   # nord powerline prompt for every fish host, HM or not
@@ -184,8 +185,10 @@ in {
     cdp = "cd ~/Projects/\"$argv[1]\"";
     __cdp_arg = "if set -q argv[1]; cdp $argv[1]; end";
     __proj_dirs = "set -l d ~/Projects/(commandline -ct)*/; set -q d[1]; and string replace -- ~/Projects/ '' $d"; # one call, not one per dir; no match: no stdin read
-    # nde [-a] [-s] [-b] [-r] [-u] [-l] [-n] [host...]: deploy hosts in parallel (default: this one; -a: every borealis.deploy host).
+    # nde [-a] [-s] [-b] [-r] [-u] [-U] [-l] [-n] [host...]: deploy hosts in parallel (default: this one; -a: every borealis.deploy host).
     # Each gets its borealis.deploy action (boot when unset); -s switch, -b boot entry where it would switch, -r reboot after, -n never reboot, -u pull and update first.
+    # -U: -u, but first the same for the borealis checkout next to it: nixpkgs, home-manager, the kernel and the browser are
+    # pinned in borealis' flake.lock, which -u alone doesn't move. It has to be on main with nothing of its own to push.
     # -l: build borealis.localInputs' checkouts on the build host (uncommitted changes too) instead of what flake.lock pins; the next
     # nde without it goes back to the pins.
     # 1. every prompt up front (ssh masters, sudo passwords fed over stdin later)
@@ -194,7 +197,8 @@ in {
     # 4. activations in parallel in transient units, this host last. Its root shell starts before the build: a re-auth
     #    after a long build would stop at pam_fprintd
     nde = ''
-      argparse -x l,u a s b r u l n -- $argv; or return 1
+      argparse -x l,u -x l,U a s b r u U l n -- $argv; or return 1
+      set -q _flag_U; and set _flag_u -u
       for h in $argv; string match -qr -- '^[A-Za-z0-9._-]+$' $h; or begin; echo "nde: bad host: $h" >&2; return 1; end; end
       set -l hosts $argv; set -q _flag_a; and set -a hosts ${toString (lib.attrNames deploy)}
       set hosts (path sort -u -- $hosts); set -q hosts[1]; or set hosts ${host}
@@ -275,7 +279,9 @@ in {
         set -l v "v=" # extra nix arguments, set on the build host: -l finds its checkouts there
         if set -q _flag_l; set v "v=--no-write-lock-file; for p in ${localInputs}; do d=\''${p#*=}; if [ -e \$d/flake.nix ]; then v=\"\$v --override-input \''${p%%=*} git+file://\$d\"; echo \"\''${p%%=*}: \$d \$(git -C \$d status -sb | head -n 1) \$(git -C \$d diff --quiet HEAD || echo + uncommitted changes)\"; else echo \"\''${p%%=*}: no checkout at \$d, using the pin\"; fi; done >&2"; end
         set -l run "$v && echo Deploying... >&2 && o=\$(\$i nix build \$v --print-out-paths --out-link $tmp "(string join ' ' -- ${flake}#nixosConfigurations.$hosts.config.system.build.toplevel)") && set -- \$o"
-        if set -q _flag_u; echo "Pulling..." >&2; set run "git -C ${flake} pull -q --ff-only && { t=\$(gh auth token 2>/dev/null) || t=; } && NIX_CONFIG=\"\''${t:+access-tokens = github.com=\$t}\" nix flake update --flake ${flake} && $run"; end
+        set -l upd "{ t=\$(gh auth token 2>/dev/null) || t=; } && NIX_CONFIG=\"\''${t:+access-tokens = github.com=\$t}\" nix flake update"
+        if set -q _flag_u; echo "Pulling..." >&2; set run "git -C ${flake} pull -q --ff-only && $upd --flake ${flake} && $run"; end
+        if set -q _flag_U; set run "{ cd ${ownCheckout} && [ \$(git branch --show-current) = main ] && git pull -q --ff-only && [ \$(git rev-list --count @{u}..) = 0 ] && git diff --quiet HEAD -- flake.lock && $upd && { git diff --quiet HEAD -- flake.lock || { git commit -qm \"chore: flake lock update\" -- flake.lock && GIT_TERMINAL_PROMPT=0 git push -q; }; } || { echo \"nde: nothing deployed: ${ownCheckout} must be on main, up to date, with nothing unpushed and its flake.lock unchanged\" >&2; false; }; } && $run"; end
         set -l i 0
         for h in $hosts; set i (math $i + 1); set run "$run && ln -sfn \''${$i} ${roots}/$h"; end
         # built: commit and push the new flake.lock (only that file, and no push along with other unpushed commits). Left
