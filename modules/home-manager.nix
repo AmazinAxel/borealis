@@ -1,6 +1,20 @@
-{ borealis, config, lib, ... }: {
+{ borealis, config, lib, pkgs, ... }: {
   home-manager = {
-    users.${config.borealis.user} = {
+    users.${config.borealis.user} = { lib, ... }: {
+      # The desktop waits for the activation at every boot, and its four nix commands (a self-test, a profile nobody uses,
+      # two GC roots) were 40% of it, starting nix-daemon too. The system generation already keeps this one from the GC
+      home.activationGenerateGcRoot = false;
+      home.extraActivationPath = [ (pkgs.runCommand "hm-no-nix" { } ''
+        mkdir -p $out/bin
+        printf '#!${pkgs.runtimeShell}\n' > $out/bin/nix-build
+        chmod +x $out/bin/nix-build
+        ln -s nix-build $out/bin/nix-env
+      '') ];
+      # where the next deploy finds the files and units of this one, to clean up after it
+      home.activation.currentHome = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+        run mkdir -p "''${currentGenGcPath%/*}"
+        run ln -sfn "$newGenPath" "$currentGenGcPath"
+      '';
       home.stateVersion = lib.mkDefault "26.05";
       home.enableNixpkgsReleaseCheck = false;
       programs.man.enable = false; # HM default-on, pulls man-db + groff; system docs are off anyway
