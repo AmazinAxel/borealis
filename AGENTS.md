@@ -34,7 +34,7 @@ sudo nixos-rebuild switch --flake .#nixos   # first time only; afterward: nde
 - Every host wipes `/` on every boot; only `/persist` survives (`hardware-configuration.nix` must mount it with `neededForBoot = true`). App modules already persist their own data. To keep something else: `environment.persistence."/persist".directories = [ "/path" ];` (or `.users.<user>.directories` for home paths). The password hash is persisted automatically.
 - To override a Borealis default, set the option in the user's flake; use `lib.mkForce` if it conflicts.
 - New files must be `git add`ed (or `git add -N`) before building.
-- Deploy with `nde` (this host), `nde host1 host2`, `nde -s` (switch now). Page: `docs/deploying.md`.
+- Deploy with `nde` (this host), `nde host1 host2`, `nde -s` (switch now), `nde -l` (with your own checkouts of borealis and flurry next to the flake, to try a change before pushing it). Page: `docs/deploying.md`.
 - Check a change without building: `nix eval .#nixosConfigurations.<host>.config.<option>`.
 - One-off tools: `nsp <package...> -c <command> <args>`.
 - Desktop-included apps (yazi, tmux, gitui, Helix, Zen, GNOME Text Editor) come with the profile; each has a page in `apps/<name>.md`. Keybinds: `https://raw.githubusercontent.com/AmazinAxel/polar/main/borealis/src/lib/keybinds.ts` (for people: <https://borealis.amazinaxel.com/keybinds>), shell shortcuts: `docs/shell.md`.

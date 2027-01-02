@@ -5,6 +5,10 @@
       type = lib.types.str;
       default = "/home/${config.borealis.user}/Projects/flake";
     };
+    localInputs = lib.mkOption { # nde -l: input path in `flake` = its checkout on the build host; one that isn't there keeps its pin
+      type = lib.types.attrsOf (lib.types.strMatching "/[A-Za-z0-9._/+-]+"); # goes through two shells unquoted
+      default = lib.genAttrs' [ "borealis" "borealis/flurry" ] (i: lib.nameValuePair i "${dirOf config.borealis.flake}/${baseNameOf i}");
+    };
     meshInterfaces = lib.mkOption { # the mesh's wireguard interfaces: ssh and mesh-only services open here
       type = lib.types.listOf lib.types.str;
       default = [ ];
