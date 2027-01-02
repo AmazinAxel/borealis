@@ -132,11 +132,6 @@ in {
   nixpkgs.overlays = [ (final: prev: {
     nix-info = final.emptyDirectory;
     nixos-firewall-tool = final.emptyDirectory;
-    # its tests look for their helper binary in cargo's old target layout; drop once nixpkgs builds it again
-    uutils-findutils = prev.uutils-findutils.overrideAttrs (o: { postPatch = (o.postPatch or "") + ''
-      substituteInPlace tests/common/test_helpers.rs --replace-fail \
-        'path_to_use.to_string_lossy().to_string()' 'env!("CARGO_BIN_EXE_testing-commandline").to_string()'
-    ''; });
     buildFHSEnv = prev.buildFHSEnv.override {
       callPackage = fn: args: final.callPackage fn (args // { pkgs = final // { glibcLocales = config.i18n.glibcLocales; }; });
     };
